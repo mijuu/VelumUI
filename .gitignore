@@ -1,0 +1,10 @@
+build/
+*.o
+*.d
+*.dylib
+*.so
+*.a
+*.metallib
+.DS_Store
+snapshots/
+.gamedump/

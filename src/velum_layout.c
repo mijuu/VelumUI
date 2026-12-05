@@ -1,0 +1,820 @@
+/* Layout and draw-list emission. The only place that knows about geometry.
+ *
+ * Every number comes from the theme (already scaled by the user's factor) multiplied by this
+ * frame's ui_scale. Nothing here may invent a constant: the grid and the type ramp live in
+ * docs/DESIGN_SPEC.md. */
+#include "velum_internal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+typedef struct layout_t {
+    float W, H;          /* display pixels */
+    float s;             /* ui_scale: dp -> px */
+    float ins_l, ins_t, ins_r, ins_b;
+    float x, y, w, h;    /* panel rect */
+    float content_x, content_y, content_w, content_h;
+    float scroll;        /* realized scroll offset, px */
+} layout_t;
+
+/* ------------------------------------------------------------------------------------------ */
+/* Draw list primitives                                                                        */
+
+static void cmd_reset(velum_context_t *c) { c->cmd_n = 0; c->row_n = 0; c->tab_n = 0; }
+
+static velum_cmd_t *cmd_push(velum_context_t *c, int32_t kind) {
+    if (c->cmd_n >= VELUM_MAX_CMDS) return NULL;
+    velum_cmd_t *k = &c->cmds[c->cmd_n++];
+    memset(k, 0, sizeof *k);
+    k->kind = kind;
+    return k;
+}
+
+static void rect_fill(velum_context_t *c, float x, float y, float w, float h, float r,
+                      velum_color_t fill) {
+    velum_cmd_t *k = cmd_push(c, VELUM_CMD_RECT);
+    if (!k) return;
+    k->x = x; k->y = y; k->w = w; k->h = h; k->radius = r;
+    k->fill = fill; k->fill2 = fill;
+}
+
+static void shadow(velum_cmd_t *k, const velum_theme_t *t, float s, float strength) {
+    k->shadow.r = t->bg_vignette.r;
+    k->shadow.g = t->bg_vignette.g;
+    k->shadow.b = t->bg_vignette.b;
+    k->shadow.a = 1.0f;
+    k->shadow_blur = t->shadow_blur * s;
+    k->shadow_off = t->shadow_offset_y * s;
+    k->shadow_alpha = t->shadow_alpha * strength;
+}
+
+static void border(velum_cmd_t *k, velum_color_t col, float w) {
+    k->border = col;
+    k->border_w = w;
+}
+
+static void text(velum_context_t *c, float x, float y, float max_w, const char *s,
+                 int32_t tier, velum_color_t col, int32_t align) {
+    if (!s || !*s) return;
+    velum_cmd_t *k = cmd_push(c, VELUM_CMD_TEXT);
+    if (!k) return;
+    k->x = x; k->y = y; k->max_w = max_w;
+    /* A value or a page counter is formatted on this stack frame, so keep short strings here. */
+    size_t n = strlen(s);
+    if (n < sizeof k->text_inline) {
+        memcpy(k->text_inline, s, n + 1);
+        k->text = k->text_inline;
+    } else {
+        k->text = s;
+    }
+    k->tier = tier;
+    k->fill = col;
+    k->align = align;
+    k->size = (tier == 0 ? c->theme.type_title : tier == 1 ? c->theme.type_body
+                                                          : c->theme.type_caption) * c->ui_scale;
+}
+
+static void clip_push(velum_context_t *c, float x, float y, float w, float h) {
+    velum_cmd_t *k = cmd_push(c, VELUM_CMD_CLIP);
+    if (!k) return;
+    k->x = x; k->y = y; k->w = w; k->h = h;
+}
+
+static void clip_pop(velum_context_t *c) {
+    velum_cmd_t *k = cmd_push(c, VELUM_CMD_CLIP);
+    if (!k) return;
+    k->h = -1.0f;   /* the pop marker */
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Helpers                                                                                     */
+
+static float scale_for(uint32_t h, const velum_config_t *cfg) {
+    float s = h > 0 ? (float)h / 720.0f : 1.0f;
+    if (s < 0.85f) s = 0.85f;
+    if (s > 2.5f) s = 2.5f;
+    if (cfg->user_scale > 0.0f) s *= cfg->user_scale;
+    return s;
+}
+
+static float dp(const layout_t *L) { return L->s; }
+
+static const velum_item_t *visible_item(const velum_context_t *c, int32_t page, int32_t index) {
+    uint32_t first, count;
+    velum_page_span(c, (uint32_t)page, &first, &count);
+    int32_t k = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const velum_item_t *it = &c->items[first + i];
+        if (!it->focusable || !velum_item_visible(c, it)) continue;
+        if (k == index) return it;
+        ++k;
+    }
+    return NULL;
+}
+
+static float row_h_for(const velum_theme_t *t, const velum_item_t *it) {
+    if (it->subtitle && *it->subtitle) return t->row_height + t->type_caption * 1.5f;
+    return t->row_height;
+}
+
+static float measure(velum_context_t *c, const char *s, int32_t tier, float size_px) {
+    if (c->be.measure) {
+        float m = c->be.measure(c->be.impl, s, tier, size_px);
+        if (m > 0.0f) return m;
+    }
+    return velum_text_estimate(s, size_px);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Widgets                                                                                     */
+
+static void paint_switch(velum_context_t *c, float x, float y, float w, float h,
+                         float on_t, velum_color_t off_col, velum_color_t accent, float s) {
+    float pill_h = h * 0.50f;
+    if (pill_h > 32.0f * s) pill_h = 32.0f * s;
+    float pill_w = pill_h * 1.82f;
+    float px = x + w - pill_w, py = y + (h - pill_h) * 0.5f;
+    velum_color_t bg = velum_color_mix(&off_col, &accent, on_t);
+    rect_fill(c, px, py, pill_w, pill_h, pill_h * 0.5f, bg);
+    float inset = pill_h * 0.11f;
+    float knob = pill_h - inset * 2.0f;
+    float travel = pill_w - knob - inset * 2.0f;
+    rect_fill(c, px + inset + travel * on_t, py + inset, knob, knob, knob * 0.5f,
+              c->theme.text_primary);
+}
+
+static void paint_segmented(velum_context_t *c, const velum_item_t *it, float x, float y,
+                            float w, float h, const velum_theme_t *t, float s) {
+    uint32_t n = it->option_count;
+    if (!n) return;
+    float ph = h * 0.58f;
+    if (ph > 36.0f * s) ph = 36.0f * s;
+    float py = y + (h - ph) * 0.5f;
+    float inset = 3.0f * s;
+    rect_fill(c, x, py, w, ph, ph * 0.5f, t->surface_sunken);
+
+    float cell = (w - inset * 2.0f) / (float)n;
+    float bh = ph - inset * 2.0f;
+    velum_cmd_t *pill = cmd_push(c, VELUM_CMD_RECT);
+    if (!pill) return;
+    pill->x = x + inset + (float)it->value.i * cell;
+    pill->y = py + inset;
+    pill->w = cell;
+    pill->h = bh;
+    pill->radius = bh * 0.5f;
+    pill->fill = t->surface_raised;
+    pill->fill2 = t->surface_raised;
+    border(pill, t->hairline_strong, 1.0f * s);
+
+    for (uint32_t i = 0; i < n; ++i) {
+        velum_color_t col = (int32_t)i == it->value.i ? t->text_primary : t->text_secondary;
+        float size = t->type_caption * s;
+        text(c, x + inset + (float)i * cell, py + ph * 0.5f - size * 0.52f, cell,
+             it->options[i], 2, col, 1);
+    }
+}
+
+static void paint_slider(velum_context_t *c, const velum_item_t *it, float x, float y, float w,
+                         float h, const velum_theme_t *t, float s) {
+    float value_w = 44.0f * s;
+    float track_w = w - value_w - 12.0f * s;
+    if (track_w < 40.0f * s) track_w = 40.0f * s;
+    float th = 6.0f * s;
+    float tx = x, ty = y + (h - th) * 0.5f;
+    rect_fill(c, tx, ty, track_w, th, th * 0.5f, t->surface_sunken);
+
+    float span = it->max_f - it->min_f;
+    float f = span > 0.0f ? (it->value.f - it->min_f) / span : 0.0f;
+    if (f < 0.0f) f = 0.0f;
+    if (f > 1.0f) f = 1.0f;
+    if (f > 0.0f) rect_fill(c, tx, ty, track_w * f, th, th * 0.5f, t->accent);
+
+    float kr = 10.0f * s;
+    if (kr > h * 0.19f) kr = h * 0.19f;
+    rect_fill(c, tx + track_w * f - kr, ty + th * 0.5f - kr, kr * 2.0f, kr * 2.0f, kr,
+              t->text_primary);
+
+    char buf[32];
+    snprintf(buf, sizeof buf, "%d", (int)(it->value.f + 0.5f));
+    text(c, tx + track_w + 12.0f * s, y + h * 0.5f - t->type_caption * s * 0.52f,
+         value_w, buf, 2, t->text_secondary, 2);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Chrome                                                                                      */
+
+static void paint_panel(velum_context_t *c, const layout_t *L, const velum_theme_t *t,
+                        float open_t, int32_t modal_like) {
+    velum_cmd_t *k = cmd_push(c, VELUM_CMD_RECT);
+    if (!k) return;
+    k->x = L->x; k->y = L->y; k->w = L->w; k->h = L->h;
+    k->radius = (modal_like ? t->radius_modal : t->radius_panel) * L->s;
+    k->fill = modal_like ? t->surface_raised : t->surface;
+    k->fill2 = k->fill;
+    k->glass = open_t;
+    shadow(k, t, L->s, open_t * (modal_like ? 1.4f : 1.0f));
+    border(k, modal_like ? t->hairline_strong : t->hairline, 1.0f * L->s);
+}
+
+static void paint_hint_bar(velum_context_t *c, const layout_t *L, const velum_theme_t *t) {
+    float s = dp(L);
+    static const char *const hints[4] = { "A  Select", "B  Back", "X  Reset", "L1 / R1  Category" };
+    float size = t->type_caption * s;
+    float gap = t->pad_x * s * 0.55f;
+
+    float widths[4];
+    float total = 0.0f;
+    for (int32_t i = 0; i < 4; ++i) {
+        widths[i] = measure(c, hints[i], 2, size);
+        total += widths[i] + (i ? gap : 0.0f);
+    }
+
+    float bar_h = size * 2.4f;
+    float inner = gap;
+    float bw = total + inner * 2.0f;
+    float bx = L->ins_l + t->pad_x * s;
+    float by = L->H - L->ins_b - bar_h - t->pad_y * s * 0.5f;
+    if (bx + bw > L->W - L->ins_r) bw = L->W - L->ins_r - bx;
+
+    velum_cmd_t *pill = cmd_push(c, VELUM_CMD_RECT);
+    if (pill) {
+        pill->x = bx; pill->y = by; pill->w = bw; pill->h = bar_h;
+        pill->radius = bar_h * 0.5f;
+        pill->fill = velum_color_mul_a(&t->toast_bg, 0.72f);
+        pill->fill2 = pill->fill;
+        border(pill, t->hairline, 1.0f * s);
+    }
+
+    float x = bx + inner;
+    float ty = by + bar_h * 0.5f - size * 0.52f;
+    for (int32_t i = 0; i < 4; ++i) {
+        text(c, x, ty, widths[i], hints[i], 2, t->text_secondary, 0);
+        x += widths[i] + gap;
+    }
+}
+
+static void paint_toast(velum_context_t *c, const layout_t *L, const velum_theme_t *t) {
+    if (!c->toast[0] || c->toast_until_ns <= c->now_ns) return;
+    float s = dp(L);
+    float size = t->type_body * s;
+    float tw = measure(c, c->toast, 1, size) + t->pad_x * s * 1.5f;
+    float maxw = L->W - 2.0f * (L->ins_l + t->pad_x * s);
+    if (tw > maxw) tw = maxw;
+    float th = size * 2.1f;
+    float tx = L->ins_l + (L->W - L->ins_l - L->ins_r - tw) * 0.5f;
+    float ty = L->H - L->ins_b - th - t->pad_y * s * 3.4f;
+
+    velum_cmd_t *k = cmd_push(c, VELUM_CMD_RECT);
+    if (!k) return;
+    k->x = tx; k->y = ty; k->w = tw; k->h = th;
+    k->radius = th * 0.5f;
+    k->fill = t->toast_bg;
+    k->fill2 = t->toast_bg;
+    shadow(k, t, s, 1.0f);
+    border(k, c->toast_error ? t->danger : t->hairline_strong, 1.0f * s);
+    text(c, tx + t->pad_x * s * 0.75f, ty + th * 0.5f - size * 0.52f,
+         tw - t->pad_x * s * 1.5f, c->toast, 1,
+         c->toast_error ? t->danger : t->text_primary, 1);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Rows                                                                                        */
+
+typedef struct rowplan_t {
+    int32_t vis_index;
+    const velum_item_t *it;
+    float y, h;
+} rowplan_t;
+
+static int32_t plan_rows(velum_context_t *c, const layout_t *L, const velum_theme_t *t,
+                         rowplan_t *out, int32_t cap, float *total_h,
+                         float *focus_y, float *focus_h) {
+    float s = dp(L);
+    int32_t n = 0;
+    float y = 0.0f;
+    *focus_y = 0.0f;
+    *focus_h = 0.0f;
+
+    for (int32_t i = 0; i < 128; ++i) {
+        const velum_item_t *it = visible_item(c, c->page, i);
+        if (!it) break;
+        float rh = row_h_for(t, it) * s;
+        if (i == c->item) { *focus_y = y; *focus_h = rh; }
+        if (n < cap) {
+            out[n].vis_index = i;
+            out[n].it = it;
+            out[n].y = y;
+            out[n].h = rh;
+            ++n;
+        }
+        y += rh + t->row_gap * s;
+    }
+    *total_h = y;
+    return n;
+}
+
+static void scroll_to_focus(velum_context_t *c, float total_h, float view_h,
+                            float focus_y, float focus_h, float gap) {
+    float max_scroll = total_h - view_h;
+    if (max_scroll < 0.0f) max_scroll = 0.0f;
+    float target = c->scroll_target;
+    if (target > max_scroll) target = max_scroll;
+    if (target < 0.0f) target = 0.0f;
+
+    float top = focus_y - target;
+    if (top < gap) target = focus_y - gap;
+    else if (top + focus_h > view_h - gap) target = focus_y + focus_h - view_h + gap;
+
+    if (target < 0.0f) target = 0.0f;
+    if (target > max_scroll) target = max_scroll;
+    c->scroll_target = target;
+}
+
+static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t *t,
+                      const rowplan_t *rows, int32_t n) {
+    float s = dp(L);
+    float cx = L->content_x, cw = L->content_w;
+
+    for (int32_t i = 0; i < n; ++i) {
+        const rowplan_t *p = &rows[i];
+        const velum_item_t *it = p->it;
+        float y = L->content_y + p->y - L->scroll;
+        float rh = p->h;
+        if (y + rh < L->content_y - rh || y > L->content_y + L->content_h + rh) continue;
+
+        if (p->vis_index == c->item && c->overlay == 0) {
+            velum_cmd_t *pill = cmd_push(c, VELUM_CMD_RECT);
+            if (pill) {
+                pill->x = cx - 8.0f * s;
+                pill->y = y - 3.0f * s;
+                pill->w = cw + 16.0f * s;
+                pill->h = rh + 6.0f * s;
+                pill->radius = t->radius_row * s;
+                pill->fill = t->accent_soft;
+                pill->fill2 = t->accent_soft;
+                border(pill, t->accent, t->glow_width * s * 0.55f);
+            }
+        }
+
+        velum_color_t label_col = it->disabled ? t->text_disabled : t->text_primary;
+        float body = t->type_body * s;
+        float two_line = (it->subtitle && *it->subtitle) ? 1 : 0;
+        float ly = two_line ? y + rh * 0.14f : y + rh * 0.5f - body * 0.52f;
+
+        float right_w;
+        switch (it->kind) {
+            case VELUM_ITEM_SWITCH: right_w = 60.0f * s; break;
+            case VELUM_ITEM_SLIDER: right_w = cw * 0.42f; break;
+            case VELUM_ITEM_SEGMENTED: right_w = cw * 0.50f; break;
+            case VELUM_ITEM_DROPDOWN:
+            case VELUM_ITEM_PAGED_LIST: right_w = cw * 0.38f; break;
+            default: right_w = cw * 0.32f; break;
+        }
+        if (right_w > cw * 0.58f) right_w = cw * 0.58f;
+        if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
+        if (right_w < 0.0f) right_w = 0.0f;
+
+        float label_w = cw - right_w - t->pad_x * s * 0.7f;
+        if (label_w < 20.0f * s) label_w = 20.0f * s;
+        float wx = cx + cw - right_w;
+
+        text(c, cx, ly, label_w, it->label, 1, label_col, 0);
+        if (two_line)
+            text(c, cx, ly + body * 1.14f, label_w, it->subtitle, 2,
+                 it->disabled ? t->text_disabled : t->text_secondary, 0);
+
+        /* A restart badge belongs to the row, not to its widget: any kind can need one. */
+        if (it->apply_mode == VELUM_APPLY_RESTART_REQUIRED) {
+            float bs = t->type_caption * s * 0.82f;
+            float bw = measure(c, "RESTART", 2, bs) + 14.0f * s;
+            float bh = bs * 1.9f;
+            float lx = measure(c, it->label, 1, body);
+            float bx = cx + lx + 10.0f * s;
+            float by = ly + body * 0.52f - bh * 0.5f;
+            if (bx + bw <= wx - 8.0f * s) {
+                rect_fill(c, bx, by, bw, bh, bh * 0.5f, velum_color_mul_a(&t->warn, 0.22f));
+                text(c, bx, by + bh * 0.5f - bs * 0.52f, bw, "RESTART", 2, t->warn, 1);
+            }
+        }
+
+        switch (it->kind) {
+            case VELUM_ITEM_SWITCH:
+                paint_switch(c, wx, y, right_w, rh, it->value.i ? 1.0f : 0.0f,
+                             t->surface_sunken, it->disabled ? t->text_disabled : t->accent, s);
+                break;
+            case VELUM_ITEM_SEGMENTED:
+                paint_segmented(c, it, wx, y, right_w, rh, t, s);
+                break;
+            case VELUM_ITEM_SLIDER:
+                paint_slider(c, it, wx, y, right_w, rh, t, s);
+                break;
+            case VELUM_ITEM_DROPDOWN:
+            case VELUM_ITEM_PAGED_LIST: {
+                const char *cur = (it->value.i >= 0 && (uint32_t)it->value.i < it->option_count)
+                                      ? it->options[it->value.i] : "";
+                text(c, wx, y + rh * 0.5f - body * 0.52f, right_w - 16.0f * s, cur, 1,
+                     t->text_secondary, 2);
+                text(c, wx + right_w - 12.0f * s, y + rh * 0.5f - t->type_caption * s * 0.52f,
+                     12.0f * s, ">", 2, t->accent, 2);
+                break;
+            }
+            case VELUM_ITEM_ROW:
+            default: {
+                if (it->right_badge && *it->right_badge) {
+                    text(c, wx, y + rh * 0.5f - body * 0.52f, right_w, it->right_badge, 1,
+                         t->text_secondary, 2);
+                }
+                break;
+            }
+        }
+
+        if (c->row_n < VELUM_MAX_ROWS) {
+            c->rows[c->row_n].x = cx - 8.0f * s;
+            c->rows[c->row_n].y = y;
+            c->rows[c->row_n].w = cw + 16.0f * s;
+            c->rows[c->row_n].h = rh;
+            c->rows[c->row_n].focusable = 1;
+            c->rows[c->row_n].first = (int32_t)(it - c->items);
+            c->rows[c->row_n].count = 1;
+            c->rows[c->row_n].page = c->page;
+            c->rows[c->row_n].vis_index = p->vis_index;
+            c->row_n++;
+        }
+    }
+}
+
+static void draw_scrollbar(velum_context_t *c, const layout_t *L, const velum_theme_t *t,
+                           float total_h) {
+    float s = dp(L);
+    if (total_h <= L->content_h || L->content_h <= 0.0f) return;
+    float frac = L->content_h / total_h;
+    float bar_h = L->content_h * frac;
+    float max_scroll = total_h - L->content_h;
+    float at = max_scroll > 0.0f ? L->scroll / max_scroll : 0.0f;
+    if (at < 0.0f) at = 0.0f;
+    if (at > 1.0f) at = 1.0f;
+    float bar_y = L->content_y + (L->content_h - bar_h) * at;
+    rect_fill(c, L->x + L->w - 4.0f * s, bar_y, 2.0f * s, bar_h, 1.0f * s,
+              velum_color_mul_a(&t->text_secondary, 0.35f));
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Presets                                                                                     */
+
+static void layout_drawer(velum_context_t *c, layout_t *L, const velum_theme_t *t, float open_t) {
+    float s = dp(L);
+    float rail = t->rail_width * s;
+    float pad = t->pad_x * s;
+    float body_w = 400.0f * s;
+    float total_w = rail + body_w;
+    float avail = L->W - L->ins_l - L->ins_r - pad * 1.2f;
+    if (total_w > avail) {
+        total_w = avail;
+        body_w = total_w - rail;
+        if (body_w < rail) { rail = total_w * 0.15f; body_w = total_w - rail; }
+    }
+
+    L->w = total_w;
+    L->h = L->H - L->ins_t - L->ins_b - pad * 1.2f;
+    if (L->h > 640.0f * s) L->h = 640.0f * s;
+    L->x = L->ins_l + pad * 0.6f - (1.0f - open_t) * (total_w * 0.45f);
+    L->y = L->ins_t + pad * 0.6f;
+
+    c->panel_x = L->x; c->panel_y = L->y; c->panel_w = L->w; c->panel_h = L->h;
+
+    paint_panel(c, L, t, open_t, 0);
+
+    /* Category rail along the panel's left edge. */
+    float ry = L->y + pad * 2.0f;
+    float rh = 44.0f * s;
+    float rstep = rh + t->row_gap * s * 0.6f;
+
+    if (c->page_count > 0) {
+        float bar_y = ry + (float)c->page * rstep;
+        rect_fill(c, L->x + 5.0f * s, bar_y + rh * 0.18f, 3.0f * s, rh * 0.64f, 1.5f * s,
+                  t->accent);
+    }
+    for (uint32_t p = 0; p < c->page_count && p < 16; ++p) {
+        const char *g = (c->pages[p].glyph && *c->pages[p].glyph) ? c->pages[p].glyph
+                                                                 : c->pages[p].title;
+        velum_color_t col = (int32_t)p == c->page ? t->text_primary : t->text_disabled;
+        float size = t->type_body * s;
+        float tab_y = ry + (float)p * rstep;
+        text(c, L->x, tab_y + rh * 0.5f - size * 0.52f, rail, g, 1, col, 1);
+        c->tabs[c->tab_n].x = L->x + 2.0f * s;
+        c->tabs[c->tab_n].y = tab_y;
+        c->tabs[c->tab_n].w = rail - 4.0f * s;
+        c->tabs[c->tab_n].h = rh;
+        c->tabs[c->tab_n].index = (int32_t)p;
+        c->tab_n++;
+    }
+
+    L->content_x = L->x + rail;
+    L->content_w = L->x + L->w - pad * 0.7f - L->content_x;
+
+    /* Header. */
+    float hy = L->y + pad * 0.85f;
+    text(c, L->content_x, hy, L->content_w, c->title ? c->title : "Settings", 0, t->text_primary, 0);
+    float head_h = t->type_title * s * 1.45f;
+    if (c->subtitle && *c->subtitle) {
+        text(c, L->content_x, hy + head_h, L->content_w, c->subtitle, 2, t->text_secondary, 0);
+        head_h += t->type_caption * s * 1.7f;
+    }
+
+    rect_fill(c, L->content_x, hy + head_h + pad * 0.5f, L->content_w, 1.0f * s, 0.5f * s,
+              t->hairline);
+
+    float page_title_y = hy + head_h + pad * 0.72f;
+    const char *pt = c->page_count ? c->pages[c->page].title : "";
+    text(c, L->content_x, page_title_y, L->content_w, pt, 2, t->accent, 0);
+
+    L->content_y = page_title_y + t->type_caption * s * 2.1f;
+    L->content_h = L->y + L->h - pad * 0.9f - L->content_y;
+    if (L->content_h < 0.0f) L->content_h = 0.0f;
+
+    rowplan_t rows[128];
+    float total_h = 0.0f, focus_y = 0.0f, focus_h = 0.0f;
+    int32_t n = plan_rows(c, L, t, rows, 128, &total_h, &focus_y, &focus_h);
+    scroll_to_focus(c, total_h, L->content_h, focus_y, focus_h, t->row_gap * s);
+    L->scroll = c->scroll.x;
+
+    clip_push(c, L->content_x - 10.0f * s, L->content_y - 2.0f * s,
+              L->content_w + 20.0f * s, L->content_h + 4.0f * s);
+    draw_rows(c, L, t, rows, n);
+    clip_pop(c);
+
+    draw_scrollbar(c, L, t, total_h);
+}
+
+static void layout_card(velum_context_t *c, layout_t *L, const velum_theme_t *t, float open_t) {
+    float s = dp(L);
+    float pad = t->pad_x * s;
+
+    float cw = t->max_card_w * s, chh = t->max_card_h * s;
+    float avail_w = L->W - L->ins_l - L->ins_r - pad * 1.4f;
+    float avail_h = L->H - L->ins_t - L->ins_b - pad * 1.4f;
+    if (cw > avail_w) cw = avail_w;
+    if (chh > avail_h) chh = avail_h;
+
+    L->w = cw;
+    L->h = chh;
+    L->x = L->ins_l + (L->W - L->ins_l - L->ins_r - cw) * 0.5f;
+    L->y = L->ins_t + (L->H - L->ins_t - L->ins_b - chh) * 0.5f
+           - (1.0f - open_t) * pad * 1.1f;
+
+    c->panel_x = L->x; c->panel_y = L->y; c->panel_w = L->w; c->panel_h = L->h;
+
+    paint_panel(c, L, t, open_t, 0);
+
+    float side_w = 190.0f * s;
+    if (side_w > cw * 0.40f) side_w = cw * 0.40f;
+
+    float sx = L->x + pad * 0.8f;
+    float sy = L->y + pad * 0.8f;
+    text(c, sx, sy, side_w - pad * 0.4f, c->title ? c->title : "Settings", 2,
+         t->text_secondary, 0);
+
+    float ry0 = sy + t->type_caption * s * 2.1f;
+    float rh = 42.0f * s;
+    float rstep = rh + t->row_gap * s * 0.5f;
+
+    for (uint32_t p = 0; p < c->page_count && p < 16; ++p) {
+        float ry = ry0 + (float)p * rstep;
+        if ((int32_t)p == c->page) {
+            rect_fill(c, sx - pad * 0.3f, ry, side_w - pad * 0.2f, rh, t->radius_row * s,
+                      t->surface_raised);
+            rect_fill(c, sx - pad * 0.3f, ry + rh * 0.18f, 3.0f * s, rh * 0.64f, 1.5f * s,
+                      t->accent);
+        }
+        velum_color_t col = (int32_t)p == c->page ? t->text_primary : t->text_secondary;
+        float size = t->type_body * s;
+        text(c, sx + pad * 0.32f, ry + rh * 0.5f - size * 0.52f, side_w - pad * 0.8f,
+             c->pages[p].title, 1, col, 0);
+        c->tabs[c->tab_n].x = sx - pad * 0.3f;
+        c->tabs[c->tab_n].y = ry;
+        c->tabs[c->tab_n].w = side_w - pad * 0.2f;
+        c->tabs[c->tab_n].h = rh;
+        c->tabs[c->tab_n].index = (int32_t)p;
+        c->tab_n++;
+    }
+
+    float div_x = L->x + side_w + pad * 0.45f;
+    rect_fill(c, div_x, sy, 1.0f * s, L->h - pad * 1.6f, 0.5f * s, t->hairline);
+
+    L->content_x = div_x + pad * 0.85f;
+    L->content_w = L->x + L->w - pad * 0.9f - L->content_x;
+
+    const char *pt = c->page_count ? c->pages[c->page].title : "";
+    text(c, L->content_x, sy, L->content_w, pt, 0, t->text_primary, 0);
+
+    L->content_y = sy + t->type_title * s * 1.9f;
+    L->content_h = L->y + L->h - pad * 0.9f - L->content_y;
+    if (L->content_h < 0.0f) L->content_h = 0.0f;
+
+    rowplan_t rows[128];
+    float total_h = 0.0f, focus_y = 0.0f, focus_h = 0.0f;
+    int32_t n = plan_rows(c, L, t, rows, 128, &total_h, &focus_y, &focus_h);
+    scroll_to_focus(c, total_h, L->content_h, focus_y, focus_h, t->row_gap * s);
+    L->scroll = c->scroll.x;
+
+    clip_push(c, L->content_x - 10.0f * s, L->content_y - 2.0f * s,
+              L->content_w + 20.0f * s, L->content_h + 4.0f * s);
+    draw_rows(c, L, t, rows, n);
+    clip_pop(c);
+
+    draw_scrollbar(c, L, t, total_h);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Overlays                                                                                    */
+
+static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_theme_t *t) {
+    float s = dp(L);
+    float pad = t->pad_x * s;
+    const velum_item_t *it = visible_item(c, c->page, c->item);
+    if (!it) return;
+
+    rect_fill(c, 0, 0, L->W, L->H, 0.0f, t->bg_dim);
+
+    layout_t M = *L;
+
+    if (c->overlay == 2) {
+        float mw = 440.0f * s;
+        float avail = L->W - 2.0f * (L->ins_l + pad);
+        if (mw > avail) mw = avail;
+        float mh = 240.0f * s;
+
+        M.x = L->ins_l + (L->W - L->ins_l - L->ins_r - mw) * 0.5f;
+        M.y = L->ins_t + (L->H - L->ins_t - L->ins_b - mh) * 0.5f;
+        M.w = mw; M.h = mh;
+        paint_panel(c, &M, t, 1.0f, 1);
+
+        text(c, M.x + pad, M.y + pad * 0.9f, M.w - pad * 2.0f,
+             it->confirm_title ? it->confirm_title : "Confirm", 0, t->text_primary, 0);
+        if (it->confirm_body && *it->confirm_body)
+            text(c, M.x + pad, M.y + pad * 0.9f + t->type_title * s * 1.75f,
+                 M.w - pad * 2.0f, it->confirm_body, 2, t->text_secondary, 0);
+
+        static const char *const labels[2] = { "Cancel", "Confirm" };
+        float bh = 44.0f * s;
+        float gap = 12.0f * s;
+        float bw = (M.w - pad * 1.6f - gap) * 0.5f;
+        float by = M.y + M.h - pad * 0.8f - bh;
+        velum_color_t dark_ink = t->toast_bg;
+        dark_ink.a = 1.0f;
+
+        for (int32_t i = 0; i < 2; ++i) {
+            float bx = M.x + pad * 0.8f + (float)i * (bw + gap);
+            int32_t sel = (c->overlay_sel == i);
+            velum_color_t fill = t->surface_sunken;
+            velum_color_t edge = t->hairline;
+            velum_color_t tc = t->text_secondary;
+
+            if (i == 0) {
+                if (sel) {
+                    fill = t->accent_soft;
+                    edge = t->accent;
+                    tc = t->text_primary;
+                }
+            } else {
+                velum_color_t ccol = it->confirm_destructive ? t->danger : t->accent;
+                if (sel) { fill = ccol; edge = t->hairline_strong; tc = dark_ink; }
+                else { fill = t->surface_sunken; edge = velum_color_mul_a(&ccol, 0.45f); tc = ccol; }
+            }
+
+            velum_cmd_t *k = cmd_push(c, VELUM_CMD_RECT);
+            if (!k) continue;
+            k->x = bx; k->y = by; k->w = bw; k->h = bh;
+            k->radius = bh * 0.5f;
+            k->fill = fill;
+            k->fill2 = fill;
+            border(k, edge, 1.0f * s);
+            float size = t->type_body * s;
+            text(c, bx, by + bh * 0.5f - size * 0.52f, bw, labels[i], 1, tc, 1);
+        }
+        c->panel_x = M.x; c->panel_y = M.y; c->panel_w = M.w; c->panel_h = M.h;
+        return;
+    }
+
+    uint32_t n = it->option_count;
+    if (n == 0) return;
+    uint32_t ps = it->page_size ? it->page_size : (n > 8u ? 8u : n);
+    if (ps == 0) ps = 1;
+
+    float row_h = 44.0f * s;
+    uint32_t shown = ps < n ? ps : n;
+    float lh = (float)shown * row_h + pad * 1.5f;
+    float max_h = L->H - L->ins_t - L->ins_b - pad * 2.0f;
+    if (lh > max_h) lh = max_h;
+
+    float lw = 400.0f * s;
+    float avail_w = L->W - 2.0f * (L->ins_l + pad);
+    if (lw > avail_w) lw = avail_w;
+
+    M.w = lw; M.h = lh;
+    M.x = L->ins_l + (L->W - L->ins_l - L->ins_r - lw) * 0.5f;
+    M.y = L->ins_t + (L->H - L->ins_t - L->ins_b - lh) * 0.5f;
+    paint_panel(c, &M, t, 1.0f, 1);
+
+    uint32_t first = (uint32_t)c->overlay_page * ps;
+    if (first >= n) first = 0;
+
+    for (uint32_t i = 0; i < ps && first + i < n; ++i) {
+        uint32_t idx = first + i;
+        float ry = M.y + pad * 0.75f + (float)i * row_h;
+        int32_t sel = ((int32_t)idx == c->overlay_sel);
+        int32_t current = (it->value.i == (int32_t)idx);
+
+        if (sel) rect_fill(c, M.x + pad * 0.35f, ry, M.w - pad * 0.7f, row_h, t->radius_row * s,
+                           t->accent_soft);
+        float size = t->type_body * s;
+        velum_color_t col = current ? t->text_primary : t->text_secondary;
+        text(c, M.x + pad * 0.7f, ry + row_h * 0.5f - size * 0.52f, M.w - pad * 2.4f,
+             it->options[idx], 1, col, 0);
+        if (current)
+            text(c, M.x + M.w - pad * 1.1f, ry + row_h * 0.5f - t->type_caption * s * 0.52f,
+                 pad, "\xE2\x9C\x93", 2, t->accent, 2);
+    }
+
+    if (it->kind == VELUM_ITEM_PAGED_LIST) {
+        int32_t pages = (int32_t)((n + ps - 1) / ps);
+        if (pages > 1) {
+            char buf[32];
+            snprintf(buf, sizeof buf, "%d / %d", c->overlay_page + 1, pages);
+            text(c, M.x + M.w - pad * 2.6f, M.y + M.h - pad * 0.85f, pad * 2.4f, buf, 2,
+                 t->text_disabled, 2);
+        }
+    }
+
+    c->panel_x = M.x; c->panel_y = M.y; c->panel_w = M.w; c->panel_h = M.h;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+
+void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi) {
+    (void)dpi;
+    cmd_reset(c);
+
+    const velum_theme_t *t = &c->theme;
+    float open_t = c->panel.x;
+    if (open_t < 0.0f) open_t = 0.0f;
+    if (open_t > 1.0f) open_t = 1.0f;
+    if (open_t <= 0.002f) return;
+
+    layout_t L;
+    memset(&L, 0, sizeof L);
+    L.W = (float)w;
+    L.H = (float)h;
+    L.s = scale_for(h, &c->cfg);
+    c->ui_scale = L.s;
+    L.ins_l = c->ins_l; L.ins_t = c->ins_t; L.ins_r = c->ins_r; L.ins_b = c->ins_b;
+
+    /* The backdrop command first: dim, vignette and the blurred frame. */
+    velum_cmd_t *bd = cmd_push(c, VELUM_CMD_BACKDROP);
+    if (bd) {
+        bd->x = 0; bd->y = 0; bd->w = L.W; bd->h = L.H;
+        bd->fill = t->bg_dim;
+        bd->border = t->bg_vignette;
+        bd->glass = open_t;
+    }
+
+    if (c->layout == VELUM_LAYOUT_CARD_CENTER) layout_card(c, &L, t, open_t);
+    else layout_drawer(c, &L, t, open_t);
+
+    paint_hint_bar(c, &L, t);
+
+    /* The overlay scrim covers the panel, so the toast goes on top of it. */
+    if (c->overlay != 0) layout_overlay(c, &L, t);
+    paint_toast(c, &L, t);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+
+int32_t velum_hit_test(velum_context_t *c, float x, float y, float scroll_dy) {
+    (void)scroll_dy;
+    float s = c->ui_scale > 0.0f ? c->ui_scale : 1.0f;
+
+    if (x < c->panel_x - 2.0f * s || y < c->panel_y - 2.0f * s ||
+        x > c->panel_x + c->panel_w + 2.0f * s || y > c->panel_y + c->panel_h + 2.0f * s)
+        return -3;   /* outside: a click there closes the menu */
+
+    for (int32_t i = 0; i < c->tab_n; ++i) {
+        if (x >= c->tabs[i].x && x <= c->tabs[i].x + c->tabs[i].w &&
+            y >= c->tabs[i].y && y <= c->tabs[i].y + c->tabs[i].h) {
+            c->page = c->tabs[i].index;
+            c->item = 0;
+            c->scroll_target = 0.0f;
+            velum_spring_snap(&c->scroll, 0.0f);
+            return -2;
+        }
+    }
+
+    for (int32_t i = 0; i < c->row_n; ++i) {
+        if (x >= c->rows[i].x && x <= c->rows[i].x + c->rows[i].w &&
+            y >= c->rows[i].y && y <= c->rows[i].y + c->rows[i].h) {
+            c->item = c->rows[i].vis_index;
+            return c->rows[i].first;
+        }
+    }
+    return -1;   /* inside the panel, on nothing */
+}

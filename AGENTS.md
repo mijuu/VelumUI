@@ -1,0 +1,78 @@
+# Rules for agents working in VelumUI
+
+These hold in every session. Read them before writing code. They exist to stop the library from
+drifting into a general UI framework or into a host-coupled hack.
+
+## Scope — what this library is, and is not
+
+Owns exactly: the **pause settings menu**, **confirmation modals**, and **non-blocking toasts**.
+
+Never add: text input/IME, on-screen virtual gamepads, FPS/HUD counters, layout editors, free
+window management, animations timelines, or a general layout engine. If a request needs one of
+those, it belongs in the host, not here.
+
+The widget set is closed: `ROW`, `SWITCH`, `SEGMENTED`, `SLIDER`, `DROPDOWN`, `PAGED_LIST`, plus
+a `CONFIRM_MODAL` and a `TOAST`. Adding a seventh widget needs a design decision, not a commit.
+
+## Language and build
+
+- Core is **strict C11**: `-std=c11 -Wall -Wextra -Werror -fvisibility=hidden`.
+- Objective-C (`.m`) is allowed **only** in `src/metal/` and `preview/`. Never in the core.
+- **Zero C++** anywhere: not in `src/`, not in public headers, not in the build.
+- Build is a plain `Makefile` plus `tools/build_android.py`. Do not introduce CMake, Ninja,
+  Meson, Bazel, package managers, or vendored third-party code without asking first.
+- No third-party dependency may be added to the core. FreeType/HarfBuzz arrive only with the
+  Vulkan/Android text path, and only as a prebuilt in the standalone `.so`.
+
+## Host isolation
+
+- Zero `#include` of any host engine's files. The only interface is `include/velum.h`.
+- Never read host environment variables, host singletons, or global host state.
+- `src/vk/` must **never** link `-lvulkan` or call `vk*` symbols directly. Every Vulkan entry
+  point is resolved from the host's `vkGetInstanceProcAddr` / `vkGetDeviceProcAddr`. This is what
+  keeps AdrenoTools / Turnip / custom driver namespaces working.
+- The core never assumes a swapchain, a surface, a rotation strategy, or a pipeline cache. The
+  host owns all of that.
+
+## GPU contract
+
+- The host hands a command buffer **outside** any active `vkCmdBeginRenderPass` /
+  `vkCmdBeginRendering` scope. Never record inside the host's scope.
+- Respect `target_is_srgb`. Compute and blend in linear light. For an sRGB target, write linear
+  values and let the format encode; for a UNORM target, encode explicitly. A theme must look
+  identical on both.
+- The backdrop blur runs **once** per `backdrop_revision` (and on resize/rotation), into a cached
+  texture. Never blur every frame.
+- Pillarbox/letterbox areas must be filled by an aspect-cover ambient sample so a translucent
+  panel never shows a black seam.
+- Handle `backdrop_uv_rect` including a flipped V axis (bottom-up GLES-style frames).
+
+## Visual and motion discipline
+
+- **No magic numbers in layout or render code.** No literal hex colors, font sizes, radii,
+  shadow blur values, durations or easing curves. Every visual value comes from `velum_theme_t`;
+  every animation goes through `velum_spring_t`.
+- Motion is spring based, never `lerp(t/duration)`. Springs must be unconditionally stable at any
+  `dt` and must snap to rest so `velum_want_frame()` can return false.
+- Focus must never be lost, stranded on a hidden item, or left inside a popped overlay.
+- Layout math uses display pixels derived from `dpi` and `safe_insets`, never raw guesses.
+
+## Definition of done
+
+A change is finished only when all of these hold:
+
+1. `make test` passes (logic tests, no GPU).
+2. `make` builds with zero warnings under `-Wall -Wextra -Werror`.
+3. `make snapshot` succeeds, and any visual change was actually **looked at** in
+   `build/snapshots/*.png` — not assumed.
+4. Focus, modal, and key-release paths still behave per the truth table in `docs/DESIGN_SPEC.md`.
+
+## Documentation
+
+`docs/DESIGN_SPEC.md` is the source of truth for tokens, motion and the input truth table.
+Changing behavior means changing that file in the same commit.
+
+## Commit style
+
+`type(scope): summary` — `feat`, `fix`, `refactor`, `test`, `docs`, `build`, `chore`.
+One logical change per commit. No generated files, no build output.

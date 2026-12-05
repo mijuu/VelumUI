@@ -1,0 +1,243 @@
+# VelumUI design specification
+
+Normative. Code that disagrees with this file is a bug — or this file must change in the same
+commit. Values here are in **dp** (density-independent pixels) unless stated otherwise; multiply by
+`ui_scale` at layout time.
+
+## 1. Scale and grid
+
+```
+ui_scale = clamp(viewport_height_px / 720.0, 0.85, 2.5) * user_scale
+```
+
+A 1080p phone lands at 1.5, a 720p handheld at 1.0, a 4K desktop at the 2.5 clamp.
+
+Grid: `4, 8, 12, 16, 24, 32 dp`. Every margin, gap and padding is one of these. Nothing between.
+
+Type ramp — exactly three sizes:
+
+| Token | Size | Line | Weight | Use |
+|---|---|---|---|---|
+| `type_title` | 21 dp | 27 dp | semibold | page title, modal title |
+| `type_body` | 15.5 dp | 22 dp | regular | row labels, values |
+| `type_caption` | 12.5 dp | 17 dp | regular | subtitles, hints, badges |
+
+## 2. Shape
+
+| Token | Value | Use |
+|---|---|---|
+| `radius_panel` | 18 dp | drawer, card, modal |
+| `radius_row` | 10 dp | row background, focus pill |
+| `radius_modal` | 20 dp | confirmation dialog |
+| `radius_full` | half of height | switches, segmented cells, badges |
+
+## 3. Color (Console Obsidian — default)
+
+Authored as sRGB hex; converted to linear at load. Alpha is straight (non-premultiplied) in the
+theme struct; the renderer premultiplies.
+
+| Token | Value | Use |
+|---|---|---|
+| `bg_dim` | `#080A10` @ 0.56 | darkening over the frozen frame |
+| `bg_vignette` | `#000000` @ 0.35 | radial vignette at the frame edge |
+| `surface` | `#181C26` @ 0.76 | panel glass |
+| `surface_raised` | `#222736` @ 0.92 | modal, dropdown popup, focused row |
+| `surface_sunken` | `#0E1118` @ 0.55 | slider track, inset wells |
+| `hairline` | `#FFFFFF` @ 0.11 | 1 dp top-lit border |
+| `hairline_strong` | `#FFFFFF` @ 0.22 | 1 dp border on raised surfaces |
+| `text_primary` | `#F2F5FA` @ 1.00 | labels, titles |
+| `text_secondary` | `#9AA4B8` @ 1.00 | subtitles, values at rest, hints |
+| `text_disabled` | `#5C6478` @ 1.00 | disabled rows |
+| `accent` | `#4CC2FF` @ 1.00 | focus ring, active tab, slider fill, switch on |
+| `accent_soft` | `#4CC2FF` @ 0.18 | focus pill background |
+| `warn` | `#FFB84D` @ 1.00 | "restart required" badge |
+| `danger` | `#FF5C6C` @ 1.00 | destructive action, error toast |
+| `toast_bg` | `#0B0E14` @ 0.94 | toast surface |
+
+`Horizon Slate` differs only in `surface` `#2A3340`, `accent` `#2EE59D`, `accent_soft` `#2EE59D` @
+0.16, and a lighter `bg_dim` `#0A0E14` @ 0.45.
+
+## 4. Elevation
+
+| Token | Value |
+|---|---|
+| `shadow_blur` | 28 dp |
+| `shadow_offset_y` | 8 dp |
+| `shadow_alpha` | 0.45 |
+| `glow_width` | 2 dp (focus ring) |
+| `glass_blur` | Dual-Kawase, 2 levels, half resolution |
+| `glass_samples` | 4 taps (bilinear, offset by 0.5 texel) |
+
+Shadows are analytic: a Gaussian of `shadow_blur` evaluated from the SDF, not a blurred bitmap.
+
+## 5. Layout presets
+
+### `VELUM_LAYOUT_DRAWER_LEFT` (PS5 Control Center)
+
+```
+┌──────────────────────────────────────────────────────────┐
+│ ┌──── rail 56 ────┐┌──────── drawer 440 ────────┐        │
+│ │  ◉  ⟳          ││  Graphics                  │        │
+│ │  ◉              ││  ──────────────────────    │        │
+│ │  ◉              ││  Super Resolution    [On]  │        │
+│ │  ◉              ││  Sharpness  ────●────      │        │
+│ │                 ││  FPS Target    ‹ 60 ›      │        │
+│ └─────────────────┘└────────────────────────────┘        │
+│  [A] Select   [B] Back   [X] Reset   [L1/R1] Category     │
+└──────────────────────────────────────────────────────────┘
+```
+
+- Drawer is inset `24 dp` from the top/left/bottom safe insets; width `440 dp`.
+- Category rail: `56 dp`, pill indicator `3 dp` wide, accent colored, spring-followed.
+- Rows: `56 dp` tall, `8 dp` vertical gap, focus pill fills the row.
+- Button hint bar: bottom, `type_caption`, `text_secondary`, gamepad face-button glyphs in `accent`.
+
+### `VELUM_LAYOUT_CARD_CENTER` (Switch Settings)
+
+```
+┌──────────────────────────────────────────────────────┐
+│ ┌── sidebar 200 ──┐ ┌──────── content ─────────────┐ │
+│ │ ▸ Graphics      │ │  Graphics                    │ │
+│ │   Performance   │ │  Super Resolution     [On]   │ │
+│ │   Cheats        │ │  Sharpness   ───●─────       │ │
+│ └─────────────────┘ └──────────────────────────────┘ │
+│   [A] Confirm   [B] Back                            │
+└──────────────────────────────────────────────────────┘
+```
+
+- Card `760 x 480 dp`, centered, clamped to the safe area minus `24 dp`.
+- Sidebar `200 dp`; selected entry gets `surface_raised` + `accent` left bar `3 dp`.
+- Content scrolls under a `24 dp` fade mask at top and bottom.
+
+## 6. Motion
+
+All motion is a damped spring, integrated with the implicit step:
+
+```
+omega: angular frequency (rad/s)   zeta: damping ratio   (zeta = 1 is critical)
+x' = (f*x + dt*v + hhoo*target) / (f + hhoo)    f = 1 + 2*dt*zeta*omega, hhoo = dt*dt*omega^2
+v' = (v + hoo*(target - x)) / (f + hhoo)        hoo  = dt*omega^2
+```
+
+Rest: `|x - target| < 0.25 dp` and `|v| < 0.05 dp/s` → snap and zero.
+
+| Channel | omega | zeta | Notes |
+|---|---|---|---|
+| panel open/close | 24 | 1.00 | drives dim, blur mix, panel offset |
+| focus pill | 28 | 1.00 | position and size together |
+| scroll position | 26 | 1.00 | follows focus, clamped to content |
+| switch thumb | 32 | 0.92 | slight overshoot, feels mechanical |
+| slider thumb | 32 | 0.92 | same |
+| toast enter/exit | 26 | 0.95 | vertical offset + alpha |
+| modal enter | 28 | 0.95 | scale 0.94 → 1.0 plus alpha |
+
+Never `lerp`. Never a fixed duration. A spring is immune to dropped frames and interruption, which
+is exactly what makes a menu feel like a console system rather than a web page.
+
+### Input repeat
+
+| Phase | Delay before next step |
+|---|---|
+| first | 320 ms |
+| 2nd–8th | 65 ms |
+| 9th onward | 40 ms |
+
+Analog stick: engage at `|axis| > 0.45`, release at `< 0.25`, direction re-engage requires
+returning below `0.25`. This hysteresis stops a resting thumb from scrolling forever.
+
+## 7. Lifecycle
+
+```
+CLOSED ──open()──▶ OPENING ──spring settled──▶ OPEN
+   ▲                                            │
+   │                                        close() / MENU / B at root
+   │                                            ▼
+   └────────── release drained ◀──── CLOSING_WAIT_RELEASE
+```
+
+- `OPENING` and `CLOSING_WAIT_RELEASE` both **capture input** (`velum_is_capturing_input()` is
+  true). The host keeps the game frozen.
+- `CLOSING_WAIT_RELEASE` ends when **all buttons are released** and the close spring has settled,
+  or after a `500 ms` safety timeout. This is what stops the `B` that closed the menu from also
+  being delivered to the game as a cancel/dodge on the first unfrozen frame.
+- `velum_want_frame()` returns true while any spring is moving or any timer (toast, repeat) is
+  pending. At rest it returns false and the host may stop presenting entirely (0 fps idle).
+
+## 8. Gamepad truth table
+
+`A` confirm · `B` back · `X` reset to default · `Y` secondary · `L1/R1` category ·
+`L2/R2` page · `Menu` toggle.
+
+### Root list (no overlay open)
+
+| Input | Effect |
+|---|---|
+| `Up` / `Down`, left stick Y | move focus to previous/next **visible** item, with repeat |
+| `Left` / `Right` | adjust the focused item (`SWITCH` toggles, `SEGMENTED`/`DROPDOWN` step, `SLIDER` steps by `step_f`, `PAGED_LIST` pages) |
+| `A` | `ROW` with confirm → push modal; `ROW` without → fire action; `DROPDOWN`/`PAGED_LIST` → push overlay; others no-op |
+| `B` | at root → request close; with a non-root page → no-op (there is no page stack in v1) |
+| `X` | focused item back to `default_val` if `has_default`; toast "Reset to default" |
+| `Y` | reserved (no-op in v1, must not steal focus) |
+| `L1` / `R1` | previous/next category, focus resets to first visible item |
+| `L2` / `R2` | page the focused `PAGED_LIST`, otherwise no-op |
+| `Menu` | request close |
+
+### Per widget
+
+| Widget | `Left` / `Right` | `A` | Notes |
+|---|---|---|---|
+| `ROW` | no-op | action / push modal | `right_badge` shows state text, never editable |
+| `SWITCH` | toggle (spring animates thumb) | toggle | `Left`/`Right` both toggle, never depend on order |
+| `SEGMENTED` | previous / next option, clamped at ends (no wraparound) | no-op | emits `VELUM_SFX_TICK` per step |
+| `SLIDER` | −/+ `step_f`, clamped, `VELUM_SFX_TICK` on change | no-op | holding accelerates after 8 steps |
+| `DROPDOWN` | previous / next option while closed | push overlay | overlay captures all input |
+| `PAGED_LIST` | previous / next option while closed | push overlay | `L2`/`R2` page in place |
+
+### `DROPDOWN` / `PAGED_LIST` overlay (pushed)
+
+| Input | Effect |
+|---|---|
+| `Up` / `Down` | move selection inside the overlay; list scrolls to keep it visible |
+| `A` | commit selection, pop overlay |
+| `B` | pop overlay, **keep the menu open**, value unchanged |
+| anything else | no-op — the overlay must not leak input to the root list |
+
+### `CONFIRM_MODAL` (pushed)
+
+| Input | Effect |
+|---|---|
+| `Left` / `Right` / `Up` / `Down` | move between the two buttons |
+| `A` | fire the focused button, pop modal (`on_action` for confirm) |
+| `B` | pop modal, keep menu open, **no action** |
+| open focus | **Cancel** when `confirm_destructive`, otherwise **Confirm** |
+
+### `TOAST`
+
+Non-modal. Never takes focus, never blocks input, never appears in the focus order. Duration is
+the caller's `duration_ms`, default `2200 ms`, exits on its own.
+
+### `CLOSING_WAIT_RELEASE`
+
+Captures **everything** and drops it. Exits when no button is held (plus spring settled), or at the
+`500 ms` timeout. Nothing from this window may reach the game or the next menu open.
+
+## 9. Sound cues
+
+| ID | When |
+|---|---|
+| `VELUM_SFX_MOVE` | focus changes |
+| `VELUM_SFX_TICK` | value steps (segmented, slider, switch) |
+| `VELUM_SFX_CONFIRM` | `A` commits something |
+| `VELUM_SFX_BACK` | `B` pops an overlay |
+| `VELUM_SFX_ERROR` | destructive/refused action |
+
+The library never plays audio: it calls `on_sfx` and the host decides.
+
+## 10. Accessibility and safety floor
+
+- Minimum contrast for `text_primary` on `surface`: ≥ 7:1. Verified by a unit test on the token
+  table, not by eye.
+- Every interactive element is reachable by gamepad alone; touch is a second path, never the only
+  one.
+- No layout may place content inside `safe_insets`. A test asserts the drawer/card rect lies
+  within the safe rect for a set of aspect ratios and insets.

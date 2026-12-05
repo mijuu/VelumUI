@@ -1,0 +1,337 @@
+/* VelumUI — a native, console-grade overlay menu library for ported games.
+ *
+ * This header is the entire public surface. It is versioned, dlopen-able, and depends on nothing
+ * but the C standard library types. Hosts never need to include a graphics header first: GPU
+ * handles cross the boundary as opaque pointers and integers.
+ *
+ *   velum_api_t const *api = velum_get_api(VELUM_API_VERSION);
+ *
+ * The library owns the pause settings menu, confirmation modals and toasts. It never owns the
+ * present path, never reads host state, and never links the platform graphics loader.
+ */
+#ifndef VELUM_H
+#define VELUM_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define VELUM_API_VERSION 1u
+
+#if defined(_WIN32)
+#  define VELUM_EXPORT __declspec(dllexport)
+#else
+#  define VELUM_EXPORT __attribute__((visibility("default")))
+#endif
+
+/* Fills .struct_size and zeroes the rest. Always the first line after declaring a descriptor. */
+#define VELUM_INIT_STRUCT(p) do { memset((p), 0, sizeof *(p)); (p)->struct_size = (uint32_t)sizeof *(p); } while (0)
+
+/* ---------------------------------------------------------------------------------------------
+ * Backends
+ * ------------------------------------------------------------------------------------------- */
+
+typedef enum velum_backend_t {
+    VELUM_BACKEND_NULL   = 0,  /* no rendering: layout and input only (tests, headless hosts) */
+    VELUM_BACKEND_METAL  = 1,
+    VELUM_BACKEND_VULKAN = 2
+} velum_backend_t;
+
+/* ---------------------------------------------------------------------------------------------
+ * Themes and layout presets
+ * ------------------------------------------------------------------------------------------- */
+
+typedef enum velum_theme_preset_t {
+    VELUM_THEME_CONSOLE_OBSIDIAN = 0,  /* default: deep glass, cyan accent */
+    VELUM_THEME_HORIZON_SLATE    = 1,  /* lighter graphite glass, mint accent */
+    VELUM_THEME_CUSTOM           = 2   /* use velum_config_t::custom_theme */
+} velum_theme_preset_t;
+
+typedef enum velum_layout_preset_t {
+    VELUM_LAYOUT_DRAWER_LEFT = 0,  /* floating left drawer + category rail (console control center) */
+    VELUM_LAYOUT_CARD_CENTER = 1   /* centered two-column card (console settings app) */
+} velum_layout_preset_t;
+
+/* A color authored in sRGB, straight (non-premultiplied) alpha. */
+typedef struct velum_color_t { float r, g, b, a; } velum_color_t;
+
+/* Every visual value the library uses. No other source of visual constants exists; see
+ * docs/DESIGN_SPEC.md for the meaning and the default theme's values. Sizes are in dp. */
+typedef struct velum_theme_t {
+    uint32_t struct_size;
+
+    velum_color_t bg_dim, bg_vignette;
+    velum_color_t surface, surface_raised, surface_sunken;
+    velum_color_t hairline, hairline_strong;
+    velum_color_t text_primary, text_secondary, text_disabled;
+    velum_color_t accent, accent_soft;
+    velum_color_t warn, danger;
+    velum_color_t toast_bg;
+
+    float type_title, type_body, type_caption;      /* dp */
+    float radius_panel, radius_row, radius_modal;
+    float shadow_blur, shadow_offset_y, shadow_alpha;
+    float glow_width;
+    float pad_x, pad_y, row_height, row_gap, rail_width;
+    float max_card_w, max_card_h;
+
+    float omega_panel, zeta_panel;                  /* springs */
+    float omega_focus, zeta_focus;
+    float omega_scroll, zeta_scroll;
+    float omega_widget, zeta_widget;
+} velum_theme_t;
+
+/* ---------------------------------------------------------------------------------------------
+ * Content: the settings schema
+ * ------------------------------------------------------------------------------------------- */
+
+typedef enum velum_item_kind_t {
+    VELUM_ITEM_ROW        = 0,  /* an action or a sub-page opener */
+    VELUM_ITEM_SWITCH     = 1,
+    VELUM_ITEM_SEGMENTED  = 2,  /* a few inline choices */
+    VELUM_ITEM_SLIDER     = 3,
+    VELUM_ITEM_DROPDOWN   = 4,  /* many choices, in a pushed overlay */
+    VELUM_ITEM_PAGED_LIST = 5   /* many choices, paged, committed on open */
+} velum_item_kind_t;
+
+typedef enum velum_apply_mode_t {
+    VELUM_APPLY_LIVE             = 0,
+    VELUM_APPLY_RESTART_REQUIRED = 1
+} velum_apply_mode_t;
+
+typedef struct velum_value_t {
+    int32_t i;   /* SWITCH: 0/1 · SEGMENTED/DROPDOWN/PAGED_LIST: option index · SLIDER: scaled */
+    float   f;   /* SLIDER: the value itself */
+} velum_value_t;
+
+typedef struct velum_item_t {
+    uint32_t struct_size;
+    const char *id;            /* stable key, matched by host callbacks and visibility rules */
+    const char *label;
+    const char *subtitle;      /* optional, one line under the label */
+    const char *right_badge;   /* optional state text for ROW (never editable) */
+    velum_item_kind_t kind;
+    velum_apply_mode_t apply_mode;
+    int32_t disabled;
+    int32_t focusable;         /* 0 = drawn but skipped by focus (a section header) */
+
+    velum_value_t value;
+    velum_value_t default_value;
+    int32_t has_default;       /* X resets to default_value */
+
+    /* SLIDER */
+    float min_f, max_f, step_f;
+
+    /* SEGMENTED / DROPDOWN / PAGED_LIST */
+    const char *const *options;
+    uint32_t option_count;
+    uint32_t page_size;        /* PAGED_LIST rows per page; 0 = a sane default */
+
+    /* Declarative visibility: hidden unless item [visible_if_id] has integer value
+     * [visible_if_int]. id NULL = always visible. */
+    const char *visible_if_id;
+    int32_t visible_if_int;
+
+    /* ROW: a confirmation before on_action fires. */
+    const char *confirm_title;
+    const char *confirm_body;
+    int32_t confirm_destructive;
+} velum_item_t;
+
+typedef struct velum_page_t {
+    uint32_t struct_size;
+    const char *id;
+    const char *title;
+    const char *glyph;         /* optional short rail glyph or 1-2 character tag */
+    const velum_item_t *items;
+    uint32_t item_count;
+} velum_page_t;
+
+typedef struct velum_schema_t {
+    uint32_t struct_size;
+    const char *game_title;    /* shown in the header */
+    const char *subtitle;      /* optional, e.g. build or frame-rate line */
+    const velum_page_t *pages;
+    uint32_t page_count;
+} velum_schema_t;
+
+/* ---------------------------------------------------------------------------------------------
+ * Input
+ * ------------------------------------------------------------------------------------------- */
+
+enum {
+    VELUM_BTN_UP    = 1u << 0,
+    VELUM_BTN_DOWN  = 1u << 1,
+    VELUM_BTN_LEFT  = 1u << 2,
+    VELUM_BTN_RIGHT = 1u << 3,
+    VELUM_BTN_A     = 1u << 4,   /* confirm */
+    VELUM_BTN_B     = 1u << 5,   /* back */
+    VELUM_BTN_X     = 1u << 6,   /* reset to default */
+    VELUM_BTN_Y     = 1u << 7,   /* reserved */
+    VELUM_BTN_L1    = 1u << 8,   /* previous category */
+    VELUM_BTN_R1    = 1u << 9,   /* next category */
+    VELUM_BTN_L2    = 1u << 10,  /* previous page in a PAGED_LIST */
+    VELUM_BTN_R2    = 1u << 11,  /* next page in a PAGED_LIST */
+    VELUM_BTN_MENU  = 1u << 12   /* toggle open/close */
+};
+
+typedef struct velum_gamepad_t {
+    uint32_t struct_size;
+    uint32_t buttons;   /* VELUM_BTN_* bitmask, current held state */
+    float lx, ly;       /* left stick, -1..1, y down positive */
+    float rx, ry;       /* right stick */
+} velum_gamepad_t;
+
+typedef enum velum_pointer_kind_t {
+    VELUM_POINTER_DOWN   = 0,
+    VELUM_POINTER_MOVE   = 1,
+    VELUM_POINTER_UP     = 2,
+    VELUM_POINTER_SCROLL = 3
+} velum_pointer_kind_t;
+
+typedef struct velum_pointer_t {
+    uint32_t struct_size;
+    velum_pointer_kind_t kind;
+    float x, y;         /* display pixels, origin top-left */
+    float scroll_dy;    /* SCROLL only, positive = content down */
+} velum_pointer_t;
+
+/* ---------------------------------------------------------------------------------------------
+ * Sound cues (the host plays them; the library never touches audio)
+ * ------------------------------------------------------------------------------------------- */
+
+typedef enum velum_sfx_t {
+    VELUM_SFX_MOVE    = 0,
+    VELUM_SFX_TICK    = 1,
+    VELUM_SFX_CONFIRM = 2,
+    VELUM_SFX_BACK    = 3,
+    VELUM_SFX_ERROR   = 4
+} velum_sfx_t;
+
+/* ---------------------------------------------------------------------------------------------
+ * Host callbacks
+ * ------------------------------------------------------------------------------------------- */
+
+/* A ROW's action fired (after any confirmation). `id` is the item's id. */
+typedef void (*velum_action_fn)(void *user, const char *item_id);
+typedef void (*velum_sfx_fn)(void *user, velum_sfx_t cue);
+typedef void (*velum_close_fn)(void *user);   /* the menu finished closing; unfreeze the game */
+
+/* ---------------------------------------------------------------------------------------------
+ * Configuration
+ * ------------------------------------------------------------------------------------------- */
+
+typedef struct velum_config_t {
+    uint32_t struct_size;
+    velum_backend_t backend;
+    velum_layout_preset_t layout_preset;
+    velum_theme_preset_t theme_preset;
+    const velum_theme_t *custom_theme;    /* when theme_preset == VELUM_THEME_CUSTOM */
+    float user_scale;                     /* multiplies ui_scale; 0 = 1.0 */
+    const char *system_cjk_font_path;     /* NULL = platform default lookup */
+
+    velum_action_fn on_action;
+    velum_sfx_fn on_sfx;
+    velum_close_fn on_closed;
+    void *user;
+
+    union {
+        struct { void *device; } mtl;     /* id<MTLDevice>, as an opaque pointer */
+        struct {
+            void *instance;
+            void *physical_device;
+            void *device;
+            void *queue;
+            uint32_t queue_family;
+            void *get_instance_proc_addr;  /* PFN_vkGetInstanceProcAddr */
+            void *get_device_proc_addr;    /* PFN_vkGetDeviceProcAddr */
+            int32_t has_dynamic_rendering;
+        } vk;
+    } be;
+} velum_config_t;
+
+/* ---------------------------------------------------------------------------------------------
+ * Per-frame descriptor
+ * ------------------------------------------------------------------------------------------- */
+
+typedef struct velum_frame_t {
+    uint32_t struct_size;
+    uint32_t width, height;      /* target pixels */
+    float dpi;                   /* 0 = 160 (Android's baseline) */
+    float safe_insets[4];        /* left, top, right, bottom, in pixels */
+    uint32_t pre_transform_deg;  /* 0/90/180/270: content is drawn upright, host rotates */
+    int32_t target_is_srgb;      /* 1 = the target format encodes sRGB */
+    float backdrop_uv_rect[4];   /* u0, v0, u1, v1 into the game frame; v0 > v1 = bottom-up */
+    uint32_t backdrop_revision;  /* changes only when the game frame changed */
+
+    union {
+        struct {
+            void *cmd_buffer;        /* id<MTLCommandBuffer> */
+            void *target_texture;    /* id<MTLTexture> */
+            void *backdrop_texture;  /* id<MTLTexture> or NULL */
+        } mtl;
+        struct {
+            void *cmd_buffer;        /* VkCommandBuffer */
+            uint64_t target_image;   /* VkImage */
+            uint64_t target_view;    /* VkImageView */
+            uint32_t target_format;  /* VkFormat */
+            uint32_t target_current_layout;
+            uint32_t target_final_layout;
+            uint64_t backdrop_image;
+            uint64_t backdrop_view;
+        } vk;
+    } be;
+} velum_frame_t;
+
+/* ---------------------------------------------------------------------------------------------
+ * Opaque context and the dlopen-able function table
+ * ------------------------------------------------------------------------------------------- */
+
+typedef struct velum_context_t velum_context_t;  /* opaque */
+
+typedef enum velum_lifecycle_t {
+    VELUM_STATE_CLOSED              = 0,
+    VELUM_STATE_OPENING             = 1,
+    VELUM_STATE_OPEN                = 2,
+    VELUM_STATE_CLOSING_WAIT_RELEASE = 3
+} velum_lifecycle_t;
+
+typedef struct velum_api_t {
+    uint32_t struct_size;
+    uint32_t api_version;
+
+    velum_context_t *(*create)(const velum_config_t *cfg);
+    void (*destroy)(velum_context_t *ctx);
+
+    void (*set_schema)(velum_context_t *ctx, const velum_schema_t *schema);
+
+    void (*submit_gamepad)(velum_context_t *ctx, const velum_gamepad_t *pad, int64_t now_ns);
+    void (*submit_pointer)(velum_context_t *ctx, const velum_pointer_t *ptr, int64_t now_ns);
+
+    void (*open)(velum_context_t *ctx, int64_t now_ns);
+    void (*request_close)(velum_context_t *ctx, int64_t now_ns);
+    velum_lifecycle_t (*lifecycle)(velum_context_t *ctx);
+    int32_t (*is_capturing_input)(velum_context_t *ctx);
+    int32_t (*want_frame)(velum_context_t *ctx, int64_t now_ns);
+
+    void (*render)(velum_context_t *ctx, int64_t now_ns, const velum_frame_t *frame);
+
+    /* Schema mutation from the host (asynchronous actions, imports, resets). */
+    void (*set_value)(velum_context_t *ctx, const char *item_id, const velum_value_t *value);
+    int32_t (*get_value)(velum_context_t *ctx, const char *item_id, velum_value_t *out);
+    int32_t (*is_modified)(velum_context_t *ctx, const char *item_id);
+    int32_t (*needs_restart)(velum_context_t *ctx);
+    void (*post_toast)(velum_context_t *ctx, const char *message, int32_t is_error, uint32_t duration_ms);
+} velum_api_t;
+
+/* The only exported symbol needed for dlopen use. Returns NULL for an unknown version. */
+VELUM_EXPORT const velum_api_t *velum_get_api(uint32_t api_version);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* VELUM_H */

@@ -1,0 +1,87 @@
+# VelumUI — macOS / Linux-C build.
+#
+#   make            libvelum.dylib, libvelum.a, the previewer
+#   make test       headless logic tests + a dlopen check of the real artifact
+#   make snapshot   offscreen Metal PNGs in build/snapshots/
+#   make preview    run the interactive previewer
+#   make clean
+#
+# The core is strict C11 with -Werror. Objective-C is confined to the Metal backend and the
+# previewer, and is compiled without ARC because both use manual retain/release.
+
+CC      ?= clang
+BUILD   := build
+
+CORE_SRC := src/velum_spring.c src/velum_theme.c src/velum_core.c src/velum_layout.c
+CORE_OBJ := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE_SRC))
+VK_OBJ   := $(BUILD)/velum_vk_stub.o
+MTL_OBJ  := $(BUILD)/velum_metal.o
+
+CSTD   := -std=c11
+WARN   := -Wall -Wextra -Werror
+INC    := -Iinclude -Isrc
+CFLAGS := $(CSTD) $(WARN) -O2 -g -fPIC -fvisibility=hidden $(INC) -D_GNU_SOURCE
+OBJCFLAGS := $(WARN) -O2 -g -fPIC -fvisibility=hidden -fno-objc-arc $(INC)
+
+DYLIB := $(BUILD)/libvelum.dylib
+STLIB := $(BUILD)/libvelum.a
+PREVIEW := $(BUILD)/velum_preview
+TESTBIN := $(BUILD)/test_core
+
+METAL_FW := -framework Metal -framework Foundation -framework CoreText -framework CoreGraphics
+FRAMEWORKS := $(METAL_FW) -lpthread
+
+SNAPDIR := $(BUILD)/snapshots
+
+.PHONY: all test snapshot preview clean run-snapshot
+all: $(DYLIB) $(STLIB) $(PREVIEW)
+
+$(BUILD):
+	@mkdir -p $(BUILD)
+
+$(BUILD)/%.o: src/%.c | $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/velum_vk_stub.o: src/vk/velum_vk_stub.c | $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/velum_metal.o: src/metal/velum_metal.m | $(BUILD)
+	$(CC) $(OBJCFLAGS) -MMD -MP -c $< -o $@
+
+# Header dependencies, so a struct change in velum_internal.h rebuilds every consumer.
+-include $(wildcard $(BUILD)/*.d)
+
+$(DYLIB): $(CORE_OBJ) $(VK_OBJ) $(MTL_OBJ)
+	$(CC) -dynamiclib -install_name @rpath/libvelum.dylib -o $@ $^ $(FRAMEWORKS)
+
+$(STLIB): $(CORE_OBJ) $(VK_OBJ)
+	@rm -f $@
+	ar rcs $@ $^
+
+$(TESTBIN): tests/test_core.c tests/stub_metal.c $(CORE_OBJ) $(VK_OBJ) | $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -MF $(BUILD)/test_core.d -o $@ tests/test_core.c tests/stub_metal.c $(CORE_OBJ) $(VK_OBJ) -lpthread
+
+$(PREVIEW): preview/mac_preview.m $(DYLIB)
+	$(CC) $(OBJCFLAGS) -MMD -MP -MF $(BUILD)/velum_preview.d -o $@ $< -L$(BUILD) -lvelum -Wl,-rpath,@loader_path \
+		-framework Cocoa -framework Metal -framework QuartzCore -framework ImageIO \
+		-framework CoreGraphics -framework CoreText
+
+test: $(TESTBIN) $(DYLIB)
+	@$(TESTBIN)
+
+snapshot: $(PREVIEW)
+	@mkdir -p $(SNAPDIR)
+	$(PREVIEW) --headless --out $(SNAPDIR)/01_ps5_drawer_zh.png \
+		--preset drawer --theme obsidian --lang zh --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/02_switch_card_en.png \
+		--preset card --theme slate --lang en --srgb 1 --size 1920x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/03_confirm_modal_toast.png \
+		--preset drawer --theme obsidian --lang zh --modal --toast --srgb 1 --size 1920x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/04_unorm_gamma_check.png \
+		--preset drawer --theme obsidian --lang zh --srgb 0 --size 2400x1080
+
+preview: $(PREVIEW)
+	$(PREVIEW)
+
+clean:
+	rm -rf $(BUILD)

@@ -1,0 +1,760 @@
+/* Lifecycle, input, focus stack, overlays and the frame entry point.
+ *
+ * Threading model: any thread may submit input; only the render thread calls advance/render.
+ * Everything else is single-threaded by contract. */
+#define _DARWIN_C_SOURCE 1
+
+#include "velum_internal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+/* ---------------------------------------------------------------------------------------------
+ * Theme entry points (velum_theme.c)
+ * ------------------------------------------------------------------------------------------- */
+
+void  velum_theme_builtin(velum_theme_t *t, velum_theme_preset_t preset);
+void  velum_theme_scale(velum_theme_t *t, float s);
+
+static char *dup_str(const char *s) {
+    if (!s) return NULL;
+    size_t n = strlen(s) + 1;
+    char *p = (char *)malloc(n);
+    if (p) memcpy(p, s, n);
+    return p;
+}
+
+void velum_post_toast(velum_context_t *c, const char *message, int32_t is_error, uint32_t duration_ms);
+void velum_open(velum_context_t *c, int64_t now_ns);
+void velum_request_close(velum_context_t *c, int64_t now_ns);
+
+static void sfx(velum_context_t *c, velum_sfx_t id) {
+    if (c->cfg.on_sfx) c->cfg.on_sfx(c->cfg.user, id);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Schema helpers
+ * ------------------------------------------------------------------------------------------- */
+
+int32_t velum_item_visible(const velum_context_t *c, const velum_item_t *it) {
+    if (!it->visible_if_id) return 1;
+    for (uint32_t i = 0; i < c->item_total; ++i)
+        if (strcmp(c->items[i].id, it->visible_if_id) == 0)
+            return c->items[i].value.i == it->visible_if_int;
+    return 1;   /* a dangling condition must not hide the item forever */
+}
+
+void velum_page_span(const velum_context_t *c, uint32_t page, uint32_t *first, uint32_t *count) {
+    uint32_t f = 0;
+    for (uint32_t i = 0; i < page && i < c->page_count; ++i) f += c->pages[i].item_count;
+    *first = f;
+    *count = page < c->page_count ? c->pages[page].item_count : 0;
+}
+
+int32_t velum_page_visible_focusable(const velum_context_t *c, uint32_t page) {
+    uint32_t first, count;
+    velum_page_span(c, page, &first, &count);
+    int32_t n = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const velum_item_t *it = &c->items[first + i];
+        if (it->focusable && velum_item_visible(c, it)) ++n;
+    }
+    return n;
+}
+
+uint32_t velum_total_visible_focusable(const velum_context_t *c) {
+    uint32_t n = 0;
+    for (uint32_t p = 0; p < c->page_count; ++p) n += (uint32_t)velum_page_visible_focusable(c, p);
+    return n;
+}
+
+const velum_item_t *velum_find_item(const velum_context_t *c, const char *id, uint32_t *page_out, uint32_t *index_out) {
+    if (!id) return NULL;
+    for (uint32_t i = 0; i < c->item_total; ++i) {
+        if (c->items[i].id && strcmp(c->items[i].id, id) == 0) {
+            if (page_out || index_out) {
+                uint32_t base = 0;
+                for (uint32_t p = 0; p < c->page_count; ++p) {
+                    if (i < base + c->pages[p].item_count) {
+                        if (page_out) *page_out = p;
+                        if (index_out) *index_out = i - base;
+                        break;
+                    }
+                    base += c->pages[p].item_count;
+                }
+            }
+            return &c->items[i];
+        }
+    }
+    return NULL;
+}
+
+static const velum_item_t *focused_item(const velum_context_t *c) {
+    uint32_t first, count;
+    velum_page_span(c, (uint32_t)c->page, &first, &count);
+    int32_t k = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const velum_item_t *it = &c->items[first + i];
+        if (!it->focusable || !velum_item_visible(c, it)) continue;
+        if (k == c->item) return it;
+        ++k;
+    }
+    return NULL;
+}
+
+/* Keeps focus valid after visibility flips or a page change. */
+static void clamp_focus(velum_context_t *c) {
+    if (c->page_count == 0) { c->page = 0; c->item = 0; return; }
+    if (c->page < 0) c->page = 0;
+    if ((uint32_t)c->page >= c->page_count) c->page = (int32_t)c->page_count - 1;
+    int32_t n = velum_page_visible_focusable(c, (uint32_t)c->page);
+    if (n <= 0) { c->item = 0; return; }
+    if (c->item < 0) c->item = 0;
+    if (c->item >= n) c->item = n - 1;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Value mutation
+ * ------------------------------------------------------------------------------------------- */
+
+static void snapshot_take(velum_context_t *c) {
+    free(c->snapshot);
+    c->snapshot = NULL;
+    if (c->item_total == 0) { c->snapshot_valid = 0; return; }
+    c->snapshot = (velum_value_t *)calloc(c->item_total, sizeof *c->snapshot);
+    if (!c->snapshot) { c->snapshot_valid = 0; return; }
+    for (uint32_t i = 0; i < c->item_total; ++i) c->snapshot[i] = c->items[i].value;
+    c->snapshot_valid = 1;
+}
+
+static void value_set(velum_context_t *c, velum_item_t *it, velum_value_t v) {
+    it->value = v;
+    /* A dependency may have flipped: a now-hidden item must not keep focus. */
+    clamp_focus(c);
+}
+
+void velum_server_set_value(velum_context_t *c, const velum_item_t *it, velum_value_t v) {
+    value_set(c, (velum_item_t *)it, v);
+}
+
+static void step_item(velum_context_t *c, velum_item_t *it, int32_t dir) {
+    switch (it->kind) {
+        case VELUM_ITEM_SWITCH:
+            it->value.i = !it->value.i;
+            sfx(c, VELUM_SFX_TICK);
+            break;
+        case VELUM_ITEM_SEGMENTED:
+        case VELUM_ITEM_DROPDOWN:
+        case VELUM_ITEM_PAGED_LIST: {
+            int32_t n = (int32_t)it->option_count;
+            if (n <= 0) break;
+            int32_t v = it->value.i + dir;
+            if (v < 0) v = 0;
+            if (v >= n) v = n - 1;
+            if (v != it->value.i) { it->value.i = v; sfx(c, VELUM_SFX_TICK); }
+            break;
+        }
+        case VELUM_ITEM_SLIDER: {
+            float step = it->step_f > 0.0f ? it->step_f : 1.0f;
+            float v = it->value.f + (float)dir * step;
+            if (v < it->min_f) v = it->min_f;
+            if (v > it->max_f) v = it->max_f;
+            if (v != it->value.f) {
+                it->value.f = v;
+                it->value.i = (int32_t)v;
+                sfx(c, VELUM_SFX_TICK);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+    value_set(c, it, it->value);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Input handling
+ * ------------------------------------------------------------------------------------------- */
+
+static void overlay_close(velum_context_t *c, int32_t fire) {
+    (void)fire;
+    c->overlay = 0;
+    c->overlay_sel = 0;
+    c->overlay_page = 0;
+    clamp_focus(c);
+}
+
+static void confirm_fire(velum_context_t *c, const velum_item_t *it, int32_t confirmed) {
+    if (confirmed && c->cfg.on_action && it && it->id) {
+        sfx(c, VELUM_SFX_CONFIRM);
+        c->cfg.on_action(c->cfg.user, it->id);
+    }
+    overlay_close(c, 0);
+}
+
+static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed, int64_t now) {
+    const int32_t up = (pressed & VELUM_BTN_UP) != 0;
+    const int32_t down = (pressed & VELUM_BTN_DOWN) != 0;
+    const int32_t left = (pressed & VELUM_BTN_LEFT) != 0;
+    const int32_t right = (pressed & VELUM_BTN_RIGHT) != 0;
+    const int32_t a = (pressed & VELUM_BTN_A) != 0;
+    const int32_t b = (pressed & VELUM_BTN_B) != 0;
+    const int32_t x = (pressed & VELUM_BTN_X) != 0;
+    const int32_t l1 = (pressed & VELUM_BTN_L1) != 0;
+    const int32_t r1 = (pressed & VELUM_BTN_R1) != 0;
+    const int32_t l2 = (pressed & VELUM_BTN_L2) != 0;
+    const int32_t r2 = (pressed & VELUM_BTN_R2) != 0;
+    const int32_t menu = (pressed & VELUM_BTN_MENU) != 0;
+
+    if (c->state == VELUM_STATE_CLOSED) {
+        if (menu) velum_open(c, now);
+        return;
+    }
+
+    /* CLOSING_WAIT_RELEASE and OPENING swallow everything: this is the anti-leak window. */
+    if (c->state == VELUM_STATE_CLOSING_WAIT_RELEASE) return;
+
+    if (menu) { velum_request_close(c, now); return; }
+
+    if (c->overlay == 2) {
+        const velum_item_t *fit = focused_item(c);
+        if (l1 || r1 || left || right || up || down) c->overlay_sel = !c->overlay_sel;
+        else if (a) confirm_fire(c, fit, c->overlay_sel == 1);
+        else if (b) { sfx(c, VELUM_SFX_BACK); overlay_close(c, 0); }
+        return;
+    }
+
+    if (c->overlay == 1) {
+        const velum_item_t *fit = focused_item(c);
+        if (!fit) { overlay_close(c, 0); return; }
+        int32_t n = (int32_t)fit->option_count;
+        if (up || down) {
+            int32_t d = down ? 1 : -1;
+            int32_t v = c->overlay_sel + d;
+            if (v < 0) v = 0;
+            if (v >= n) v = n - 1;
+            if (v != c->overlay_sel) { c->overlay_sel = v; sfx(c, VELUM_SFX_MOVE); }
+        } else if (l2 || r2) {
+            uint32_t ps = fit->page_size ? fit->page_size : 8u;
+            int32_t pages = (n + (int32_t)ps - 1) / (int32_t)ps;
+            if (pages > 1) {
+                c->overlay_page += r2 ? 1 : -1;
+                if (c->overlay_page < 0) c->overlay_page = 0;
+                if (c->overlay_page >= pages) c->overlay_page = pages - 1;
+                c->overlay_sel = c->overlay_page * (int32_t)ps;
+                sfx(c, VELUM_SFX_MOVE);
+            }
+        } else if (a) {
+            velum_item_t *mit = (velum_item_t *)fit;
+            mit->value.i = c->overlay_sel;
+            sfx(c, VELUM_SFX_CONFIRM);
+            value_set(c, mit, mit->value);
+            overlay_close(c, 1);
+        } else if (b) {
+            sfx(c, VELUM_SFX_BACK);
+            overlay_close(c, 0);
+        }
+        return;
+    }
+
+    /* Root list. */
+    if (l1 || r1) {
+        if (c->page_count > 1) {
+            c->page += r1 ? 1 : -1;
+            if (c->page < 0) c->page = (int32_t)c->page_count - 1;
+            if ((uint32_t)c->page >= c->page_count) c->page = 0;
+            c->item = 0;
+            sfx(c, VELUM_SFX_MOVE);
+            clamp_focus(c);
+        }
+        return;
+    }
+
+    if (up || down) {
+        int32_t n = velum_page_visible_focusable(c, (uint32_t)c->page);
+        int32_t v = c->item + (down ? 1 : -1);
+        if (v < 0) v = 0;
+        if (v >= n) v = n - 1;
+        if (v != c->item) { c->item = v; sfx(c, VELUM_SFX_MOVE); }
+        return;
+    }
+
+    velum_item_t *it = (velum_item_t *)focused_item(c);
+    if (!it) return;
+
+    if (l2 || r2) {
+        if (it->kind == VELUM_ITEM_PAGED_LIST) step_item(c, it, r2 ? 1 : -1);
+        return;
+    }
+
+    if (left || right) {
+        if (it->disabled) return;
+        step_item(c, it, right ? 1 : -1);
+        return;
+    }
+
+    if (x) {
+        if (it->has_default && !it->disabled) {
+            value_set(c, it, it->default_value);
+            velum_post_toast(c, "Reset to default", 0, 1200);
+            sfx(c, VELUM_SFX_TICK);
+        }
+        return;
+    }
+
+    if (b) {
+        if (c->page > 0) { c->page = 0; c->item = 0; sfx(c, VELUM_SFX_BACK); clamp_focus(c); }
+        else velum_request_close(c, now);
+        return;
+    }
+
+    if (a) {
+        if (it->disabled) return;
+        if (it->kind == VELUM_ITEM_DROPDOWN || it->kind == VELUM_ITEM_PAGED_LIST) {
+            c->overlay = 1;
+            c->overlay_sel = it->value.i;
+            if (it->kind == VELUM_ITEM_PAGED_LIST && it->page_size) c->overlay_page = it->value.i / (int32_t)it->page_size;
+            else c->overlay_page = 0;
+            sfx(c, VELUM_SFX_CONFIRM);
+        } else if (it->kind == VELUM_ITEM_ROW) {
+            if (it->confirm_title) { c->overlay = 2; c->overlay_sel = it->confirm_destructive ? 0 : 1; sfx(c, VELUM_SFX_CONFIRM); }
+            else if (c->cfg.on_action && it->id) { sfx(c, VELUM_SFX_CONFIRM); c->cfg.on_action(c->cfg.user, it->id); }
+        } else {
+            step_item(c, it, 1);
+        }
+        return;
+    }
+    (void)now_btn;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Pointer handling (hit testing against the previous frame's layout)
+ * ------------------------------------------------------------------------------------------- */
+
+static void handle_pointer(velum_context_t *c, const velum_pointer_t *p, int64_t now) {
+    if (c->state == VELUM_STATE_CLOSING_WAIT_RELEASE || c->state == VELUM_STATE_CLOSED) return;
+    if (p->kind == VELUM_POINTER_SCROLL) {
+        c->scroll_target += p->scroll_dy * 40.0f;
+        return;
+    }
+    int32_t hit = velum_hit_test(c, p->x, p->y, p->kind == VELUM_POINTER_SCROLL ? p->scroll_dy : 0.0f);
+    if (p->kind == VELUM_POINTER_UP) {
+        if (hit == -3) { velum_request_close(c, now); return; }   /* outside the panel */
+        return;
+    }
+    if (p->kind != VELUM_POINTER_DOWN) return;
+    (void)hit;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Lifecycle
+ * ------------------------------------------------------------------------------------------- */
+
+void velum_open(velum_context_t *c, int64_t now_ns) {
+    if (!c) return;
+    if (c->state == VELUM_STATE_OPEN || c->state == VELUM_STATE_OPENING) return;
+    c->state = VELUM_STATE_OPENING;
+    c->page = 0;
+    c->item = 0;
+    c->overlay = 0;
+    c->item = 0;
+    c->scroll_target = 0.0f;
+    velum_spring_snap(&c->scroll, 0.0f);
+    velum_spring_set(&c->panel, 1.0f);
+    c->prev_btn = 0;
+    c->repeat_count = 0;
+    c->next_repeat_ns = 0;
+    c->close_wait_ns = 0;
+    c->now_ns = now_ns;
+    c->last_advance_ns = now_ns;
+    c->have_advanced = 0;
+    snapshot_take(c);
+}
+
+void velum_request_close(velum_context_t *c, int64_t now_ns) {
+    if (!c || c->state == VELUM_STATE_CLOSED) return;
+    c->state = VELUM_STATE_CLOSING_WAIT_RELEASE;
+    c->overlay = 0;
+    velum_spring_set(&c->panel, 0.0f);
+    c->close_wait_ns = now_ns;
+}
+
+velum_lifecycle_t velum_lifecycle(velum_context_t *c) { return c ? c->state : VELUM_STATE_CLOSED; }
+
+int32_t velum_is_capturing_input(velum_context_t *c) {
+    return c && c->state != VELUM_STATE_CLOSED;
+}
+
+int32_t velum_want_frame(velum_context_t *c, int64_t now_ns) {
+    if (!c) return 0;
+    velum_advance(c, now_ns);
+    if (c->state == VELUM_STATE_CLOSED) return 0;
+    if (!velum_spring_rest(&c->panel)) return 1;
+    if (!velum_spring_rest(&c->focus_y) || !velum_spring_rest(&c->focus_h)) return 1;
+    if (!velum_spring_rest(&c->scroll)) return 1;
+    if (c->state == VELUM_STATE_OPENING) {
+        c->state = VELUM_STATE_OPEN;
+        return 1;
+    }
+    if (c->toast_until_ns > now_ns) return 1;
+    if (c->next_repeat_ns > now_ns && c->prev_btn) return 1;
+    return 0;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Time step
+ * ------------------------------------------------------------------------------------------- */
+
+void velum_advance(velum_context_t *c, int64_t now_ns) {
+    if (!c) return;
+
+    float dt = 0.0f;
+    if (c->have_advanced) {
+        int64_t d = now_ns - c->last_advance_ns;
+        if (d > 0) dt = (float)d / 1e9f;
+    }
+    c->now_ns = now_ns;
+    c->last_advance_ns = now_ns;
+    c->have_advanced = 1;
+    if (dt > 0.25f) dt = 0.25f;
+
+    /* Drain the input queue: a full pad state snapshot plus any pointer events. */
+    velum_gamepad_t pad;
+    int32_t have_pad = 0;
+    velum_pointer_t ptrs[VELUM_MAX_PTR_EVENTS];
+    int32_t ptr_n = 0;
+
+    pthread_mutex_lock(&c->mu);
+    if (c->q_pad_valid) { pad = c->q_pad; have_pad = 1; c->q_pad_valid = 0; }
+    while (c->q_ptr_tail != c->q_ptr_head && ptr_n < VELUM_MAX_PTR_EVENTS) {
+        ptrs[ptr_n++] = c->q_ptr[c->q_ptr_tail];
+        c->q_ptr_tail = (c->q_ptr_tail + 1) % VELUM_MAX_PTR_EVENTS;
+    }
+    pthread_mutex_unlock(&c->mu);
+
+    if (have_pad) {
+        uint32_t btn = pad.buttons;
+        uint32_t pressed = btn & ~c->prev_btn;
+        uint32_t released = c->prev_btn & ~btn;
+        if (pressed) { handle_input(c, btn, pressed, now_ns); c->repeat_count = 0; c->next_repeat_ns = now_ns + 320000000ll; }
+        if (released) {
+            uint32_t nav = VELUM_BTN_UP | VELUM_BTN_DOWN | VELUM_BTN_LEFT | VELUM_BTN_RIGHT;
+            if (released & nav) { c->repeat_count = 0; c->next_repeat_ns = 0; }
+        }
+        c->prev_btn = btn;
+
+        /* Held-direction repeat, with acceleration after eight steps. */
+        if (c->state == VELUM_STATE_OPEN && c->overlay == 0) {
+            uint32_t nav = btn & (VELUM_BTN_UP | VELUM_BTN_DOWN);
+            if (nav && c->next_repeat_ns && now_ns >= c->next_repeat_ns) {
+                uint32_t one = nav;
+                handle_input(c, btn, one, now_ns);
+                c->repeat_count++;
+                int64_t step = c->repeat_count <= 8 ? 65000000ll : 40000000ll;
+                c->next_repeat_ns = now_ns + step;
+            }
+        }
+    }
+
+    for (int32_t i = 0; i < ptr_n; ++i) handle_pointer(c, &ptrs[i], now_ns);
+
+    /* Springs. */
+    velum_spring_step(&c->panel, dt);
+    velum_spring_step(&c->focus_y, dt);
+    velum_spring_step(&c->focus_h, dt);
+
+    /* Scroll follows the focus, clamped in layout; step toward the target here. */
+    velum_spring_set(&c->scroll, c->scroll_target);
+    velum_spring_step(&c->scroll, dt);
+
+    if (c->state == VELUM_STATE_CLOSING_WAIT_RELEASE) {
+        int32_t held = (c->prev_btn & ~VELUM_BTN_MENU) != 0;
+        if (velum_spring_rest(&c->panel) && !held) {
+            c->state = VELUM_STATE_CLOSED;
+            c->toast[0] = 0;
+            c->toast_until_ns = 0;
+            if (c->cfg.on_closed) c->cfg.on_closed(c->cfg.user);
+        } else if (!c->close_wait_ns) {
+            c->close_wait_ns = now_ns;
+        } else if (now_ns - c->close_wait_ns > 500000000ll && velum_spring_rest(&c->panel)) {
+            c->state = VELUM_STATE_CLOSED;
+            c->toast[0] = 0;
+            c->toast_until_ns = 0;
+            if (c->cfg.on_closed) c->cfg.on_closed(c->cfg.user);
+        }
+    }
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Public input
+ * ------------------------------------------------------------------------------------------- */
+
+void velum_submit_gamepad(velum_context_t *c, const velum_gamepad_t *pad, int64_t now_ns) {
+    if (!c || !pad) return;
+    pthread_mutex_lock(&c->mu);
+    c->q_pad = *pad;
+    c->q_pad_ns = now_ns;
+    c->q_pad_valid = 1;
+    pthread_mutex_unlock(&c->mu);
+}
+
+void velum_submit_pointer(velum_context_t *c, const velum_pointer_t *p, int64_t now_ns) {
+    if (!c || !p) return;
+    pthread_mutex_lock(&c->mu);
+    int32_t next = (c->q_ptr_head + 1) % VELUM_MAX_PTR_EVENTS;
+    if (next != c->q_ptr_tail) {
+        c->q_ptr[c->q_ptr_head] = *p;
+        c->q_ptr_head = next;
+    }
+    pthread_mutex_unlock(&c->mu);
+    (void)now_ns;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Schema mutation from the host
+ * ------------------------------------------------------------------------------------------- */
+
+void velum_set_value(velum_context_t *c, const char *item_id, const velum_value_t *value) {
+    if (!c || !value) return;
+    const velum_item_t *found = velum_find_item(c, item_id, NULL, NULL);
+    if (!found) return;
+    value_set(c, (velum_item_t *)found, *value);
+}
+
+int32_t velum_get_value(velum_context_t *c, const char *item_id, velum_value_t *out) {
+    if (!c) return 0;
+    const velum_item_t *found = velum_find_item(c, item_id, NULL, NULL);
+    if (!found) return 0;
+    if (out) *out = found->value;
+    return 1;
+}
+
+int32_t velum_is_modified(velum_context_t *c, const char *item_id) {
+    if (!c) return 0;
+    const velum_item_t *found = velum_find_item(c, item_id, NULL, NULL);
+    if (!found || !found->has_default) return 0;
+    return memcmp(&found->value, &found->default_value, sizeof(velum_value_t)) != 0;
+}
+
+int32_t velum_needs_restart(velum_context_t *c) {
+    if (!c || !c->snapshot_valid) return 0;
+    for (uint32_t i = 0; i < c->item_total; ++i) {
+        const velum_item_t *it = &c->items[i];
+        if (it->apply_mode != VELUM_APPLY_RESTART_REQUIRED) continue;
+        if (memcmp(&it->value, &c->snapshot[i], sizeof(velum_value_t)) != 0) return 1;
+    }
+    return 0;
+}
+
+void velum_post_toast(velum_context_t *c, const char *message, int32_t is_error, uint32_t duration_ms) {
+    if (!c) return;
+    if (!message) return;
+    size_t n = strlen(message);
+    if (n >= VELUM_TOAST_MAX) n = VELUM_TOAST_MAX - 1;
+    memcpy(c->toast, message, n);
+    c->toast[n] = 0;
+    c->toast_error = is_error;
+    int64_t base = c->now_ns ? c->now_ns : velum_now_ns();
+    c->toast_until_ns = base + (int64_t)(duration_ms ? duration_ms : 2200u) * 1000000ll;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Render
+ * ------------------------------------------------------------------------------------------- */
+
+void velum_render(velum_context_t *c, int64_t now_ns, const velum_frame_t *f) {
+    if (!c || !f) return;
+    velum_advance(c, now_ns);
+    if (c->state == VELUM_STATE_CLOSED) return;
+
+    c->last_w = f->width;
+    c->last_h = f->height;
+    c->last_dpi = f->dpi;
+    c->ins_l = f->safe_insets[0];
+    c->ins_t = f->safe_insets[1];
+    c->ins_r = f->safe_insets[2];
+    c->ins_b = f->safe_insets[3];
+
+    float scale = f->height > 0 ? (float)f->height / 720.0f : 1.0f;
+    if (scale < 0.85f) scale = 0.85f;
+    if (scale > 2.5f) scale = 2.5f;
+    if (c->cfg.user_scale > 0.0f) scale *= c->cfg.user_scale;
+
+    velum_layout_frame(c, f->width, f->height, f->dpi);
+    (void)scale;
+
+    if (!c->be.frame_begin || c->be.frame_begin(c->be.impl, c, f) != 0) return;
+    if (c->be.draw) c->be.draw(c->be.impl, c->cmds, c->cmd_n);
+    if (c->be.frame_end) c->be.frame_end(c->be.impl);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Create / destroy
+ * ------------------------------------------------------------------------------------------- */
+
+static velum_context_t *ctx_create(const velum_config_t *cfg) {
+    velum_context_t *c = (velum_context_t *)calloc(1, sizeof *c);
+    if (!c) return NULL;
+    c->cfg = *cfg;
+    c->layout = cfg->layout_preset;
+    c->panel.x = 0.0f; c->panel.target = 0.0f; c->panel.v = 0.0f;
+    c->item = 0; c->page = 0; c->overlay = 0;
+    c->state = VELUM_STATE_CLOSED;
+    pthread_mutex_init(&c->mu, NULL);
+
+    if (cfg->theme_preset == VELUM_THEME_CUSTOM && cfg->custom_theme)
+        c->theme = *cfg->custom_theme;
+    else
+        velum_theme_builtin(&c->theme, cfg->theme_preset);
+
+    float s = 1.0f;
+    if (cfg->user_scale > 0.0f) s = cfg->user_scale;
+    velum_theme_scale(&c->theme, s);
+
+    velum_spring_init(&c->panel, c->theme.omega_panel, c->theme.zeta_panel, 0.0f);
+    velum_spring_init(&c->focus_y, c->theme.omega_focus, c->theme.zeta_focus, 0.0f);
+    velum_spring_init(&c->focus_h, c->theme.omega_focus, c->theme.zeta_focus, 0.0f);
+    velum_spring_init(&c->scroll, c->theme.omega_scroll, c->theme.zeta_scroll, 0.0f);
+    velum_spring_init(&c->toast_y, 26.0f, 0.95f, 0.0f);
+    c->cmd_n = 0;
+    c->row_n = 0;
+    c->tab_n = 0;
+
+    if (cfg->backend == VELUM_BACKEND_METAL) {
+        extern int velum_metal_attach(velum_context_t *c);
+        if (velum_metal_attach(c) != 0) { pthread_mutex_destroy(&c->mu); free(c); return NULL; }
+    } else if (cfg->backend == VELUM_BACKEND_VULKAN) {
+        extern int velum_vk_attach(velum_context_t *c);
+        if (velum_vk_attach(c) != 0) { pthread_mutex_destroy(&c->mu); free(c); return NULL; }
+    }
+    return c;
+}
+
+static void ctx_destroy(velum_context_t *c) {
+    if (!c) return;
+    if (c->be.destroy) c->be.destroy(c->be.impl);
+    free(c->snapshot);
+    free(c->items);
+    free(c->pages);
+    free(c->title);
+    free(c->subtitle);
+    pthread_mutex_destroy(&c->mu);
+    free(c);
+}
+
+static void schema_free(velum_context_t *c) {
+    if (c->items) {
+        for (uint32_t i = 0; i < c->item_total; ++i) {
+            velum_item_t *it = &c->items[i];
+            free((void *)it->id);
+            free((void *)it->label);
+            free((void *)it->subtitle);
+            free((void *)it->right_badge);
+            free((void *)it->visible_if_id);
+            free((void *)it->confirm_title);
+            free((void *)it->confirm_body);
+            if (it->options) {
+                for (uint32_t k = 0; k < it->option_count; ++k) free((void *)it->options[k]);
+                free((void *)it->options);
+            }
+        }
+        free(c->items);
+        c->items = NULL;
+    }
+    free(c->pages);
+    c->pages = NULL;
+    c->item_total = 0;
+    c->page_count = 0;
+    free(c->snapshot);
+    c->snapshot = NULL;
+    c->snapshot_valid = 0;
+}
+
+static void schema_replace(velum_context_t *c, const velum_schema_t *s) {
+    schema_free(c);
+    if (!s) return;
+
+    free(c->title); free(c->subtitle);
+    c->title = dup_str(s->game_title);
+    c->subtitle = dup_str(s->subtitle);
+
+    uint32_t total = 0;
+    for (uint32_t p = 0; p < s->page_count; ++p) total += s->pages[p].item_count;
+    c->item_total = total;
+    c->page_count = s->page_count;
+
+    c->pages = (velum_page_t *)calloc(s->page_count ? s->page_count : 1, sizeof *c->pages);
+    c->items = (velum_item_t *)calloc(total ? total : 1, sizeof *c->items);
+    if (!c->pages || !c->items) { schema_free(c); return; }
+
+    uint32_t k = 0;
+    for (uint32_t p = 0; p < s->page_count; ++p) {
+        const velum_page_t *src = &s->pages[p];
+        velum_page_t *dst = &c->pages[p];
+        dst->struct_size = (uint32_t)sizeof *dst;
+        dst->id = dup_str(src->id);
+        dst->title = dup_str(src->title);
+        dst->glyph = dup_str(src->glyph);
+        dst->item_count = src->item_count;
+        dst->items = NULL;
+
+        for (uint32_t i = 0; i < src->item_count; ++i, ++k) {
+            const velum_item_t *si = &src->items[i];
+            velum_item_t *di = &c->items[k];
+            *di = *si;
+            di->struct_size = (uint32_t)sizeof *di;
+            di->id = dup_str(si->id);
+            di->label = dup_str(si->label);
+            di->subtitle = dup_str(si->subtitle);
+            di->right_badge = dup_str(si->right_badge);
+            di->visible_if_id = dup_str(si->visible_if_id);
+            di->confirm_title = dup_str(si->confirm_title);
+            di->confirm_body = dup_str(si->confirm_body);
+            if (si->options && si->option_count) {
+                const char **opts = (const char **)calloc(si->option_count, sizeof *opts);
+                if (opts) for (uint32_t o = 0; o < si->option_count; ++o) opts[o] = dup_str(si->options[o]);
+                di->options = opts;
+            } else {
+                di->options = NULL;
+                di->option_count = 0;
+            }
+        }
+    }
+    clamp_focus(c);
+    if (c->state != VELUM_STATE_CLOSED) snapshot_take(c);
+}
+
+void velum_set_schema(velum_context_t *c, const velum_schema_t *schema) {
+    if (!c) return;
+    schema_replace(c, schema);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The exported table
+ * ------------------------------------------------------------------------------------------- */
+
+static const velum_api_t g_api = {
+    (uint32_t)sizeof(velum_api_t),
+    VELUM_API_VERSION,
+    ctx_create,
+    ctx_destroy,
+    velum_set_schema,
+    velum_submit_gamepad,
+    velum_submit_pointer,
+    velum_open,
+    velum_request_close,
+    velum_lifecycle,
+    velum_is_capturing_input,
+    velum_want_frame,
+    velum_render,
+    velum_set_value,
+    velum_get_value,
+    velum_is_modified,
+    velum_needs_restart,
+    velum_post_toast
+};
+
+VELUM_EXPORT const velum_api_t *velum_get_api(uint32_t version) {
+    return version == VELUM_API_VERSION ? &g_api : NULL;
+}

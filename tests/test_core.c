@@ -1,0 +1,396 @@
+/* Headless logic tests. No GPU, no window: springs, focus, visibility, overlays and the
+ * key-release handshake must all be provable without a display. */
+#include "../src/velum_internal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <dlfcn.h>
+
+static int g_fail = 0;
+static int g_checks = 0;
+
+#define CHECK(cond, ...) do { ++g_checks; if (!(cond)) { ++g_fail; \
+    fprintf(stderr, "FAIL %s:%d: ", __FILE__, __LINE__); fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } } while (0)
+
+static int g_actions = 0;
+static void on_action(void *user, const char *id) { (void)user; (void)id; ++g_actions; }
+static const velum_api_t *API(void) { return velum_get_api(VELUM_API_VERSION); }
+
+static velum_context_t *make_ctx(velum_layout_preset_t layout) {
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = layout;
+    cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+    cfg.on_action = on_action;
+    return API()->create(&cfg);
+}
+
+static int64_t g_now = 1000000000ll;
+
+static void pad(velum_context_t *c, uint32_t buttons) {
+    velum_gamepad_t p;
+    VELUM_INIT_STRUCT(&p);
+    p.buttons = buttons;
+    API()->submit_gamepad(c, &p, g_now);
+    (void)API()->want_frame(c, g_now);
+}
+
+static void advance_ms(velum_context_t *c, int ms) {
+    for (int i = 0; i < ms / 8; ++i) {
+        g_now += 8000000ll;
+        (void)API()->want_frame(c, g_now);
+    }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+
+static const char *const k_options[] = { "Off", "Low", "Medium", "High", "Ultra" };
+static const char *const k_fps[] = { "30", "40", "60", "90", "120" };
+static const char *const k_cheats[] = { "Infinite health", "Infinite ammo", "Max money" };
+
+static velum_item_t g_items[6];
+static velum_page_t g_pages[2];
+static velum_schema_t g_schema;
+
+static void item(velum_item_t *it, const char *id, const char *label, velum_item_kind_t kind) {
+    memset(it, 0, sizeof *it);
+    it->struct_size = (uint32_t)sizeof *it;
+    it->id = id; it->label = label; it->kind = kind; it->focusable = 1;
+}
+
+static void build_schema(void) {
+    item(&g_items[0], "sr", "Super Resolution", VELUM_ITEM_SWITCH);
+    g_items[0].has_default = 1;
+
+    item(&g_items[1], "sharp", "Sharpness", VELUM_ITEM_SLIDER);
+    g_items[1].value.f = 60.0f; g_items[1].default_value.f = 60.0f;
+    g_items[1].has_default = 1; g_items[1].min_f = 0.0f; g_items[1].max_f = 100.0f; g_items[1].step_f = 5.0f;
+    g_items[1].visible_if_id = "sr"; g_items[1].visible_if_int = 1;
+
+    item(&g_items[2], "fps", "Frame Rate", VELUM_ITEM_SEGMENTED);
+    g_items[2].value.i = 2; g_items[2].default_value.i = 2; g_items[2].has_default = 1;
+    g_items[2].options = k_fps; g_items[2].option_count = 5;
+    g_items[2].apply_mode = VELUM_APPLY_RESTART_REQUIRED;
+
+    item(&g_items[3], "filter", "Filter", VELUM_ITEM_DROPDOWN);
+    g_items[3].value.i = 1; g_items[3].default_value.i = 1; g_items[3].has_default = 1;
+    g_items[3].options = k_options; g_items[3].option_count = 5;
+
+    item(&g_items[4], "cheat", "Active cheat", VELUM_ITEM_PAGED_LIST);
+    g_items[4].options = k_cheats; g_items[4].option_count = 3; g_items[4].page_size = 2;
+
+    item(&g_items[5], "resetall", "Reset all settings", VELUM_ITEM_ROW);
+    g_items[5].confirm_title = "Reset everything?";
+    g_items[5].confirm_body = "All settings return to their defaults.";
+    g_items[5].confirm_destructive = 1;
+
+    memset(g_pages, 0, sizeof g_pages);
+    g_pages[0].struct_size = (uint32_t)sizeof g_pages[0];
+    g_pages[0].id = "graphics"; g_pages[0].title = "Graphics"; g_pages[0].glyph = "G";
+    g_pages[0].items = &g_items[0]; g_pages[0].item_count = 4;
+    g_pages[1].struct_size = (uint32_t)sizeof g_pages[1];
+    g_pages[1].id = "cheats"; g_pages[1].title = "Cheats"; g_pages[1].glyph = "C";
+    g_pages[1].items = &g_items[4]; g_pages[1].item_count = 2;
+
+    memset(&g_schema, 0, sizeof g_schema);
+    g_schema.struct_size = (uint32_t)sizeof g_schema;
+    g_schema.game_title = "Test Game";
+    g_schema.subtitle = "1080p - 60 fps";
+    g_schema.pages = g_pages;
+    g_schema.page_count = 2;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+
+static void test_spring(void) {
+    const float steps[3] = { 1.0f / 60.0f, 1.0f / 120.0f, 0.5f };
+    for (int k = 0; k < 3; ++k) {
+        velum_spring_t s;
+        velum_spring_init(&s, 24.0f, 1.0f, 0.0f);
+        velum_spring_set(&s, 100.0f);
+        for (int i = 0; i < 4000 && !velum_spring_rest(&s); ++i) velum_spring_step(&s, steps[k]);
+        CHECK(velum_spring_rest(&s), "spring did not settle at dt=%.4f (x=%.3f v=%.3f)", steps[k], s.x, s.v);
+        CHECK(fabsf(s.x - 100.0f) < 0.5f, "spring settled at %.3f, wanted 100", s.x);
+        CHECK(isfinite(s.x) && isfinite(s.v), "spring produced a non-finite value");
+    }
+
+    velum_spring_t s;
+    velum_spring_init(&s, 32.0f, 0.92f, 0.0f);
+    velum_spring_set(&s, 1.0f);
+    float peak = 0.0f;
+    for (int i = 0; i < 600; ++i) { velum_spring_step(&s, 1.0f / 60.0f); if (s.x > peak) peak = s.x; }
+    CHECK(peak < 1.12f, "underdamped spring overshot to %.3f", peak);
+    CHECK(velum_spring_rest(&s), "widget spring did not settle");
+}
+
+static void test_lifecycle(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    CHECK(c != NULL, "context creation failed");
+    if (!c) return;
+    API()->set_schema(c, &g_schema);
+
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSED, "a new context must start closed");
+    CHECK(!API()->is_capturing_input(c), "a closed menu must not capture input");
+
+    API()->open(c, g_now);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPENING, "open() must enter OPENING");
+    CHECK(API()->is_capturing_input(c), "an opening menu must capture input");
+    CHECK(API()->want_frame(c, g_now), "the open animation must want frames");
+
+    advance_ms(c, 800);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN, "the menu must settle to OPEN, got %d",
+          (int)API()->lifecycle(c));
+    CHECK(!API()->want_frame(c, g_now), "an idle open menu must not want frames (0 fps idle)");
+
+    API()->request_close(c, g_now);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSING_WAIT_RELEASE, "close must enter the release phase");
+    API()->destroy(c);
+}
+
+static void test_focus_and_visibility(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN, "menu did not open");
+
+    CHECK(velum_page_visible_focusable(c, 0) == 3, "page 0 should have 3 visible rows, has %d",
+          velum_page_visible_focusable(c, 0));
+    CHECK(c->item == 0, "focus must start on the first row");
+
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->item == 1, "down must move to row 1, got %d", c->item);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->item == 2, "down must move to row 2, got %d", c->item);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->item == 2, "focus must clamp at the last row, got %d", c->item);
+
+    pad(c, VELUM_BTN_UP); pad(c, 0);
+    pad(c, VELUM_BTN_UP); pad(c, 0);
+    CHECK(c->item == 0, "up must reach the first row, got %d", c->item);
+
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->items[0].value.i == 1, "right on a switch must toggle it on");
+    CHECK(velum_page_visible_focusable(c, 0) == 4, "sharp must become visible, page has %d",
+          velum_page_visible_focusable(c, 0));
+
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->item == 1, "focus must land on the revealed slider, got %d", c->item);
+
+    pad(c, VELUM_BTN_UP); pad(c, 0);
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->items[0].value.i == 0, "right on a switch must toggle it off");
+    advance_ms(c, 80);
+    CHECK(c->item <= 2, "focus must be clamped after a row disappeared, got %d", c->item);
+
+    API()->destroy(c);
+}
+
+static void test_reset_and_restart(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->items[0].value.i == 1, "sr must be on");
+    CHECK(API()->is_modified(c, "sr"), "sr must report as modified");
+    pad(c, VELUM_BTN_X); pad(c, 0);
+    CHECK(c->items[0].value.i == 0, "X must restore the default");
+    CHECK(!API()->is_modified(c, "sr"), "sr must report as unmodified after the reset");
+
+    CHECK(!API()->needs_restart(c), "nothing changed yet");
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->item == 1, "focus should be on fps (sharp hidden), got %d", c->item);
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->items[2].value.i == 3, "segmented must step, got %d", c->items[2].value.i);
+    CHECK(API()->needs_restart(c), "a changed restart-required item must be reported");
+
+    API()->destroy(c);
+}
+
+static void test_overlays(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+
+    /* "sharp" is hidden while sr == 0, so page 0 exposes three focusable rows
+     * (sr, fps, filter) and focus indexes those, not the raw item array. */
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->item == 2, "focus should be on the dropdown row, got %d", c->item);
+
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 1, "A on a dropdown must push its overlay, overlay=%d", c->overlay);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN, "the menu must stay open under an overlay");
+
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->overlay_sel == 2, "down must move inside the overlay, sel=%d", c->overlay_sel);
+    pad(c, VELUM_BTN_B); pad(c, 0);
+    CHECK(c->overlay == 0, "B must pop the overlay");
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN, "B in an overlay must not close the menu");
+    CHECK(c->items[3].value.i == 1, "B must leave the value unchanged");
+
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 0, "A must commit and pop");
+    CHECK(c->items[3].value.i == 2, "A must commit the new value, got %d", c->items[3].value.i);
+
+    pad(c, VELUM_BTN_R1); pad(c, 0);
+    CHECK(c->page == 1, "R1 must change page, page=%d", c->page);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->item == 1, "focus should be on reset-all, got %d", c->item);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 2, "a confirming ROW must push a modal, overlay=%d", c->overlay);
+    CHECK(c->overlay_sel == 0, "a destructive modal must focus Cancel, sel=%d", c->overlay_sel);
+
+    int before = g_actions;
+    pad(c, VELUM_BTN_B); pad(c, 0);
+    CHECK(c->overlay == 0, "B must pop the modal");
+    CHECK(g_actions == before, "B must not fire the action");
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN, "B in a modal must not close the menu");
+
+    /* Confirming fires exactly one action. */
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 2, "A must reopen the modal");
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->overlay_sel == 1, "right must move to Confirm, sel=%d", c->overlay_sel);
+    int before2 = g_actions;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 0, "A on Confirm must pop the modal");
+    CHECK(g_actions == before2 + 1, "A on Confirm must fire exactly one action (%d -> %d)",
+          before2, g_actions);
+
+    API()->destroy(c);
+}
+
+static void test_key_release_drain(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+
+    pad(c, VELUM_BTN_B);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSING_WAIT_RELEASE, "B at root must start closing");
+    for (int i = 0; i < 40; ++i) {
+        g_now += 8000000ll;
+        (void)API()->want_frame(c, g_now);
+        CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSING_WAIT_RELEASE,
+              "a held B must keep the release phase (i=%d state=%d)", i, (int)API()->lifecycle(c));
+        CHECK(API()->is_capturing_input(c), "the release phase must keep capturing input");
+    }
+
+    pad(c, 0);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSED, "releasing B must finish the close, state=%d",
+          (int)API()->lifecycle(c));
+    CHECK(!API()->is_capturing_input(c), "a closed menu must not capture input");
+
+    API()->destroy(c);
+}
+
+static void render_null(velum_context_t *c, uint32_t w, uint32_t h) {
+    velum_frame_t f;
+    VELUM_INIT_STRUCT(&f);
+    f.width = w; f.height = h; f.dpi = 320.0f;
+    f.safe_insets[0] = 96.0f; f.safe_insets[2] = 96.0f;
+    f.safe_insets[1] = 24.0f; f.safe_insets[3] = 24.0f;
+    f.target_is_srgb = 1;
+    f.backdrop_uv_rect[2] = 1.0f; f.backdrop_uv_rect[3] = 1.0f;
+    API()->render(c, g_now, &f);
+}
+
+static void test_layout_and_hit(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_CARD_CENTER);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+
+    render_null(c, 1920, 1080);
+    CHECK(c->cmd_n > 0, "the layout must have produced commands");
+    CHECK(c->row_n > 0, "the layout must have produced hit-testable rows");
+    CHECK(c->tab_n == 2, "the card must have one tab per page, got %d", c->tab_n);
+
+    CHECK(c->panel_x >= 95.0f, "the panel must clear the left inset (x=%.1f)", c->panel_x);
+    CHECK(c->panel_x + c->panel_w <= 1920.0f - 95.0f,
+          "the panel must clear the right inset (right=%.1f)", c->panel_x + c->panel_w);
+    CHECK(c->panel_y >= 23.0f, "the panel must clear the top inset (y=%.1f)", c->panel_y);
+
+    float rx = c->rows[0].x + c->rows[0].w * 0.5f;
+    float ry = c->rows[0].y + c->rows[0].h * 0.5f;
+    CHECK(velum_hit_test(c, rx, ry, 0.0f) >= 0, "a click on a row must hit it");
+    CHECK(velum_hit_test(c, 4.0f, 4.0f, 0.0f) == -3, "a click outside the panel must report -3");
+
+    int32_t tabx = (int32_t)(c->tabs[1].x + c->tabs[1].w * 0.5f);
+    int32_t taby = (int32_t)(c->tabs[1].y + c->tabs[1].h * 0.5f);
+    CHECK(velum_hit_test(c, (float)tabx, (float)taby, 0.0f) == -2, "a click on a tab must switch pages");
+    CHECK(c->page == 1, "the tab click must select page 1, page=%d", c->page);
+
+    API()->destroy(c);
+}
+
+static void test_theme_contrast(void) {
+    velum_theme_t t;
+    velum_theme_builtin(&t, VELUM_THEME_CONSOLE_OBSIDIAN);
+    velum_theme_builtin(&t, VELUM_THEME_HORIZON_SLATE);
+    velum_theme_builtin(&t, VELUM_THEME_CONSOLE_OBSIDIAN);
+
+    /* WCAG relative luminance, computed on the sRGB tokens. */
+    velum_color_t fg = t.text_primary, bg = t.surface;
+    float lum[2];
+    velum_color_t cs[2] = { fg, bg };
+    for (int i = 0; i < 2; ++i) {
+        lum[i] = 0.2126f * velum_srgb_to_linear1(cs[i].r) +
+                 0.7152f * velum_srgb_to_linear1(cs[i].g) +
+                 0.0722f * velum_srgb_to_linear1(cs[i].b);
+    }
+    float hi = lum[0] > lum[1] ? lum[0] : lum[1];
+    float lo = lum[0] > lum[1] ? lum[1] : lum[0];
+    float ratio = (hi + 0.05f) / (lo + 0.05f);
+    CHECK(ratio >= 7.0f, "text_primary on surface must reach 7:1, got %.2f", ratio);
+}
+
+static void test_dlopen(void) {
+    void *h = dlopen("build/libvelum.dylib", RTLD_NOW | RTLD_LOCAL);
+    if (!h) {
+        fprintf(stderr, "note: dlopen check skipped (%s)\n", dlerror());
+        return;
+    }
+    typedef const velum_api_t *(*get_api_fn)(uint32_t);
+    get_api_fn get = (get_api_fn)dlsym(h, "velum_get_api");
+    CHECK(get != NULL, "velum_get_api must be exported");
+    if (get) {
+        const velum_api_t *api = get(VELUM_API_VERSION);
+        CHECK(api != NULL, "the exported table must answer the current version");
+        if (api) {
+            CHECK(api->api_version == VELUM_API_VERSION, "the table must report its version");
+            CHECK(api->create && api->render && api->want_frame, "the table must be populated");
+        }
+        CHECK(get(VELUM_API_VERSION + 7) == NULL, "an unknown version must return NULL");
+    }
+    dlclose(h);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+
+int main(void) {
+    printf("velum core tests\n");
+    build_schema();
+    test_spring();
+    test_lifecycle();
+    test_focus_and_visibility();
+    test_reset_and_restart();
+    test_overlays();
+    test_key_release_drain();
+    test_layout_and_hit();
+    test_theme_contrast();
+    test_dlopen();
+
+    printf("%d checks, %d failed\n", g_checks, g_fail);
+    printf("%s\n", g_fail ? "TESTS FAILED" : "ALL TESTS PASSED");
+    return g_fail ? 1 : 0;
+}

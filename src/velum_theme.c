@@ -1,0 +1,159 @@
+/* Color helpers, text utilities and the two built-in themes.
+ * Every visual constant in the library originates here or in velum_theme_t. */
+#include "velum_internal.h"
+
+float velum_clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+velum_color_t velum_color_srgb(float r, float g, float b, float a) {
+    velum_color_t c = { r / 255.0f, g / 255.0f, b / 255.0f, a };
+    return c;
+}
+
+float velum_srgb_to_linear1(float c) {
+    if (c <= 0.04045f) return c / 12.92f;
+    return powf((c + 0.055f) / 1.055f, 2.4f);
+}
+
+float velum_linear_to_srgb1(float c) {
+    if (c <= 0.0031308f) return c * 12.92f;
+    return 1.055f * powf(c, 1.0f / 2.4f) - 0.055f;
+}
+
+velum_color_t velum_color_linear(const velum_color_t *c) {
+    velum_color_t o = { velum_srgb_to_linear1(c->r), velum_srgb_to_linear1(c->g),
+                        velum_srgb_to_linear1(c->b), c->a };
+    return o;
+}
+
+velum_color_t velum_color_mul_a(const velum_color_t *c, float k) {
+    velum_color_t o = { c->r, c->g, c->b, c->a * k };
+    return o;
+}
+
+velum_color_t velum_color_mix(const velum_color_t *a, const velum_color_t *b, float t) {
+    velum_color_t o = { a->r + (b->r - a->r) * t, a->g + (b->g - a->g) * t,
+                        a->b + (b->b - a->b) * t, a->a + (b->a - a->a) * t };
+    return o;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+
+uint32_t velum_utf8_count(const char *s) {
+    uint32_t n = 0;
+    if (!s) return 0;
+    for (const unsigned char *p = (const unsigned char *)s; *p; ++p)
+        if ((*p & 0xC0u) != 0x80u) ++n;
+    return n;
+}
+
+/* Deterministic fallback measurement: wide glyphs (CJK) count 1.0 em, ASCII about 0.55 em.
+ * Layout and headless tests must agree exactly, so this must stay deterministic. */
+float velum_text_estimate(const char *s, float size) {
+    if (!s) return 0.0f;
+    float w = 0.0f;
+    for (const unsigned char *p = (const unsigned char *)s; *p; ) {
+        uint32_t cp;
+        if (*p < 0x80u) { cp = *p; p += 1; }
+        else if ((*p & 0xE0u) == 0xC0u) { cp = ((uint32_t)(p[0] & 0x1Fu) << 6) | (p[1] & 0x3Fu); p += 2; }
+        else if ((*p & 0xF0u) == 0xE0u) { cp = ((uint32_t)(p[0] & 0x0Fu) << 12) | ((uint32_t)(p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu); p += 3; }
+        else { cp = ((uint32_t)(p[0] & 0x07u) << 18) | ((uint32_t)(p[1] & 0x3Fu) << 12) | ((uint32_t)(p[2] & 0x3Fu) << 6) | (p[3] & 0x3Fu); p += 4; }
+        if (cp < 0x80u) {
+            if (cp == ' ') w += 0.28f;
+            else if (cp == 'i' || cp == 'l' || cp == 'j' || cp == 't' || cp == 'f' || cp == 'r') w += 0.34f;
+            else if (cp == 'm' || cp == 'w' || cp == 'M' || cp == 'W') w += 0.86f;
+            else w += 0.55f;
+        } else if (cp < 0x2000u) {
+            w += 0.85f;           /* Cyrillic, Greek, and friends */
+        } else if (cp >= 0x3000u && cp < 0xA000u) {
+            w += 1.0f;            /* CJK ideographs and kana */
+        } else if (cp >= 0xFF00u) {
+            w += 1.0f;            /* fullwidth forms */
+        } else {
+            w += 0.6f;
+        }
+    }
+    return w * size;
+}
+
+uint64_t velum_hash_bytes(uint64_t h, const void *p, size_t n) {
+    const unsigned char *b = (const unsigned char *)p;
+    for (size_t i = 0; i < n; ++i) { h ^= b[i]; h *= 1099511628211ull; }
+    return h;
+}
+
+uint64_t velum_hash_str(uint64_t h, const char *s) {
+    if (!s) return velum_hash_bytes(h, "\0", 1);
+    return velum_hash_bytes(h, s, strlen(s) + 1);
+}
+
+int64_t velum_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Themes. Values are the ones in docs/DESIGN_SPEC.md section 3.                               */
+
+static void theme_common(velum_theme_t *t) {
+    t->struct_size = (uint32_t)sizeof *t;
+    t->type_title = 21.0f;
+    t->type_body = 15.5f;
+    t->type_caption = 12.5f;
+    t->radius_panel = 18.0f;
+    t->radius_row = 10.0f;
+    t->radius_modal = 20.0f;
+    t->shadow_blur = 28.0f;
+    t->shadow_offset_y = 8.0f;
+    t->shadow_alpha = 0.45f;
+    t->glow_width = 2.0f;
+    t->pad_x = 24.0f;
+    t->pad_y = 24.0f;
+    t->row_height = 56.0f;
+    t->row_gap = 8.0f;
+    t->rail_width = 56.0f;
+    t->max_card_w = 760.0f;
+    t->max_card_h = 480.0f;
+    t->omega_panel = 24.0f;  t->zeta_panel = 1.00f;
+    t->omega_focus = 28.0f;  t->zeta_focus = 1.00f;
+    t->omega_scroll = 26.0f; t->zeta_scroll = 1.00f;
+    t->omega_widget = 32.0f; t->zeta_widget = 0.92f;
+
+    t->bg_vignette = velum_color_srgb(0, 0, 0, 0.35f);
+    t->hairline = velum_color_srgb(255, 255, 255, 0.11f);
+    t->hairline_strong = velum_color_srgb(255, 255, 255, 0.22f);
+    t->text_primary = velum_color_srgb(242, 245, 250, 1.0f);
+    t->text_secondary = velum_color_srgb(154, 164, 184, 1.0f);
+    t->text_disabled = velum_color_srgb(92, 100, 120, 1.0f);
+    t->warn = velum_color_srgb(255, 184, 77, 1.0f);
+    t->danger = velum_color_srgb(255, 92, 108, 1.0f);
+    t->toast_bg = velum_color_srgb(11, 14, 20, 0.94f);
+}
+
+void velum_theme_builtin(velum_theme_t *t, velum_theme_preset_t preset) {
+    theme_common(t);
+    if (preset == VELUM_THEME_HORIZON_SLATE) {
+        t->bg_dim = velum_color_srgb(10, 14, 20, 0.45f);
+        t->surface = velum_color_srgb(42, 51, 64, 0.78f);
+        t->surface_raised = velum_color_srgb(54, 65, 82, 0.94f);
+        t->surface_sunken = velum_color_srgb(22, 28, 38, 0.58f);
+        t->accent = velum_color_srgb(46, 229, 157, 1.0f);
+        t->accent_soft = velum_color_srgb(46, 229, 157, 0.16f);
+    } else {
+        t->bg_dim = velum_color_srgb(8, 10, 16, 0.56f);
+        t->surface = velum_color_srgb(24, 28, 38, 0.76f);
+        t->surface_raised = velum_color_srgb(34, 39, 54, 0.92f);
+        t->surface_sunken = velum_color_srgb(14, 17, 24, 0.55f);
+        t->accent = velum_color_srgb(76, 194, 255, 1.0f);
+        t->accent_soft = velum_color_srgb(76, 194, 255, 0.18f);
+    }
+}
+
+void velum_theme_scale(velum_theme_t *t, float s) {
+    if (s == 1.0f) return;
+    t->type_title *= s; t->type_body *= s; t->type_caption *= s;
+    t->radius_panel *= s; t->radius_row *= s; t->radius_modal *= s;
+    t->shadow_blur *= s; t->shadow_offset_y *= s; t->glow_width *= s;
+    t->pad_x *= s; t->pad_y *= s; t->row_height *= s; t->row_gap *= s; t->rail_width *= s;
+    t->max_card_w *= s; t->max_card_h *= s;
+}

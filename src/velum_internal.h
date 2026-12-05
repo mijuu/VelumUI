@@ -1,0 +1,184 @@
+/* Internal state. Nothing here is public: hosts include only velum.h. */
+#ifndef VELUM_INTERNAL_H
+#define VELUM_INTERNAL_H
+
+#include <math.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <string.h>
+
+#include "velum.h"
+
+#define VELUM_MAX_CMDS 2048
+#define VELUM_MAX_PTR_EVENTS 64
+#define VELUM_TOAST_MAX 192
+#define VELUM_MAX_ROWS 96
+
+/* ---------------------------------------------------------------------------------------------
+ * Spring
+ * ------------------------------------------------------------------------------------------- */
+
+typedef struct velum_spring_t {
+    float x, v;      /* position, velocity */
+    float target;
+    float omega, zeta;
+} velum_spring_t;
+
+void  velum_spring_init(velum_spring_t *s, float omega, float zeta, float x);
+void  velum_spring_set(velum_spring_t *s, float target);
+void  velum_spring_step(velum_spring_t *s, float dt);
+void  velum_spring_snap(velum_spring_t *s, float x);
+int   velum_spring_rest(const velum_spring_t *s);
+
+/* ---------------------------------------------------------------------------------------------
+ * Small math / color / text helpers
+ * ------------------------------------------------------------------------------------------- */
+
+velum_color_t velum_color_srgb(float r, float g, float b, float a);   /* 0..255 inputs */
+velum_color_t velum_color_linear(const velum_color_t *c);             /* decode to linear */
+velum_color_t velum_color_mul_a(const velum_color_t *c, float k);
+velum_color_t velum_color_mix(const velum_color_t *a, const velum_color_t *b, float t);
+float velum_srgb_to_linear1(float c);
+float velum_linear_to_srgb1(float c);
+float velum_clampf(float v, float lo, float hi);
+
+uint32_t velum_utf8_count(const char *s);                 /* codepoints */
+float    velum_text_estimate(const char *s, float size);  /* fallback measure, in px */
+uint64_t velum_hash_bytes(uint64_t h, const void *p, size_t n);
+uint64_t velum_hash_str(uint64_t h, const char *s);
+
+int64_t velum_now_ns(void);
+
+/* ---------------------------------------------------------------------------------------------
+ * Draw list
+ * ------------------------------------------------------------------------------------------- */
+
+typedef enum velum_cmd_kind_t {
+    VELUM_CMD_BACKDROP = 0,
+    VELUM_CMD_RECT     = 1,
+    VELUM_CMD_TEXT     = 2,
+    VELUM_CMD_CLIP     = 3
+} velum_cmd_kind_t;
+
+typedef struct velum_cmd_t {
+    int32_t kind;
+    float x, y, w, h;
+    float radius;
+    velum_color_t fill;      /* RECT: top; TEXT: color; BACKDROP: dim color */
+    velum_color_t fill2;     /* RECT: bottom (equal to fill for a flat fill) */
+    velum_color_t border;
+    velum_color_t shadow;
+    float border_w;
+    float shadow_blur;
+    float shadow_off;
+    float shadow_alpha;
+    float glass;             /* 0..1: how much of the cached blurred backdrop to sample */
+    const char *text;
+    /* Short strings built on the layout's stack (a slider value, a page counter) must outlive
+     * the call that formatted them: the backend walks this list after layout has returned. */
+    char text_inline[32];
+    int32_t tier;            /* 0 title, 1 body, 2 caption */
+    int32_t align;           /* 0 left, 1 center, 2 right */
+    float max_w;
+    float size;              /* pixel size for TEXT */
+} velum_cmd_t;
+
+/* ---------------------------------------------------------------------------------------------
+ * Backend
+ * ------------------------------------------------------------------------------------------- */
+
+typedef struct velum_backend_vt {
+    void *impl;
+    int   (*frame_begin)(void *impl, velum_context_t *ctx, const velum_frame_t *f);
+    int   (*draw)(void *impl, const velum_cmd_t *cmds, int32_t n);
+    void  (*frame_end)(void *impl);
+    float (*measure)(void *impl, const char *text, int32_t tier, float size_px);
+    void  (*destroy)(void *impl);
+} velum_backend_vt;
+
+/* ---------------------------------------------------------------------------------------------
+ * Context
+ * ------------------------------------------------------------------------------------------- */
+
+struct velum_context_t {
+    velum_config_t cfg;
+    velum_theme_t theme;
+    velum_layout_preset_t layout;
+    velum_lifecycle_t state;
+
+    velum_item_t *items;        /* owned flat copy of every page's items */
+    velum_page_t *pages;        /* owned; items[i].items points into `items` */
+    uint32_t page_count;
+    uint32_t item_total;
+    char *title, *subtitle;     /* owned copies */
+    velum_value_t *snapshot;    /* values at open, for needs_restart */
+    int snapshot_valid;
+
+    int32_t page;               /* current page index */
+    int32_t item;               /* index among the page's visible focusable items */
+    int32_t overlay;            /* 0 none, 1 list overlay, 2 confirm modal */
+    int32_t overlay_sel;
+    int32_t overlay_page;       /* PAGED_LIST page inside the overlay */
+
+    velum_spring_t panel;       /* 0 closed .. 1 open */
+    velum_spring_t focus_y, focus_h;
+    velum_spring_t scroll;
+    float scroll_target;
+
+    uint32_t prev_btn;
+    int32_t stick_dy;
+    int32_t repeat_count;
+    int64_t next_repeat_ns;
+    int64_t close_wait_ns;
+    int64_t last_advance_ns;
+    int32_t have_advanced;
+
+    char toast[VELUM_TOAST_MAX];
+    int32_t toast_error;
+    int64_t toast_until_ns;
+    velum_spring_t toast_y;
+
+    uint32_t last_w, last_h;
+    float last_dpi;
+
+    velum_cmd_t cmds[VELUM_MAX_CMDS];
+    int32_t cmd_n;
+
+    struct { float x, y, w, h; int32_t focusable; int32_t first, count, page, vis_index; } rows[VELUM_MAX_ROWS];
+    int32_t row_n;
+    struct { float x, y, w, h; int32_t index; } tabs[16];
+    int32_t tab_n;
+    float panel_x, panel_y, panel_w, panel_h;   /* last laid-out panel rect (hit testing) */
+    float ui_scale;                             /* dp -> px for this frame */
+    float ins_l, ins_t, ins_r, ins_b;           /* safe insets, display pixels */
+    int64_t now_ns;                             /* the time the host last reported */
+
+    pthread_mutex_t mu;
+    velum_gamepad_t q_pad;
+    int32_t q_pad_valid;
+    int64_t q_pad_ns;
+    velum_pointer_t q_ptr[VELUM_MAX_PTR_EVENTS];
+    int32_t q_ptr_head, q_ptr_tail;
+
+    velum_backend_vt be;
+};
+
+/* core.c */
+void velum_page_span(const velum_context_t *c, uint32_t page, uint32_t *first, uint32_t *count);
+int32_t velum_item_visible(const velum_context_t *c, const velum_item_t *it);
+int32_t velum_page_visible_focusable(const velum_context_t *c, uint32_t page);
+const velum_item_t *velum_find_item(const velum_context_t *c, const char *id, uint32_t *page, uint32_t *index);
+void    velum_advance(velum_context_t *c, int64_t now_ns);
+void    velum_server_set_value(velum_context_t *c, const velum_item_t *it, velum_value_t v);
+uint32_t velum_total_visible_focusable(const velum_context_t *c);
+
+/* theme.c */
+void velum_theme_builtin(velum_theme_t *t, velum_theme_preset_t preset);
+void velum_theme_scale(velum_theme_t *t, float s);
+
+/* layout.c */
+void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi);
+/* Hit test at display pixels; returns 0 when nothing was hit. */
+int32_t velum_hit_test(velum_context_t *c, float x, float y, float scroll_dy);
+
+#endif /* VELUM_INTERNAL_H */

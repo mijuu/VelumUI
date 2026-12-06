@@ -357,6 +357,8 @@ typedef struct {
     int dropdown;
     int paged;
     int changed;
+    int stepper;
+    int stepper_last;
     int long_segmented;
     int toast;
     int long_labels;
@@ -471,6 +473,16 @@ static int run_headless(const opts_t *o) {
         } else if (o->changed) {
             /* Change the focused restart-required row so the badge has state to show. */
             press_btn(api, ui, &now, VELUM_BTN_RIGHT);
+            for (int i = 0; i < 30; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
+        } else if (o->stepper || o->stepper_last) {
+            /* Focus the Scaling Filter row without pressing A, so the stepper is visible. */
+            press_btn(api, ui, &now, VELUM_BTN_DOWN);
+            press_btn(api, ui, &now, VELUM_BTN_DOWN);
+            press_btn(api, ui, &now, VELUM_BTN_DOWN);
+            velum_value_t v;
+            memset(&v, 0, sizeof v);
+            v.i = o->stepper_last ? 4 : 2;
+            api->set_value(ui, "filter", &v);
             for (int i = 0; i < 30; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
         }
 
@@ -775,6 +787,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--dropdown")) o.dropdown = 1;
         else if (!strcmp(argv[i], "--paged")) o.paged = 1;
         else if (!strcmp(argv[i], "--changed")) o.changed = 1;
+        else if (!strcmp(argv[i], "--stepper")) o.stepper = 1;
+        else if (!strcmp(argv[i], "--stepper-last")) o.stepper_last = 1;
         else if (!strcmp(argv[i], "--long-segmented")) o.long_segmented = 1;
         else if (!strcmp(argv[i], "--toast")) o.toast = 1;
         else if (!strcmp(argv[i], "--long")) o.long_labels = 1;
@@ -786,8 +800,8 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[i], "--help")) {
             printf("usage: %s [--headless --out p.png] [--preset drawer|card] "
                    "[--theme obsidian|slate] [--lang en|zh] [--srgb 0|1] "
-                   "[--modal] [--dropdown] [--paged] [--changed] [--long-segmented] "
-                   "[--toast] [--size WxH]\n", argv[0]);
+                   "[--modal] [--dropdown] [--paged] [--changed] [--stepper] [--stepper-last] "
+                   "[--long-segmented] [--toast] [--size WxH]\n", argv[0]);
             return 0;
         }
     }

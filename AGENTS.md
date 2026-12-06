@@ -60,9 +60,14 @@ a `CONFIRM_MODAL` and a `TOAST`. Adding a seventh widget needs a design decision
   - State before decoration: badge/check/counter only while the state is true.
   - Reserve a fixed slot for state, measured in the current language; content may truncate, the
     marker may not move or disappear.
-  - Never truncate widget options: a `SEGMENTED` control that does not fit becomes a select.
+  - Never truncate widget options: a `SEGMENTED` control that does not fit becomes the
+    list-backed stepper.
   - Any multi-page surface shows `‹ n / m ›` and names `L2`/`R2`; no bare counters.
-  - One grammar: pills = all visible, chevron = opens a list, check = current, arrows = paging.
+  - One grammar: pills = all visible; `‹ ›` = step; `▾` = opens a list;
+    check = current; `‹ n / m ›` = paging.
+  - Focus uses emphasis: the list marker stays visible in its one slot and turns accent on focus;
+    step arrows appear; never move the value. Hide an unavailable boundary arrow but reserve its
+    slot; `L`/`R` step and `A` opens the list — no blind left/right.
   - No half-step font sizes or ad-hoc alphas; compose existing tokens.
 
 ## Definition of done

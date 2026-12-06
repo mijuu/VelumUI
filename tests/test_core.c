@@ -326,6 +326,23 @@ static const velum_cmd_t *find_last_text_cmd(velum_context_t *c, const char *s, 
     return NULL;
 }
 
+/* Several rows can show the same glyph; scope the lookup to the row under test. */
+static const velum_cmd_t *find_text_in_row(velum_context_t *c, const char *s, int32_t tier,
+                                           int32_t row_index) {
+    if (row_index < 0 || row_index >= c->row_n) return NULL;
+    float x0 = c->rows[row_index].x - 1.0f;
+    float x1 = c->rows[row_index].x + c->rows[row_index].w + 1.0f;
+    float y0 = c->rows[row_index].y - 1.0f;
+    float y1 = c->rows[row_index].y + c->rows[row_index].h + 1.0f;
+    for (int32_t i = 0; i < c->cmd_n; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind != VELUM_CMD_TEXT || k->tier != tier || !k->text) continue;
+        if (strcmp(k->text, s) != 0) continue;
+        if (k->x >= x0 && k->x <= x1 && k->y >= y0 && k->y <= y1) return k;
+    }
+    return NULL;
+}
+
 /* Restart chips are the only rects with a zero-alpha fill and a border. */
 static int32_t collect_badges(velum_context_t *c, const velum_cmd_t *out[], int32_t cap) {
     int32_t n = 0;
@@ -346,6 +363,22 @@ static int32_t row_of_item(const velum_context_t *c, int32_t item_index) {
 static int32_t color_is(velum_color_t a, velum_color_t b) {
     return fabsf(a.r - b.r) < 1e-4f && fabsf(a.g - b.g) < 1e-4f &&
            fabsf(a.b - b.b) < 1e-4f && fabsf(a.a - b.a) < 1e-4f;
+}
+
+/* The value column of a list-backed stepper sits between two permanently reserved arrow slots:
+ * 16 dp + 4 dp gap on each side, then a 16 dp list marker and one more 4 dp gap. The control
+ * column is 42% of the content width; the thin glyphs take the title tier. */
+static void stepper_geometry(const velum_context_t *c, int32_t item_index, float s,
+                             float *value_x, float *value_w) {
+    int32_t r = row_of_item(c, item_index);
+    float cx = c->rows[r].x + 8.0f * s;
+    float cw = c->rows[r].w - 16.0f * s;
+    float right_w = cw * 0.42f;
+    if (right_w > cw * 0.58f) right_w = cw * 0.58f;
+    if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
+    float wx = cx + cw - right_w;
+    *value_x = wx + 20.0f * s;
+    *value_w = right_w - 60.0f * s;
 }
 
 static velum_context_t *make_single_item_ctx(velum_item_t *items, uint32_t n, velum_page_t *page,
@@ -622,10 +655,16 @@ static void test_segmented_collapse(void) {
         const velum_cmd_t *short_label = find_text_cmd(c, "Short", 1);
         const velum_cmd_t *long_label = find_text_cmd(c, "Long", 1);
         CHECK(short_label && long_label, "the labels must be drawn");
-        if (short_label && long_label)
-            CHECK(long_label->max_w > short_label->max_w + 0.10f * (c->rows[rs].w - 16.0f * c->ui_scale),
-                  "a collapsed row must give the freed control width back to the label (%.1f vs %.1f)",
-                  long_label->max_w, short_label->max_w);
+        if (long_label) {
+            float cw = c->rows[rl].w - 16.0f * c->ui_scale;
+            float expect = cw - cw * 0.42f - c->theme.pad_x * c->ui_scale * 0.7f;
+            if (expect < 20.0f * c->ui_scale) expect = 20.0f * c->ui_scale;
+            CHECK(fabsf(long_label->max_w - expect) < 0.5f,
+                  "a collapsed row must use the 42%% stepper column (%.1f vs %.1f)",
+                  long_label->max_w, expect);
+            CHECK(long_label->max_w >= 20.0f * c->ui_scale,
+                  "the collapsed label column must stay readable (%.1f)", long_label->max_w);
+        }
     }
 
     /* A on a pill strip is a no-op; A on the collapsed form opens its list. */
@@ -798,6 +837,257 @@ static void test_overlay_gutter_and_pager(void) {
     CHECK(find_text_cmd(c, "X  Reset", 2) == NULL, "the modal must not advertise reset");
     CHECK(find_text_cmd(c, "L1 / R1  Category", 2) == NULL,
           "the modal must not advertise category");
+    API()->destroy(c);
+}
+
+/* List-backed values are explicit steppers: ‹ value › ▾ on the focused row, value ▾ otherwise.
+ * The arrow slots never collapse, so the value column does not move. */
+static const char *const k_step_opts[] = { "Alpha", "Bravo", "Charlie", "Delta", "Echo" };
+
+static void test_select_stepper(void) {
+    static velum_item_t it[4];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+
+    memset(it, 0, sizeof it);
+    item(&it[0], "toggle", "Toggle", VELUM_ITEM_SWITCH);
+    item(&it[1], "filter", "Filter", VELUM_ITEM_DROPDOWN);
+    it[1].options = k_step_opts; it[1].option_count = 5; it[1].value.i = 2;
+    item(&it[2], "cheat", "Cheat", VELUM_ITEM_PAGED_LIST);
+    it[2].options = k_step_opts; it[2].option_count = 5; it[2].page_size = 3;
+    it[2].value.i = 1;
+    item(&it[3], "mode", "Mode", VELUM_ITEM_SEGMENTED);
+    it[3].options = k_seg_long; it[3].option_count = 3; it[3].value.i = 1;
+
+    velum_context_t *c = make_single_item_ctx(it, 4, pg, &sc, VELUM_LAYOUT_DRAWER_LEFT);
+    render_null(c, 1920, 1080);
+
+    float s = c->ui_scale;
+    float vx = 0.0f, vw = 0.0f;
+    int32_t r = row_of_item(c, 1);
+    CHECK(r >= 0, "the dropdown row must be laid out");
+    if (r >= 0) stepper_geometry(c, 1, s, &vx, &vw);
+
+    float body_px = c->theme.type_body * s;
+    float title_px = c->theme.type_title * s;
+
+    /* Unfocused: value + ▾, no step arrows; the value sits in the permanent slot. */
+    const velum_cmd_t *val = find_text_cmd(c, "Charlie", 1);
+    const velum_cmd_t *chev = find_text_in_row(c, "\xE2\x96\xBE", 0, r);   /* ▾ */
+    CHECK(val != NULL && chev != NULL, "an unfocused list value must show its value and ▾");
+    CHECK(find_text_in_row(c, "\xE2\x80\xB9", 0, r) == NULL &&
+          find_text_in_row(c, "\xE2\x80\xBA", 0, r) == NULL,
+          "an unfocused row must not show step arrows");
+    if (val && r >= 0) {
+        CHECK(fabsf(val->x - vx) < 0.5f, "the value must start in the stepper slot (%.1f vs %.1f)",
+              val->x, vx);
+        CHECK(fabsf(val->max_w - vw) < 0.5f, "the value column is w - 60 dp (%.1f vs %.1f)",
+              val->max_w, vw);
+        CHECK(fabsf(val->size - body_px) < 0.01f, "the value stays on the body tier");
+        float cx0 = c->rows[r].x + 8.0f * s;
+        float cw0 = c->rows[r].w - 16.0f * s;
+        float rw = cw0 * 0.42f;
+        if (rw > cw0 * 0.58f) rw = cw0 * 0.58f;
+        if (rw > cw0 - 60.0f * s) rw = cw0 - 60.0f * s;
+        CHECK(fabsf((cx0 + cw0 - rw) - (val->x - 20.0f * s)) < 0.5f,
+              "list-backed rows must use a 42%% control column");
+    }
+    CHECK(chev && color_is(chev->fill, c->theme.text_secondary),
+          "an unfocused ▾ uses one quiet ink: text_secondary");
+    CHECK(chev && fabsf(chev->size - title_px) < 0.01f,
+          "▾ must use the title tier (%.2f, want %.2f)", chev ? chev->size : -1.0f, title_px);
+    float base_x = val ? val->x : -1.0f;
+    float base_w = val ? val->max_w : -1.0f;
+
+    /* Focused mid-value: both step arrows plus an accent list marker; same slot. */
+    c->item = 1;
+    render_null(c, 1920, 1080);
+    val = find_text_cmd(c, "Charlie", 1);
+    const velum_cmd_t *larr = find_text_in_row(c, "\xE2\x80\xB9", 0, r);   /* ‹ */
+    const velum_cmd_t *rarr = find_text_in_row(c, "\xE2\x80\xBA", 0, r);   /* › */
+    chev = find_text_in_row(c, "\xE2\x96\xBE", 0, r);
+    CHECK(larr && rarr, "a focused mid-value row must show ‹ ›");
+    CHECK(chev != NULL, "the list marker must stay visible on the focused row");
+    CHECK(chev && color_is(chev->fill, c->theme.accent),
+          "the focused list marker is accent, not hidden");
+    CHECK(chev && fabsf(chev->size - title_px) < 0.01f,
+          "the focused ▾ keeps the title tier (%.2f, want %.2f)", chev ? chev->size : -1.0f,
+          title_px);
+    CHECK(val && fabsf(val->x - base_x) < 0.01f && fabsf(val->max_w - base_w) < 0.01f,
+          "focus must not move or resize the value column");
+    CHECK(larr && color_is(larr->fill, c->theme.accent), "step arrows are accent when focused");
+    CHECK(larr && fabsf(larr->size - title_px) < 0.01f,
+          "‹ must use the title tier (%.2f, want %.2f)", larr ? larr->size : -1.0f, title_px);
+    CHECK(rarr && fabsf(rarr->size - title_px) < 0.01f,
+          "› must use the title tier (%.2f, want %.2f)", rarr ? rarr->size : -1.0f, title_px);
+
+    /* First value: ‹ hidden, › present, slot kept. */
+    set_i(c, "filter", 0);
+    render_null(c, 1920, 1080);
+    val = find_text_cmd(c, "Alpha", 1);
+    CHECK(find_text_in_row(c, "\xE2\x80\xB9", 0, r) == NULL, "no previous arrow at the first option");
+    CHECK(find_text_in_row(c, "\xE2\x80\xBA", 0, r) != NULL, "a next arrow remains at the first option");
+    CHECK(val && fabsf(val->x - base_x) < 0.01f && fabsf(val->max_w - base_w) < 0.01f,
+          "the value column must not shift at the first option");
+
+    /* Last value: › hidden, ‹ present, slot kept. */
+    set_i(c, "filter", 4);
+    render_null(c, 1920, 1080);
+    val = find_text_cmd(c, "Echo", 1);
+    CHECK(find_text_in_row(c, "\xE2\x80\xB9", 0, r) != NULL, "a previous arrow remains at the last option");
+    CHECK(find_text_in_row(c, "\xE2\x80\xBA", 0, r) == NULL, "no next arrow at the last option");
+    CHECK(val && fabsf(val->x - base_x) < 0.01f && fabsf(val->max_w - base_w) < 0.01f,
+          "the value column must not shift at the last option");
+
+    /* Disabled focused: value, arrows and marker use the disabled ink. */
+    set_i(c, "filter", 2);
+    c->items[1].disabled = 1;
+    render_null(c, 1920, 1080);
+    val = find_text_cmd(c, "Charlie", 1);
+    larr = find_text_in_row(c, "\xE2\x80\xB9", 0, r);
+    chev = find_text_in_row(c, "\xE2\x96\xBE", 0, r);
+    CHECK(val && color_is(val->fill, c->theme.text_disabled), "a disabled value is dimmed");
+    CHECK(larr && color_is(larr->fill, c->theme.text_disabled), "disabled step arrows are dimmed");
+    CHECK(chev && color_is(chev->fill, c->theme.text_disabled),
+          "a focused disabled row keeps ▾ in the disabled ink");
+
+    /* Disabled unfocused: the marker is still present, in the disabled ink. */
+    c->item = 0;
+    render_null(c, 1920, 1080);
+    chev = find_text_in_row(c, "\xE2\x96\xBE", 0, r);
+    CHECK(chev && color_is(chev->fill, c->theme.text_disabled),
+          "an unfocused disabled ▾ uses the disabled ink");
+    CHECK(find_text_in_row(c, "\xE2\x80\xB9", 0, r) == NULL &&
+          find_text_in_row(c, "\xE2\x80\xBA", 0, r) == NULL,
+          "a disabled unfocused row still shows no step arrows");
+    c->items[1].disabled = 0;
+
+    /* L/R still step; A still opens the full list on the current page/value. */
+    c->item = 1;
+    render_null(c, 1920, 1080);
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->items[1].value.i == 3, "right must step the dropdown, got %d", c->items[1].value.i);
+    pad(c, VELUM_BTN_LEFT); pad(c, 0);
+    CHECK(c->items[1].value.i == 2, "left must step back, got %d", c->items[1].value.i);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 1 && c->overlay_sel == 2,
+          "A must open the full list on the current value (overlay=%d sel=%d)",
+          c->overlay, c->overlay_sel);
+    pad(c, VELUM_BTN_B); pad(c, 0);
+    CHECK(c->overlay == 0, "B must close the list");
+
+    /* PAGED_LIST uses the same stepper. */
+    c->item = 2;
+    render_null(c, 1920, 1080);
+    int32_t rp = row_of_item(c, 2);
+    CHECK(find_text_in_row(c, "\xE2\x80\xB9", 0, rp) &&
+          find_text_in_row(c, "\xE2\x80\xBA", 0, rp),
+          "a focused PAGED_LIST row must show ‹ ›");
+    CHECK(find_text_in_row(c, "\xE2\x96\xBE", 0, rp) &&
+          color_is(find_text_in_row(c, "\xE2\x96\xBE", 0, rp)->fill, c->theme.accent),
+          "a focused PAGED_LIST row must keep an accent ▾");
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->items[2].value.i == 2, "the PAGED_LIST stepper must step in place");
+    set_i(c, "cheat", 0);
+    render_null(c, 1920, 1080);
+    CHECK(find_text_in_row(c, "\xE2\x80\xB9", 0, rp) == NULL, "no previous arrow on a PAGED_LIST first row");
+    CHECK(find_text_in_row(c, "\xE2\x80\xBA", 0, rp) != NULL, "a PAGED_LIST next arrow remains at the first row");
+    set_i(c, "cheat", 4);
+    render_null(c, 1920, 1080);
+    CHECK(find_text_in_row(c, "\xE2\x80\xB9", 0, rp) != NULL, "a PAGED_LIST previous arrow remains at the last row");
+    CHECK(find_text_in_row(c, "\xE2\x80\xBA", 0, rp) == NULL, "no next arrow on a PAGED_LIST last row");
+    set_i(c, "cheat", 1);
+
+    /* A collapsed SEGMENTED row uses the same stepper. */
+    c->item = 3;
+    render_null(c, 1920, 1080);
+    int32_t rm = row_of_item(c, 3);
+    CHECK(rm >= 0 && c->rows[rm].select_form == 1, "the long segmented row must be a select");
+    CHECK(find_text_cmd(c, "Performance (unlocked)", 1) != NULL,
+          "the collapsed row must show its current value");
+    CHECK(find_text_in_row(c, "\xE2\x80\xB9", 0, rm) &&
+          find_text_in_row(c, "\xE2\x80\xBA", 0, rm),
+          "a collapsed SEGMENTED row must show ‹ ›");
+    CHECK(find_text_in_row(c, "\xE2\x96\xBE", 0, rm) &&
+          color_is(find_text_in_row(c, "\xE2\x96\xBE", 0, rm)->fill, c->theme.accent),
+          "a focused collapsed SEGMENTED row must keep an accent ▾");
+    set_i(c, "mode", 0);
+    render_null(c, 1920, 1080);
+    CHECK(find_text_in_row(c, "\xE2\x80\xB9", 0, rm) == NULL, "no previous arrow on a segmented first row");
+    CHECK(find_text_in_row(c, "\xE2\x80\xBA", 0, rm) != NULL, "a segmented next arrow remains at the first row");
+    set_i(c, "mode", 2);
+    render_null(c, 1920, 1080);
+    CHECK(find_text_in_row(c, "\xE2\x80\xB9", 0, rm) != NULL, "a segmented previous arrow remains at the last row");
+    CHECK(find_text_in_row(c, "\xE2\x80\xBA", 0, rm) == NULL, "no next arrow on a segmented last row");
+    set_i(c, "mode", 1);
+    render_null(c, 1920, 1080);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 1 && c->overlay_sel == 1,
+          "A must open the collapsed segmented list");
+    pad(c, VELUM_BTN_B); pad(c, 0);
+
+    API()->destroy(c);
+
+    /* A single option has nothing to step or open: only the value. */
+    static const char *const k_one[] = { "Solo" };
+    memset(it, 0, sizeof it);
+    item(&it[0], "only", "Only", VELUM_ITEM_DROPDOWN);
+    it[0].options = k_one; it[0].option_count = 1;
+    c = make_single_item_ctx(it, 1, pg, &sc, VELUM_LAYOUT_DRAWER_LEFT);
+    render_null(c, 1920, 1080);
+    int32_t r1 = row_of_item(c, 0);
+    CHECK(find_text_in_row(c, "\xE2\x80\xB9", 0, r1) == NULL &&
+          find_text_in_row(c, "\xE2\x80\xBA", 0, r1) == NULL &&
+          find_text_in_row(c, "\xE2\x96\xBE", 0, r1) == NULL,
+          "a single-option value must draw neither arrows nor ▾");
+    val = find_text_cmd(c, "Solo", 1);
+    CHECK(val != NULL, "the single option must be drawn");
+    API()->destroy(c);
+
+    /* The approved 42% control column plus 60 dp of slots leaves the real filter value intact;
+     * the CJK sample is verified by the snapshots because the headless estimator overestimates
+     * CJK advance widths. */
+    static const char *const k_fsr[] = { "Nearest", "Bilinear", "Bicubic (FSR)", "Lanczos",
+                                         "SGSR 1.0" };
+    memset(it, 0, sizeof it);
+    item(&it[0], "filter", "Scaling Filter", VELUM_ITEM_DROPDOWN);
+    it[0].options = k_fsr; it[0].option_count = 5; it[0].value.i = 2;
+    c = make_single_item_ctx(it, 1, pg, &sc, VELUM_LAYOUT_DRAWER_LEFT);
+    render_null(c, 1920, 1080);
+    val = find_text_cmd(c, "Bicubic (FSR)", 1);
+    CHECK(val != NULL, "the filter value must be drawn");
+    if (val) {
+        float fx = 0.0f, fw = 0.0f;
+        stepper_geometry(c, 0, c->ui_scale, &fx, &fw);
+        CHECK(fabsf(val->max_w - fw) < 0.5f, "the filter value must use the 42%% value column");
+        CHECK(velum_text_estimate("Bicubic (FSR)", c->theme.type_body * c->ui_scale) <=
+                  val->max_w + 0.01f,
+              "the 42%% column must leave 'Bicubic (FSR)' intact (%.1f <= %.1f)",
+              velum_text_estimate("Bicubic (FSR)", c->theme.type_body * c->ui_scale),
+              val->max_w);
+    }
+    API()->destroy(c);
+
+    /* A long option is ellipsised inside the stepper; the type size does not shrink. */
+    static const char *const k_long[] = { "Short",
+        "This option is far too long for the stepper value column" };
+    memset(it, 0, sizeof it);
+    item(&it[0], "long", "Long", VELUM_ITEM_DROPDOWN);
+    it[0].options = k_long; it[0].option_count = 2; it[0].value.i = 1;
+    c = make_single_item_ctx(it, 1, pg, &sc, VELUM_LAYOUT_DRAWER_LEFT);
+    render_null(c, 1920, 1080);
+    val = find_text_cmd(c, k_long[1], 1);
+    CHECK(val != NULL, "the long value must be emitted");
+    if (val) {
+        float lx = 0.0f, lw = 0.0f;
+        stepper_geometry(c, 0, c->ui_scale, &lx, &lw);
+        CHECK(fabsf(val->max_w - lw) < 0.5f,
+              "the long value must be capped at the value column (%.1f vs %.1f)", val->max_w, lw);
+        CHECK(fabsf(val->size - c->theme.type_body * c->ui_scale) < 0.01f,
+              "the value must keep its type size instead of shrinking");
+        CHECK(velum_text_estimate(val->text, val->size) > val->max_w,
+              "the long value must actually overflow and be ellipsised");
+    }
     API()->destroy(c);
 }
 
@@ -1402,6 +1692,7 @@ int main(void) {
     test_restart_baseline();
     test_segmented_collapse();
     test_overlay_gutter_and_pager();
+    test_select_stepper();
     test_theme_contrast();
     test_contrast_on_composited_panel();
     test_modal_body_wraps();

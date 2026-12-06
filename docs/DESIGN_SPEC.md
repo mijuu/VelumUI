@@ -17,16 +17,24 @@ one is a bug, not a style opinion.
    for a check. Content may truncate; the marker may not move with its content and may not
    disappear for lack of space. Rows with the same control width share one marker column.
 3. **Options are never truncated.** A `SEGMENTED` control whose options do not fit their equal
-   cells degrades to a select row (current value + chevron). Only labels and single values may
-   ellipsise.
+   cells degrades to the list-backed stepper. Only labels and single values may ellipsise.
 4. **Paging is explicit.** Any surface with more than one page shows its position and the input
    that changes it: `‹ n / m ›` in the footer plus `L2 / R2` in the hint bar. No bare numbers.
-5. **One visual grammar.** Pills mean every option is visible; a chevron means "opens a list"; a
-   check means "this is the current value"; arrows plus a counter mean paging.
+5. **One visual grammar.** Pills mean every option is visible; `‹` / `›` mean "step to the
+   previous / next option"; `▾` means "A opens the full list"; a check means "this is the
+   current value"; `‹ n / m ›` means paging. A list-backed value is never edited blind: the
+   focused row shows its step availability and emphasizes `▾`; an arrow that cannot be used is
+   hidden but keeps its slot, so the value never shifts; `A` always opens the complete list.
 6. **Token and grid discipline.** Three type sizes, a `4, 8, 12, 16, 24, 32 dp` grid, no
    half-step font sizes (no `0.82 × caption`) and no ad-hoc alphas. Derived chrome may combine
    tokens (a border is `warn` at 60% opacity); it may not invent a new ramp.
-7. **Every invariant is enforced.** Each rule above has a unit test or a snapshot in
+7. **Focus uses emphasis, never movement.** A focus state never moves or hides content: the list
+   marker keeps its reserved slot and stays visible, turning `accent` on the focused row, while
+   step arrows appear beside it. The value column is identical in every focus and boundary
+   state. Colour carries the emphasis (accent = focused/actionable, secondary = at rest, disabled =
+   unavailable). "State before decoration" still holds: a list entry is always true, so its
+   marker is always present.
+8. **Every invariant is enforced.** Each rule above has a unit test or a snapshot in
    `build/snapshots`; a visual change updates the matching one in the same change.
 
 ## 1. Scale and grid
@@ -95,7 +103,7 @@ Derived chrome composes the tokens above; it adds no geometry fields:
 | restart badge | height `line_caption + 8 dp`; width `measure(badge) + badge_pad_x`; right edge at the label column's right edge; label capped at `slot - button_gap`; transparent fill, 1 dp `warn` border at 60% opacity, `warn` caption text |
 | overlay check | size `type_body`; right edge `pad_x` inside the overlay border; option text stops `8 dp` before the check |
 | overlay pager | height `line_caption + 16 dp`; `‹`, counter, `›` separated by `8 dp`, centred; the first/last arrow is `text_disabled`, the rest `accent` |
-| collapsed select | same `38%` column as `DROPDOWN`; the current value and a `>` chevron |
+| list-backed value (`DROPDOWN`, `PAGED_LIST`, collapsed `SEGMENTED`) | `42%` column: `[‹ 16] [4] [value] [4] [› 16] [4] [▾ 16]`; value `type_body`, glyphs `type_title`; every slot is always reserved; `▾` is always visible (focused `accent`, unfocused `text_secondary`, disabled `text_disabled`); a focused row also shows `‹`/`›`, omitting a boundary arrow |
 
 `modal_h` is a *minimum*: the dialog grows when the wrapped confirm body would otherwise reach
 the button row, and is clamped to the safe rect. A theme cannot make a body collide with its own
@@ -204,9 +212,15 @@ Shadows are analytic: a Gaussian of `shadow_blur` evaluated from the SDF, not a 
 - A restart badge sits in a fixed slot at the right edge of the label column, on the first
   line's centre, for any widget kind. It is drawn only while the item's value differs from the
   baseline captured at first open (§7 lifecycle), and never hidden for lack of room.
-- A `SEGMENTED` row uses pills only when every option fits its cell. Otherwise it renders as a
-  select (`current value + >`) in the same `38%` control column as `DROPDOWN`, and `A` opens the
-  option overlay. `Left`/`Right` step the value in both forms.
+- A `SEGMENTED` row uses pills only when every option fits its cell. Otherwise it joins the
+  list-backed stepper in the same `42%` control column.
+- A list-backed value renders as a stepper: the focused row shows `‹ value › ▾`, the unfocused row
+  shows `value ▾`. `‹`/`›` step to the previous/next option and `▾` opens the full list with `A`.
+  The thin title-tier glyphs sit in 16 dp slots with 4 dp gaps; every slot is always reserved,
+  and a boundary arrow is omitted. `▾` never hides or moves: it is `accent` on the focused row,
+  `text_secondary` at rest and `text_disabled` on a disabled row; only the actionable step arrows
+  are `accent` too. `Left`/`Right` still step the value, and the overlay keeps its check, pager
+  and current-page opening.
 
 ## 6. Motion
 
@@ -276,7 +290,7 @@ CLOSED ──open()──▶ OPENING ──spring settled──▶ OPEN
 |---|---|
 | `Up` / `Down`, left stick Y | move focus to previous/next **visible** item, with repeat |
 | `Left` / `Right` | adjust the focused item (`SWITCH` toggles, `SEGMENTED`/`DROPDOWN` step, `SLIDER` steps by `step_f`, `PAGED_LIST` pages) |
-| `A` | `ROW` with confirm → push modal; `ROW` without → fire action; `DROPDOWN`/`PAGED_LIST` → push overlay; a `SEGMENTED` row drawn as a select → push overlay; a full pill strip → no-op |
+| `A` | `ROW` with confirm → push modal; `ROW` without → fire action; `DROPDOWN`/`PAGED_LIST` → push overlay; a `SEGMENTED` row drawn as a stepper → push overlay; a full pill strip → no-op |
 | `B` | at root → request close; with a non-root page → no-op (there is no page stack in v1) |
 | `X` | focused item back to `default_val` if `has_default`; toast "Reset to default" |
 | `Y` | reserved (no-op in v1, must not steal focus) |
@@ -295,8 +309,14 @@ CLOSED ──open()──▶ OPENING ──spring settled──▶ OPEN
 | `DROPDOWN` | previous / next option while closed | push overlay | overlay captures all input |
 | `PAGED_LIST` | previous / next option while closed | push overlay | `L2`/`R2` page in place |
 
-A `SEGMENTED` row falls back to the select form when its options do not fit; that decision is
+A `SEGMENTED` row falls back to the stepper form when its options do not fit; that decision is
 made by the layout and reused by input, so the row never behaves differently from how it looks.
+A list-backed row draws its stepper from the value and focus: the focused row shows `‹`/`›`
+(only where a step exists, with both slots always reserved) and emphasizes `▾` in `accent`; an
+unfocused row shows `value ▾` with the marker at rest in `text_secondary`. Focus changes the
+marker's emphasis and reveals the step arrows; it never moves or hides the marker. The row
+therefore says what `Left`/`Right` can do before the list is opened, and `A` still opens the
+complete list with its check and pager.
 
 ### `DROPDOWN` / `PAGED_LIST` / collapsed `SEGMENTED` overlay (pushed)
 
@@ -379,10 +399,13 @@ Chrome is measured in the current language, and only content is truncated:
 - A check is measured with the body face and reserved as a gutter before the option text, so a
   long option ellipsises instead of running under the check.
 - `SEGMENTED` options are never truncated. The layout measures every option against its cell;
-  if any one overflows, the whole row becomes a select and the options live in the overlay,
+  if any one overflows, the whole row becomes a stepper and the options live in the overlay,
   where they have the full panel width.
-- A collapsed select draws its current value in the select column; only a value wider than that
-  column on its own ellipsises.
+- A list-backed value is centred in the stepper's value column and ellipsised there; the
+  title-tier step arrows and the always-present list marker keep fixed 16 dp slots, so neither
+  focus nor a boundary changes the value's position. The complete option text is shown in the
+  overlay, where the row has the full panel width.
+- A single-option row draws only its value: there is nothing to step and nothing to open.
 
 A `confirm_body` is the only multi-line run. It is broken on spaces, and — because Chinese,
 Japanese and Korean have none — on every CJK codepoint boundary as well, honouring explicit `\n`.

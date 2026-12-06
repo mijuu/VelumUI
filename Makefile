@@ -91,6 +91,12 @@ snapshot: $(PREVIEW)
 		--preset card --theme obsidian --lang zh --paged --srgb 1 --size 2400x1080
 	$(PREVIEW) --headless --out $(SNAPDIR)/09_overlay_dropdown_card.png \
 		--preset card --theme slate --lang en --dropdown --srgb 1 --size 2560x1600
+	$(PREVIEW) --headless --out $(SNAPDIR)/10_select_stepper_drawer.png \
+		--preset drawer --theme obsidian --lang zh --stepper --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/11_select_stepper_last.png \
+		--preset drawer --theme obsidian --lang zh --stepper-last --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/12_select_stepper_card.png \
+		--preset card --theme slate --lang en --stepper --srgb 1 --size 2560x1600
 
 preview: $(PREVIEW)
 	$(PREVIEW)

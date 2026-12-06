@@ -207,16 +207,56 @@ static int32_t segmented_fits_pills(velum_context_t *c, const velum_item_t *it, 
     return 1;
 }
 
-/* The right column of a select-style row: the current value, then a chevron that means "this
- * opens a list". Shared by DROPDOWN, PAGED_LIST and a collapsed SEGMENTED row so the three read
- * as one control. */
+/* The right column of a list-backed row: a stepper and a list entry. `‹` / `›` step to the
+ * previous/next option and `▾` opens the whole list with A. Shared by DROPDOWN, PAGED_LIST and a
+ * collapsed SEGMENTED row so the three read as one control.
+ *
+ * Focus is shown by emphasis, never by moving the value: `▾` keeps one reserved slot and is always
+ * drawn, turning accent on the focused row. Step arrows appear only while focused (and only where
+ * a step exists), but their slots are always reserved, so the value never shifts sideways when
+ * focus or the value changes. The thin glyphs take the title tier — one whole step above the
+ * body-sized value — so they read clearly in a 16 dp slot. */
 static void paint_select_value(velum_context_t *c, const velum_item_t *it, float x, float y,
-                               float w, float h, float body, const velum_theme_t *t, float s) {
-    const char *cur = (it->value.i >= 0 && (uint32_t)it->value.i < it->option_count)
-                          ? it->options[it->value.i] : "";
-    text(c, x, y + h * 0.5f - body * 0.52f, w - 16.0f * s, cur, 1, t->text_secondary, 2);
-    text(c, x + w - 12.0f * s, y + h * 0.5f - t->type_caption * s * 0.52f,
-         12.0f * s, ">", 2, t->accent, 2);
+                               float w, float h, float body, const velum_theme_t *t, float s,
+                               int32_t focused, int32_t disabled) {
+    uint32_t n = it->option_count;
+    int32_t v = it->value.i;
+    const char *cur = (v >= 0 && (uint32_t)v < n) ? it->options[v] : "";
+    velum_color_t value_col = disabled ? t->text_disabled : t->text_secondary;
+    float ty_body = y + h * 0.5f - body * 0.52f;
+
+    /* A single option has nothing to step through and nothing to open. */
+    if (n <= 1) {
+        text(c, x, ty_body, w, cur, 1, value_col, 2);
+        return;
+    }
+
+    float arrow_w = 16.0f * s;
+    float chev_w = 16.0f * s;
+    float gap = 4.0f * s;
+    float value_x = x + arrow_w + gap;
+    float value_w = w - (arrow_w * 2.0f + chev_w + gap * 3.0f);
+    if (value_w < 0.0f) value_w = 0.0f;
+    float title_px = t->type_title * s;
+    float ty_mark = y + h * 0.5f - title_px * 0.52f;
+
+    /* The value is centred between two permanent arrow slots; an overlong option is ellipsised
+     * by text() rather than shrinking the type. The full text lives in the overlay. */
+    text(c, value_x, ty_body, value_w, cur, 1, value_col, 1);
+
+    velum_color_t arrow_col = disabled ? t->text_disabled : t->accent;
+    if (focused && v > 0)
+        text(c, x, ty_mark, arrow_w, "\xE2\x80\xB9", 0, arrow_col, 1);          /* ‹ */
+    if (focused && v < (int32_t)n - 1) {
+        float rx = x + arrow_w + gap + value_w + gap;
+        text(c, rx, ty_mark, arrow_w, "\xE2\x80\xBA", 0, arrow_col, 1);        /* › */
+    }
+
+    /* The list entry is always true, so its marker is always present: accent when focused,
+     * secondary at rest, disabled when the row is unavailable. */
+    velum_color_t chev_col = disabled ? t->text_disabled
+                                      : (focused ? t->accent : t->text_secondary);
+    text(c, x + w - chev_w, ty_mark, chev_w, "\xE2\x96\xBE", 0, chev_col, 1);   /* ▾ */
 }
 
 static void paint_slider(velum_context_t *c, const velum_item_t *it, float x, float y, float w,
@@ -513,7 +553,8 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
         float rh = p->h;
         if (y + rh < L->content_y - rh || y > L->content_y + L->content_h + rh) continue;
 
-        if (p->vis_index == c->item && c->overlay == 0) {
+        int32_t focused = (p->vis_index == c->item && c->overlay == 0);
+        if (focused) {
             velum_cmd_t *pill = cmd_push(c, VELUM_CMD_RECT);
             if (pill) {
                 pill->x = cx - t->focus_pad_x * s;
@@ -538,20 +579,20 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
             case VELUM_ITEM_SLIDER: right_w = cw * 0.42f; break;
             case VELUM_ITEM_SEGMENTED: right_w = cw * 0.50f; break;
             case VELUM_ITEM_DROPDOWN:
-            case VELUM_ITEM_PAGED_LIST: right_w = cw * 0.38f; break;
+            case VELUM_ITEM_PAGED_LIST: right_w = cw * 0.42f; break;
             default: right_w = cw * 0.32f; break;
         }
         if (right_w > cw * 0.58f) right_w = cw * 0.58f;
         if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
         if (right_w < 0.0f) right_w = 0.0f;
 
-        /* A segmented row whose options do not fit as pills becomes a select and hands the space
+        /* A segmented row whose options do not fit as pills becomes a stepper and hands the space
          * back to the label. The decision is stored on the row so input acts on the same form. */
         int32_t select_form = 0;
         if (it->kind == VELUM_ITEM_SEGMENTED &&
             !segmented_fits_pills(c, it, right_w, t, s)) {
             select_form = 1;
-            right_w = cw * 0.38f;
+            right_w = cw * 0.42f;
             if (right_w > cw * 0.58f) right_w = cw * 0.58f;
             if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
             if (right_w < 0.0f) right_w = 0.0f;
@@ -608,7 +649,8 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
                 break;
             case VELUM_ITEM_SEGMENTED:
                 if (select_form)
-                    paint_select_value(c, it, wx, y, right_w, rh, body, t, s);
+                    paint_select_value(c, it, wx, y, right_w, rh, body, t, s, focused,
+                                       it->disabled);
                 else
                     paint_segmented(c, it, wx, y, right_w, rh, t, s);
                 break;
@@ -617,7 +659,7 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
                 break;
             case VELUM_ITEM_DROPDOWN:
             case VELUM_ITEM_PAGED_LIST:
-                paint_select_value(c, it, wx, y, right_w, rh, body, t, s);
+                paint_select_value(c, it, wx, y, right_w, rh, body, t, s, focused, it->disabled);
                 break;
             case VELUM_ITEM_ROW:
             default: {

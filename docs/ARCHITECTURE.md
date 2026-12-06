@@ -162,8 +162,10 @@ Core owns the semantic actions and is the only writer of page, focus and selecti
 - A zone carries its surface, part, raw item index, visible focus index, part-specific index and a
   priority. The active surface filters first (root vs overlay vs modal), so a root zone can never
   leak through a scrim; within a surface a sub-control beats its row.
-- Pointer DOWN may act on the result (Phase 1 keeps tab switching and row focus); UP outside the
-  active panel still requests close. The query itself is side-effect free.
+- Zones may be larger than the visual rect to reach a 44 dp touch target. Priority makes any
+  overlap deterministic (a sub-control beats its row; the slider knob beats its track).
+- Pointer input consumes the result: DOWN records the zone and focuses, UP on the same tuple
+  activates, and UP outside the active panel requests close. The query itself is side-effect free.
 
 ### 8.3 Clip
 
@@ -173,27 +175,42 @@ has one scissor and a pop resets to the full target. The row ticker therefore ca
 `clip_content_push()` after its nested value-window pop. That is a known workaround, not a
 contract; the stack is Phase 3, and no new manual restores should be added.
 
-### 8.4 Current input gaps
+### 8.4 Input state
 
-- Pointer/touch: only wheel scrolling and "UP outside the panel closes" exist. There is no tap
-  activation, drag, hover, sub-control action, overlay/modal pointer interaction or
-  pager/stepper pointer action.
-- The preview forwards only `mouseDown`; it does not forward mouse-up or scroll events.
-- The gamepad is the only fully implemented input path.
+- Pointer/touch is implemented: DOWN locates and focuses, UP on the same
+  surface+part+item+index activates, a drag or mismatch cancels, overlay/modal surfaces take
+  priority over root zones, and an outside tap closes the top surface (at the root it closes the
+  menu).
+- Slider: DOWN on the track/knob starts a drag, MOVE sets the value (clamped and quantized by
+  `step_f`), UP ends the drag without activating.
+- Scrolling only moves the root list; overlays and modals ignore it. Wheel and touch drags share
+  the same clamped target and bounded band, and wheel travel accumulates so repeated notches
+  reach the same limit as a drag. A touch drag follows the finger; both release the band to its
+  own slow spring (`omega_scroll_band`/`zeta_scroll_band`). A wheel band is held while events
+  keep arriving, released after `scroll_over_delay`, and same-direction momentum after the
+  release stays hard-clamped (a longer pause re-arms it). The gesture owns the list until the
+  next gamepad press or pointer DOWN, so focus-follow cannot pull it back mid-gesture.
+- The preview forwards `mouseDown`, `mouseUp`, `mouseDragged` and `scrollWheel`; it does not wire
+  hover/`mouseMoved`.
+- Remaining gaps: no hover, no multi-touch or gesture handling, no keyboard/IME, and no
+  touch-specific gestures such as long press or swipe.
 
-### 8.5 Target input contracts (planned — Phase 2)
+### 8.5 Pointer/touch contracts (implemented)
 
-Not in the truth table or tests yet:
-
-- DOWN targets the zone under the point and focuses it; UP activates only if it resolves to the
-  same target (a drag cancels activation).
-- Overlay and modal surfaces take priority over root zones for both DOWN and UP.
-- Slider: DOWN on the track/knob starts a drag, MOVE updates the value continuously, UP ends it.
-- Pager arrows, stepper arrows, the list opener, the switch pill and segmented cells each get a
-  tap action.
-- A tap outside the panel closes the top surface; closing an overlay returns to the root without
-  closing the menu.
-- Minimum touch target 44 dp, even where the visual glyph is smaller.
+- Zones are resolved in surface order: modal/overlay first. Root zones are unreachable while a
+  scrim is up.
+- DOWN records `surface + part + item + index` and focuses the root row it hits. UP activates only
+  when it resolves to the same tuple; a drag or mismatch cancels without closing anything.
+- Slider track/knob drag; pager and stepper arrows; list opener; switch pill; segmented cells;
+  tab; root row-label A semantics; overlay row commit; modal buttons.
+- A vertical root drag beyond `button_gap` scrolls the list and cancels the tap. The drag starts
+  from a row, a control or blank content, but not from the rail tab or a slider drag.
+- Independent controls (tab, row, switch, overlay row, pager arrow, modal button) carry at
+  least 44 dp zones even when the visual is smaller; segmented cells get 44 dp of height and keep
+  their equal cell width. The dense stepper keeps its 24 dp arrow targets and uses the value
+  window plus list opener as the primary touch target; expanded zones never overlap in a way that
+  changes the resolved control.
+- The DESIGN_SPEC §8 pointer table is the normative behavior, covered by unit tests.
 
 ### 8.6 ABI compatibility
 

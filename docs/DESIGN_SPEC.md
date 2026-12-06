@@ -44,7 +44,11 @@ one is a bug, not a style opinion.
 9. **Hit testing is pure geometry.** The layout registers hit zones from the same rectangles it
    draws; a hit query never changes page, focus, selection or ticker state. Input consumes the
    result.
-10. **Every invariant is enforced.** Each rule above has a unit test or a snapshot in
+10. **Pointer and gamepad share one semantic model.** A tap calls the same action as the gamepad;
+    there is no second state machine. DOWN locates and focuses, UP on the same target activates,
+    and a drag or target mismatch cancels. A vertical drag on the root list scrolls it; wheel and
+    touch pass either end through the same bounded rubber band and spring back.
+11. **Every invariant is enforced.** Each rule above has a unit test or a snapshot in
    `build/snapshots`; a visual change updates the matching one in the same change.
 
 ## 1. Scale and grid
@@ -105,11 +109,16 @@ only the palette. Sizes are in dp and are multiplied by `ui_scale` at layout tim
 | `ticker_delay` | 0.7 s | dwell before a long focused value or overlay option scrolls |
 | `ticker_speed` | 32 dp/s | horizontal ticker speed |
 | `ticker_gap` | 24 dp | gap between ticker repeats |
+| `scroll_over` | 48 dp | maximum wheel or touch rubber band beyond either list end |
+| `scroll_resist` | 0.25 | fraction of the travel beyond the end that becomes band |
+| `scroll_over_delay` | 0.15 s | wheel idle time before the band springs back |
+| `omega_scroll_band` / `zeta_scroll_band` | 14 / 0.90 | slow band return (see §6) |
 
 A custom theme may leave any geometry, spring or ticker field at 0; `velum_theme_complete()` then
 fills it from the built-in default. Colors are never defaulted — what the host supplies is used
-verbatim. `ticker_delay`, `ticker_speed` and `ticker_gap` were appended to `velum_theme_t`; hosts
-must recompile against the new header.
+verbatim. `ticker_delay`, `ticker_speed`, `ticker_gap`, `scroll_over`, `scroll_resist`,
+`scroll_over_delay`, `omega_scroll_band` and `zeta_scroll_band` were appended to
+`velum_theme_t`; hosts must recompile against the new header.
 
 Derived chrome composes the tokens above; it adds no geometry fields:
 
@@ -255,10 +264,14 @@ Rest: `|x - target| < 0.25 dp` and `|v| < 0.05 dp/s` → snap and zero.
 | panel open/close | 24 | 1.00 | drives dim, blur mix, panel offset |
 | focus pill | 28 | 1.00 | position and size together |
 | scroll position | 26 | 1.00 | follows focus, clamped to content |
+| scroll band return | 14 | 0.90 | slow, iOS-like release of the wheel/touch overscroll |
 | switch thumb | 32 | 0.92 | slight overshoot, feels mechanical |
 | slider thumb | 32 | 0.92 | same |
 | toast enter/exit | 26 | 0.95 | vertical offset + alpha |
 | modal enter | 28 | 0.95 | scale 0.94 → 1.0 plus alpha |
+
+The rubber band has its own return channel (`omega_scroll_band`, `zeta_scroll_band`), so it can
+settle slowly without making ordinary list following sluggish.
 
 Never `lerp`. Never a fixed duration. A spring is immune to dropped frames and interruption, which
 is exactly what makes a menu feel like a console system rather than a web page.
@@ -310,9 +323,8 @@ CLOSED ──open()──▶ OPENING ──spring settled──▶ OPEN
 `A` confirm · `B` back · `X` reset to default · `Y` secondary · `L1/R1` category ·
 `L2/R2` page · `Menu` toggle.
 
-This table is gamepad-only. Pointer handling currently means wheel scrolling and "UP outside the
-panel closes"; tap, drag, hover and overlay/modal pointer actions are **not implemented yet**
-(Phase 2, see ARCHITECTURE.md §8).
+Pointer/touch is implemented and shares these semantic actions. A press locates, a release on the
+same target activates, a drag or a target mismatch cancels. Hover is not implemented.
 
 ### Root list (no overlay open)
 
@@ -387,6 +399,55 @@ the caller's `duration_ms`, default `2200 ms`, exits on its own.
 Captures **everything** and drops it. Exits when no button is held (plus spring settled), or at the
 `500 ms` timeout. Nothing from this window may reach the game or the next menu open.
 
+### Pointer and touch
+
+Coordinates are display pixels. A press remembers `surface + part + item + index`; activation
+requires the UP to resolve to the same tuple. DOWN focuses the root row it hits; it never
+activates. A drag or a target mismatch cancels.
+
+| Event | Root | Overlay | Modal |
+|---|---|---|---|
+| DOWN | tab: record; row/control: record + focus; slider track/knob: focus, begin drag, set value | row: select; pager/blank: record | button: select; blank: record |
+| MOVE | slider drag updates the value (clamped, quantized by `step_f`); a vertical drag on the list scrolls it | ignored | ignored |
+| UP, same target | activate (below) | row: commit; pager: page | button: confirm / cancel |
+| UP, mismatched target | cancel | cancel | cancel |
+| UP outside (DOWN also outside) | close menu | close overlay, keep menu | close modal, keep menu |
+| SCROLL | move the root list | ignored | ignored |
+
+An UP outside with no preceding press also closes the current surface.
+
+SCROLL and a vertical root drag own the list until the next gamepad press or pointer DOWN, and
+focus-follow is suspended so the list can reach either end without the spring fighting the
+focused row. The focused row may therefore leave the viewport during the gesture; the next focus
+input re-centres it.
+
+Both wheel and touch drags pull the same bounded rubber band past either end (`scroll_over` at
+`scroll_resist`); the logical target stays clamped, so no event can overshoot it. Wheel travel
+accumulates across events, so repeated notches reach the same limit as a full drag. A touch drag
+follows the finger one-to-one. Both release the band to the slow band spring (§6). A wheel band
+is debounced: it is held while wheel events keep arriving, released after `scroll_over_delay` of
+idle, and same-direction momentum after the release stays hard-clamped instead of re-pulling it.
+A pause longer than twice the delay counts as a new gesture and re-arms the band. A vertical drag
+cancels the tap it started from.
+
+Root UP activation:
+
+| Part | Effect |
+|---|---|
+| tab | switch page, focus first row, scroll to top |
+| row label | the row's `A` semantics, except `SLIDER` is inert and a pill strip is Left/Right-only |
+| switch pill | toggle |
+| segmented cell | select that option |
+| stepper left / right | step one option |
+| stepper value / list opener | open the overlay on the current value |
+| slider track / knob | nothing (DOWN/MOVE already set the value) |
+
+Touch targets: tabs, rows, switch pills, overlay rows, pager arrows and modal buttons reach at
+least 44 dp. Segmented cells get 44 dp of height and keep their equal cell width. The dense
+stepper cannot give four 44 dp targets inside its 42% column: its arrows keep 24 dp targets, and
+the value window plus list opener are the primary targets. Expanded zones never overlap in a way
+that changes which control a tap resolves to.
+
 ## 9. Sound cues
 
 | ID | When |
@@ -407,9 +468,9 @@ The library never plays audio: it calls `on_sfx` and the host decides.
   raw tokens: a unit test models that pipeline and checks `text_primary` against the surface over
   both a pure-black and a pure-white frame. It is also measured on real renders by forcing a flat
   grey backdrop: at `surface` 0.92 / 0.90 both presets land at 7.8:1 and 9.2:1 over white.
-- Every interactive element is reachable by gamepad alone. The gamepad is the only fully
-  implemented input path in v1; pointer input is limited to wheel scrolling and closing outside
-  the panel. Tap/drag/hover/touch are **not implemented yet** (Phase 2).
+- Every interactive element is reachable by gamepad alone; pointer/touch is a second path.
+  Independent controls use at least 44 dp targets; the dense stepper keeps 24 dp arrow targets
+  with its value/list-opener as the primary pointer target (see §8).
 - No layout may place content inside `safe_insets`. A test asserts the drawer/card rect lies
   within the safe rect for a set of aspect ratios and insets.
 

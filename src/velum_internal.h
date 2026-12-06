@@ -129,6 +129,20 @@ typedef struct velum_hit_t {
     int32_t outside;    /* 1 = the point is outside the active panel */
 } velum_hit_t;
 
+/* A pointer press remembers the zone it started on. Activation requires the matching UP to
+ * resolve to the same surface/part/item/index; a drag cancels it. */
+typedef struct velum_press_t {
+    int32_t valid;
+    int32_t surface, part, item, focus, index;
+    int32_t outside;    /* the DOWN was outside the active panel */
+    int32_t dragging;   /* a slider drag is in progress */
+    int32_t drag_item;  /* slider item index while dragging */
+    int32_t scroll_drag;/* a root scroll drag is in progress (cancels activation) */
+    float x, y;         /* DOWN point, display pixels */
+    float drag_x, drag_w;  /* the track rect used to map x -> value */
+    float scroll_start; /* scroll position at DOWN, for a scroll drag */
+} velum_press_t;
+
 /* ---------------------------------------------------------------------------------------------
  * Draw list
  * ------------------------------------------------------------------------------------------- */
@@ -216,7 +230,14 @@ struct velum_context_t {
     velum_spring_t panel;       /* 0 closed .. 1 open */
     velum_spring_t focus_y, focus_h;
     velum_spring_t scroll;
+    velum_spring_t scroll_band_s;  /* band offset; released slowly from 0 */
     float scroll_target;
+    float scroll_max;           /* max_scroll from the last layout, for pointer clamping */
+    float scroll_band;          /* rubber-band offset beyond the logical end, px */
+    int32_t wheel_mode;         /* a scroll gesture owns the list; focus-follow resumes on input */
+    int32_t wheel_end;          /* -1 top / +1 bottom while a wheel holds a band; 0 inside */
+    int32_t wheel_live;         /* the wheel is still extending a band, not returning it */
+    int64_t wheel_last_ns;      /* last wheel event, for the idle band release */
 
     uint32_t prev_btn;
     int32_t stick_dy;
@@ -254,6 +275,7 @@ struct velum_context_t {
     /* Built fresh every layout from the same rects the draw list uses. */
     velum_zone_t zones[VELUM_MAX_ZONES];
     int32_t zone_n;
+    velum_press_t press;
     float panel_x, panel_y, panel_w, panel_h;   /* last laid-out panel rect (hit testing) */
     float ui_scale;                             /* dp -> px for this frame */
     float ins_l, ins_t, ins_r, ins_b;           /* safe insets, display pixels */

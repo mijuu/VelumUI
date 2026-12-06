@@ -268,6 +268,8 @@ static void test_overlays(void) {
     const velum_zone_t *mb1 = find_zone(c, VELUM_SURFACE_MODAL, VELUM_ZONE_MODAL_BUTTON, -1, 1);
     CHECK(mb0 && mb1, "the modal must expose both button zones");
     if (mb0 && mb1) {
+        CHECK(mb0->h >= 44.0f * c->ui_scale && mb1->h >= 44.0f * c->ui_scale,
+              "modal button targets must reach 44 dp");
         velum_hit_t h = velum_hit_test(c, mb0->x + mb0->w * 0.5f, mb0->y + mb0->h * 0.5f);
         CHECK(h.surface == VELUM_SURFACE_MODAL && h.part == VELUM_ZONE_MODAL_BUTTON &&
               h.index == 0, "the first modal button must hit MODAL_BUTTON 0");
@@ -425,6 +427,24 @@ static int32_t count_zones(const velum_context_t *c, int32_t surface, int32_t pa
     return n;
 }
 
+/* Pointer events are queued and drained by want_frame; each helper is one event. */
+static void pt_event(velum_context_t *c, velum_pointer_kind_t kind, float x, float y, float dy) {
+    velum_pointer_t p;
+    VELUM_INIT_STRUCT(&p);
+    p.kind = kind;
+    p.x = x; p.y = y; p.scroll_dy = dy;
+    API()->submit_pointer(c, &p, g_now);
+    (void)API()->want_frame(c, g_now);
+}
+
+static void pt_click(velum_context_t *c, float x, float y) {
+    pt_event(c, VELUM_POINTER_DOWN, x, y, 0.0f);
+    pt_event(c, VELUM_POINTER_UP, x, y, 0.0f);
+}
+
+static float zone_cx(const velum_zone_t *z) { return z->x + z->w * 0.5f; }
+static float zone_cy(const velum_zone_t *z) { return z->y + z->h * 0.5f; }
+
 static int32_t color_is(velum_color_t a, velum_color_t b) {
     return fabsf(a.r - b.r) < 1e-4f && fabsf(a.g - b.g) < 1e-4f &&
            fabsf(a.b - b.b) < 1e-4f && fabsf(a.a - b.a) < 1e-4f;
@@ -528,13 +548,18 @@ static void test_layout_and_hit(void) {
     CHECK(c->page == page0 && c->item == item0 && c->overlay_sel == sel0,
           "the tab hit must not change state by itself");
 
-    /* The residual pointer path still switches pages on DOWN. */
+    /* The pointer path activates on UP at the same target, not on DOWN. */
     p.kind = VELUM_POINTER_DOWN;
     p.x = (float)tabx; p.y = (float)taby;
     API()->submit_pointer(c, &p, g_now);
     (void)API()->want_frame(c, g_now);
+    CHECK(c->page == page0, "a tab DOWN alone must not switch pages (page=%d)", c->page);
+    p.kind = VELUM_POINTER_UP;
+    API()->submit_pointer(c, &p, g_now);
+    (void)API()->want_frame(c, g_now);
     CHECK(c->page == 1 && c->item == 0,
-          "a pointer DOWN on a tab must select that page (page=%d item=%d)", c->page, c->item);
+          "a tab UP on the same target must select that page (page=%d item=%d)",
+          c->page, c->item);
 
     p.kind = VELUM_POINTER_UP;
     p.x = 4.0f; p.y = 4.0f;
@@ -570,6 +595,9 @@ static void test_hit_zones(void) {
 
     CHECK(count_zones(c, VELUM_SURFACE_ROOT, VELUM_ZONE_TAB) == 2,
           "the drawer must expose two tab zones");
+    if (find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_TAB, -1, 0))
+        CHECK(find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_TAB, -1, 0)->h >= 44.0f * s,
+              "tab targets must reach 44 dp");
     CHECK(count_zones(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW) >= 4,
           "each visible row must expose a ROW zone");
     CHECK(count_zones(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SEG_CELL) == 5,
@@ -603,10 +631,16 @@ static void test_hit_zones(void) {
         if (pill_h > c->theme.switch_h * s) pill_h = c->theme.switch_h * s;
         float pill_w = pill_h * c->theme.switch_aspect;
         float px = wx + right_w - pill_w;
-        float py = c->rows[r0].y + (rh - pill_h) * 0.5f;
-        CHECK(fabsf(zs->x - px) < 0.5f && fabsf(zs->y - py) < 0.5f &&
-              fabsf(zs->w - pill_w) < 0.5f && fabsf(zs->h - pill_h) < 0.5f,
-              "the SWITCH zone must match the drawn pill");
+        float touch = 44.0f * s;
+        float zh = pill_h > touch ? pill_h : touch;
+        if (zh > rh) zh = rh;
+        float zw = pill_w > touch ? pill_w : touch;
+        float zx = px + (pill_w - zw) * 0.5f;
+        float zy = c->rows[r0].y + (rh - zh) * 0.5f;
+        CHECK(fabsf(zs->x - zx) < 0.5f && fabsf(zs->y - zy) < 0.5f &&
+              fabsf(zs->w - zw) < 0.5f && fabsf(zs->h - zh) < 0.5f,
+              "the SWITCH zone must match the touch-expanded pill");
+        CHECK(zs->h >= touch && zs->w >= touch, "the switch target must reach 44 dp");
     }
 
     /* Slider track and knob. */
@@ -624,17 +658,27 @@ static void test_hit_zones(void) {
         if (track_w < 40.0f * s) track_w = 40.0f * s;
         float th = c->theme.slider_track_h * s;
         float tx = wx, ty = y0 + (rh - th) * 0.5f;
-        CHECK(fabsf(zt->x - tx) < 0.5f && fabsf(zt->y - ty) < 0.5f &&
-              fabsf(zt->w - track_w) < 0.5f && fabsf(zt->h - th) < 0.5f,
-              "the TRACK zone must match the drawn track");
+        float touch = 44.0f * s;
+        float tzh = th > touch ? th : touch;
+        if (tzh > rh) tzh = rh;
+        CHECK(fabsf(zt->x - tx) < 0.5f &&
+              fabsf(zt->y - (ty + th * 0.5f - tzh * 0.5f)) < 0.5f &&
+              fabsf(zt->w - track_w) < 0.5f && fabsf(zt->h - tzh) < 0.5f,
+              "the TRACK zone must match the touch-expanded track");
+        CHECK(zt->h >= touch, "the track target must reach 44 dp");
         float kr = c->theme.slider_knob * s;
         if (kr > rh * 0.19f) kr = rh * 0.19f;
         float f = 0.6f;   /* 60 of 0..100 */
         float kx = tx + track_w * f - kr;
         float ky = ty + th * 0.5f - kr;
-        CHECK(fabsf(zk->x - kx) < 0.5f && fabsf(zk->y - ky) < 0.5f &&
-              fabsf(zk->w - kr * 2.0f) < 0.5f,
-              "the KNOB zone must match the drawn knob");
+        float kzh = kr * 2.0f > touch ? kr * 2.0f : touch;
+        if (kzh > rh) kzh = rh;
+        float kcx = kx + kr, kcy = ky + kr;
+        CHECK(fabsf(zk->x - (kcx - kzh * 0.5f)) < 0.5f &&
+              fabsf(zk->y - (kcy - kzh * 0.5f)) < 0.5f &&
+              fabsf(zk->w - kzh) < 0.5f && fabsf(zk->h - kzh) < 0.5f,
+              "the KNOB zone must match the touch-expanded knob");
+        CHECK(zk->w >= touch && zk->h >= touch, "the knob target must reach 44 dp");
         CHECK(zk->priority > zt->priority, "the knob must win over its track");
     }
 
@@ -653,10 +697,15 @@ static void test_hit_zones(void) {
         float inset = 3.0f * s;
         float cell = (right_w - inset * 2.0f) / 5.0f;
         float bh = ph - inset * 2.0f;
+        float touch = 44.0f * s;
+        float zc_h = bh > touch ? bh : touch;
+        if (zc_h > rh) zc_h = rh;
+        float zc_y = py + ph * 0.5f - zc_h * 0.5f;
         CHECK(fabsf(zc->x - (wx + inset)) < 0.5f &&
-              fabsf(zc->y - (py + inset)) < 0.5f &&
-              fabsf(zc->w - cell) < 0.5f && fabsf(zc->h - bh) < 0.5f,
-              "the SEG_CELL zone must match the drawn cell");
+              fabsf(zc->y - zc_y) < 0.5f &&
+              fabsf(zc->w - cell) < 0.5f && fabsf(zc->h - zc_h) < 0.5f,
+              "the SEG_CELL zone must match the touch-expanded cell");
+        CHECK(zc->h >= 44.0f * s, "the segmented cell target must reach 44 dp");
     }
 
     /* Stepper slots on the focused dropdown (value 1 of 5: both arrows). */
@@ -673,14 +722,18 @@ static void test_hit_zones(void) {
         if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
         float wx = cx + cw - right_w;
         float arrow_w = 16.0f * s, gap = 4.0f * s;
-        CHECK(fabsf(zl->x - wx) < 0.5f && fabsf(zl->w - arrow_w) < 0.5f,
-              "STEP_LEFT must use the left arrow slot");
+        float zw = arrow_w > 24.0f * s ? arrow_w : 24.0f * s;
+        CHECK(fabsf(zl->x - (wx + arrow_w * 0.5f - zw * 0.5f)) < 0.5f &&
+              fabsf(zl->w - zw) < 0.5f,
+              "STEP_LEFT must use the expanded left arrow slot");
+        CHECK(zl->w >= 24.0f * s, "the step arrow target must reach 24 dp");
         CHECK(fabsf(zv->x - vx) < 0.5f && fabsf(zv->w - vw) < 0.5f,
               "STEP_VALUE must use the value window");
-        CHECK(fabsf(zrr->x - (vx + vw + gap)) < 0.5f,
-              "STEP_RIGHT must use the right arrow slot");
+        CHECK(fabsf(zrr->x - (vx + vw + gap + arrow_w * 0.5f - zw * 0.5f)) < 0.5f,
+              "STEP_RIGHT must use the expanded right arrow slot");
         CHECK(fabsf(zo->x - (wx + right_w - arrow_w)) < 0.5f,
               "LIST_OPENER must use the ▾ slot");
+        CHECK(zo->w >= 24.0f * s, "the list opener target must reach 24 dp");
     }
 
     /* Hit purity around a sub-control, and specificity beats the row. */
@@ -710,6 +763,7 @@ static void test_hit_zones(void) {
                                          3, 0);
     CHECK(zrow != NULL, "the overlay must expose its first row");
     if (zrow) {
+        CHECK(zrow->h >= 44.0f * s, "overlay row targets must reach 44 dp");
         velum_hit_t h = velum_hit_test(c, zrow->x + zrow->w * 0.5f,
                                        zrow->y + zrow->h * 0.5f);
         CHECK(h.surface == VELUM_SURFACE_OVERLAY && h.part == VELUM_ZONE_OVERLAY_ROW &&
@@ -729,6 +783,301 @@ static void test_hit_zones(void) {
                       "an inside overlay hit must stay on the overlay surface");
         }
     }
+
+    API()->destroy(c);
+}
+
+/* Pointer DOWN locates, UP on the same target activates; drags and mismatches cancel. */
+static void test_pointer_root(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+
+    /* Switch pill: the tap toggles it and focuses the row. */
+    const velum_zone_t *z = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SWITCH, 0, -1);
+    CHECK(z != NULL, "the switch must have a zone");
+    if (!z) { API()->destroy(c); return; }
+    pt_click(c, zone_cx(z), zone_cy(z));
+    CHECK(c->items[0].value.i == 1, "tapping a switch must toggle it");
+    CHECK(c->item == 0, "a switch tap must focus its row");
+    render_null(c, 1920, 1080);   /* sharp becomes visible */
+
+    /* Slider: DOWN sets, MOVE drags, UP only ends the drag. */
+    const velum_zone_t *zt = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SLIDER_TRACK, 1, -1);
+    CHECK(zt != NULL, "the slider must have a track zone");
+    if (zt) {
+        float tx = zt->x, tw = zt->w, ty = zone_cy(zt);
+        pt_event(c, VELUM_POINTER_DOWN, tx + tw * 0.8f, ty, 0.0f);
+        CHECK(fabsf(c->items[1].value.f - 80.0f) < 0.01f,
+              "DOWN must set the slider to 80, got %.1f", c->items[1].value.f);
+        pt_event(c, VELUM_POINTER_MOVE, tx - 100.0f, ty, 0.0f);
+        CHECK(c->items[1].value.f == 0.0f, "a drag left must clamp to the minimum");
+        pt_event(c, VELUM_POINTER_UP, tx - 100.0f, ty, 0.0f);
+        CHECK(c->overlay == 0, "a slider drag must not activate");
+
+        pt_event(c, VELUM_POINTER_DOWN, tx + tw * 0.5f, ty, 0.0f);
+        CHECK(fabsf(c->items[1].value.f - 50.0f) < 0.01f, "DOWN at 50%% must set 50");
+        pt_event(c, VELUM_POINTER_MOVE, tx + tw + 100.0f, ty, 0.0f);
+        CHECK(c->items[1].value.f == 100.0f, "a drag right must clamp to the maximum");
+        pt_event(c, VELUM_POINTER_UP, tx + tw + 100.0f, ty, 0.0f);
+        CHECK(c->items[1].value.f == 100.0f, "UP must keep the dragged value");
+    }
+
+    /* A slider label tap is inert. */
+    const velum_zone_t *zrow1 = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 1, -1);
+    CHECK(zrow1 != NULL, "the slider row must have a ROW zone");
+    if (zrow1) pt_click(c, zone_cx(zrow1), zone_cy(zrow1));
+    CHECK(c->items[1].value.f == 100.0f, "the slider label must not change the value");
+
+    /* Switch off via the pill, then focus another row and tap the switch label. */
+    z = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SWITCH, 0, -1);
+    if (z) pt_click(c, zone_cx(z), zone_cy(z));
+    CHECK(c->items[0].value.i == 0, "the second switch tap must toggle it off");
+    render_null(c, 1920, 1080);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    render_null(c, 1920, 1080);
+    CHECK(c->item == 1, "gamepad focus must move before the label tap");
+    const velum_zone_t *zrow0 = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 0, -1);
+    CHECK(zrow0 != NULL, "the switch row must have a ROW zone");
+    if (zrow0) pt_click(c, zone_cx(zrow0), zone_cy(zrow0));
+    CHECK(c->item == 0, "a row label tap must focus it");
+    CHECK(c->items[0].value.i == 1, "a switch row label tap follows the row's A semantics");
+    render_null(c, 1920, 1080);
+
+    /* Segmented cell. */
+    const velum_zone_t *zc = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SEG_CELL, 2, 3);
+    CHECK(zc != NULL, "the segmented row must have cell 3");
+    if (zc) pt_click(c, zone_cx(zc), zone_cy(zc));
+    CHECK(c->items[2].value.i == 3, "tapping cell 3 must select it, got %d", c->items[2].value.i);
+
+    /* Stepper arrows: renders keep the boundary zones honest. */
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    render_null(c, 1920, 1080);
+    CHECK(c->item == 3, "focus must be on the dropdown row (item=%d)", c->item);
+    const velum_zone_t *zl = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_LEFT, 3, -1);
+    const velum_zone_t *zr = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_RIGHT, 3, -1);
+    CHECK(zl && zr, "both stepper arrows must be present at value 1");
+    if (zr) pt_click(c, zone_cx(zr), zone_cy(zr));
+    CHECK(c->items[3].value.i == 2, "tapping › must step forward, got %d", c->items[3].value.i);
+    render_null(c, 1920, 1080);
+    zr = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_RIGHT, 3, -1);
+    if (zr) pt_click(c, zone_cx(zr), zone_cy(zr));
+    CHECK(c->items[3].value.i == 3, "the second › tap must step forward");
+    render_null(c, 1920, 1080);
+    zr = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_RIGHT, 3, -1);
+    if (zr) pt_click(c, zone_cx(zr), zone_cy(zr));
+    CHECK(c->items[3].value.i == 4, "the third › tap must reach the last value");
+    render_null(c, 1920, 1080);
+    zl = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_LEFT, 3, -1);
+    CHECK(zl && !find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_RIGHT, 3, -1),
+          "the last value must hide the right arrow zone");
+    if (zl) pt_click(c, zone_cx(zl), zone_cy(zl));
+    CHECK(c->items[3].value.i == 3, "tapping ‹ must step back, got %d", c->items[3].value.i);
+    render_null(c, 1920, 1080);
+    zl = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_LEFT, 3, -1);
+    if (zl) pt_click(c, zone_cx(zl), zone_cy(zl));
+    CHECK(c->items[3].value.i == 2, "the second ‹ tap must return to 2");
+
+    /* Value opens the list; scroll is ignored under an overlay; outside closes the overlay. */
+    render_null(c, 1920, 1080);
+    const velum_zone_t *zv = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_VALUE, 3, -1);
+    CHECK(zv != NULL, "the stepper value must have a zone");
+    if (zv) pt_click(c, zone_cx(zv), zone_cy(zv));
+    CHECK(c->overlay == 1 && c->overlay_sel == 2,
+          "tapping the value must open the list on the current value (overlay=%d sel=%d)",
+          c->overlay, c->overlay_sel);
+    {
+        float st = c->scroll_target;
+        pt_event(c, VELUM_POINTER_SCROLL, 600.0f, 300.0f, 10.0f);
+        CHECK(c->scroll_target == st, "scrolling must be ignored under an overlay");
+    }
+    pt_click(c, 4.0f, 4.0f);
+    CHECK(c->overlay == 0, "a click outside the overlay must close the overlay");
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN, "closing an overlay must keep the menu open");
+
+    /* List opener and the row body both open the overlay. */
+    render_null(c, 1920, 1080);
+    const velum_zone_t *zo = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_LIST_OPENER, 3, -1);
+    CHECK(zo != NULL, "the list opener must have a zone");
+    if (zo) pt_click(c, zone_cx(zo), zone_cy(zo));
+    CHECK(c->overlay == 1, "tapping the list opener must open the overlay");
+    pad(c, VELUM_BTN_B); pad(c, 0);
+    CHECK(c->overlay == 0, "B must still close the overlay");
+    render_null(c, 1920, 1080);
+    const velum_zone_t *zrow3 = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 3, -1);
+    CHECK(zrow3 != NULL, "the dropdown row must have a ROW zone");
+    if (zrow3) pt_click(c, zone_cx(zrow3), zone_cy(zrow3));
+    CHECK(c->overlay == 1, "a dropdown row body tap must open the overlay");
+
+    /* Commit an overlay row. */
+    render_null(c, 1920, 1080);
+    const velum_zone_t *zopt = find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW,
+                                         3, 4);
+    CHECK(zopt != NULL, "the overlay must expose its fifth row");
+    if (zopt) pt_click(c, zone_cx(zopt), zone_cy(zopt));
+    CHECK(c->items[3].value.i == 4, "tapping an overlay row must commit it, got %d",
+          c->items[3].value.i);
+    CHECK(c->overlay == 0, "committing must close the overlay");
+
+    /* Tab to page 1 and drive the ROW confirmation with the pointer. */
+    render_null(c, 1920, 1080);
+    const velum_zone_t *ztab1 = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_TAB, -1, 1);
+    CHECK(ztab1 != NULL, "the second tab must have a zone");
+    if (ztab1) pt_click(c, zone_cx(ztab1), zone_cy(ztab1));
+    CHECK(c->page == 1, "a tab tap must switch pages");
+    render_null(c, 1920, 1080);
+    const velum_zone_t *zreset = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 5, -1);
+    CHECK(zreset != NULL, "the reset ROW must have a zone");
+    if (zreset) pt_click(c, zone_cx(zreset), zone_cy(zreset));
+    CHECK(c->overlay == 2, "a confirming ROW tap must open the modal");
+    render_null(c, 1920, 1080);
+    int before = g_actions;
+    const velum_zone_t *zbtn0 = find_zone(c, VELUM_SURFACE_MODAL, VELUM_ZONE_MODAL_BUTTON, -1, 0);
+    CHECK(zbtn0 != NULL, "the modal must expose its Cancel button");
+    if (zbtn0) pt_click(c, zone_cx(zbtn0), zone_cy(zbtn0));
+    CHECK(c->overlay == 0 && g_actions == before, "Cancel must close without firing");
+
+    /* Clicking outside the modal closes only the modal. */
+    render_null(c, 1920, 1080);
+    zreset = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 5, -1);
+    if (zreset) pt_click(c, zone_cx(zreset), zone_cy(zreset));
+    CHECK(c->overlay == 2, "the modal must reopen");
+    pt_click(c, 4.0f, 4.0f);
+    CHECK(c->overlay == 0 && API()->lifecycle(c) == VELUM_STATE_OPEN,
+          "a click outside a modal must close the modal and keep the menu");
+
+    /* Confirm fires the action. */
+    render_null(c, 1920, 1080);
+    zreset = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 5, -1);
+    if (zreset) pt_click(c, zone_cx(zreset), zone_cy(zreset));
+    render_null(c, 1920, 1080);
+    const velum_zone_t *zbtn1 = find_zone(c, VELUM_SURFACE_MODAL, VELUM_ZONE_MODAL_BUTTON, -1, 1);
+    CHECK(zbtn1 != NULL, "the modal must expose its Confirm button");
+    if (zbtn1) pt_click(c, zone_cx(zbtn1), zone_cy(zbtn1));
+    CHECK(c->overlay == 0 && g_actions == before + 1, "Confirm must fire exactly one action");
+
+    /* Cancellation and purity of the press. */
+    render_null(c, 1920, 1080);
+    const velum_zone_t *zrowp = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 5, -1);
+    const velum_zone_t *ztab0 = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_TAB, -1, 0);
+    const velum_zone_t *ztab1b = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_TAB, -1, 1);
+    CHECK(zrowp && ztab0 && ztab1b, "the root zones must be present for cancellation");
+    if (zrowp) {
+        pt_event(c, VELUM_POINTER_DOWN, zone_cx(zrowp), zone_cy(zrowp), 0.0f);
+        pt_event(c, VELUM_POINTER_UP, 4.0f, 4.0f, 0.0f);
+        CHECK(c->overlay == 0 && API()->lifecycle(c) == VELUM_STATE_OPEN,
+              "DOWN inside / UP outside must cancel, not close");
+        pt_event(c, VELUM_POINTER_DOWN, 4.0f, 4.0f, 0.0f);
+        pt_event(c, VELUM_POINTER_UP, zone_cx(zrowp), zone_cy(zrowp), 0.0f);
+        CHECK(c->overlay == 0 && API()->lifecycle(c) == VELUM_STATE_OPEN,
+              "DOWN outside / UP inside must cancel");
+    }
+    if (ztab0 && ztab1b) {
+        int32_t page = c->page;
+        pt_event(c, VELUM_POINTER_DOWN, zone_cx(ztab0), zone_cy(ztab0), 0.0f);
+        pt_event(c, VELUM_POINTER_UP, zone_cx(ztab1b), zone_cy(ztab1b), 0.0f);
+        CHECK(c->page == page, "a tab mismatch must cancel");
+    }
+
+    /* This short page fits, so a root wheel must not move it; the long-page wheel path has
+     * its own test below. An outside click still closes the menu. */
+    {
+        float st = c->scroll_target;
+        pt_event(c, VELUM_POINTER_SCROLL, 600.0f, 300.0f, 10.0f);
+        CHECK(c->scroll_max == 0.0f, "a short page has no scroll range");
+        CHECK(c->scroll_target == st, "a fitting root page must not scroll");
+    }
+
+    /* A vertical drag on a page that fits cancels the tap but must not bounce the list. */
+    if (zrowp) {
+        pt_event(c, VELUM_POINTER_DOWN, zone_cx(zrowp), zone_cy(zrowp), 0.0f);
+        pt_event(c, VELUM_POINTER_MOVE, zone_cx(zrowp), zone_cy(zrowp) - 100.0f, 0.0f);
+        CHECK(c->press.scroll_drag, "the vertical drag must still cancel the tap");
+        CHECK(c->scroll_target == 0.0f && c->scroll_band == 0.0f,
+              "a fitting page must not band: target=%.2f band=%.2f",
+              c->scroll_target, c->scroll_band);
+        pt_event(c, VELUM_POINTER_UP, zone_cx(zrowp), zone_cy(zrowp) - 100.0f, 0.0f);
+        CHECK(c->overlay == 0, "a fitting-page drag must not activate the row");
+    }
+    pt_click(c, 4.0f, 4.0f);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSING_WAIT_RELEASE,
+          "a click outside the root panel must close the menu");
+
+    API()->destroy(c);
+}
+
+/* Overlay paging and commit through the pointer; the overlay owns scroll and outside clicks. */
+static void test_pointer_overlay_pager(void) {
+    static const char *const k_opts[] = { "One", "Two", "Three", "Four", "Five" };
+    static velum_item_t it[1];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+    memset(it, 0, sizeof it);
+    item(&it[0], "paged", "Paged", VELUM_ITEM_PAGED_LIST);
+    it[0].options = k_opts; it[0].option_count = 5; it[0].page_size = 3; it[0].value.i = 0;
+
+    velum_context_t *c = make_single_item_ctx(it, 1, pg, &sc, VELUM_LAYOUT_DRAWER_LEFT);
+    render_null(c, 1920, 1080);
+    c->item = 0;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    render_null(c, 1920, 1080);
+    CHECK(c->overlay == 1 && c->overlay_page == 0, "the paged overlay must open on page 0");
+    float s = c->ui_scale;
+    const velum_zone_t *zn = find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_PAGER_NEXT, -1, 1);
+    const velum_zone_t *zp = find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_PAGER_PREV, -1, 0);
+    CHECK(zn && zp, "the pager must expose both arrow zones");
+    CHECK(zn && zn->h >= 44.0f * s && zp && zp->h >= 44.0f * s,
+          "pager targets must reach 44 dp");
+    CHECK(zn && zp && zp->x + zp->w <= zn->x + 0.01f,
+          "expanded pager targets must not overlap");
+    if (zn) pt_click(c, zone_cx(zn), zone_cy(zn));
+    CHECK(c->overlay_page == 1 && c->overlay_sel == 3,
+          "the next pager tap must page and select the first row");
+    render_null(c, 1920, 1080);
+    zn = find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_PAGER_NEXT, -1, 1);
+    if (zn) pt_click(c, zone_cx(zn), zone_cy(zn));
+    CHECK(c->overlay_page == 1 && c->overlay_sel == 3, "the last page must clamp");
+    zp = find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_PAGER_PREV, -1, 0);
+    if (zp) pt_click(c, zone_cx(zp), zone_cy(zp));
+    CHECK(c->overlay_page == 0 && c->overlay_sel == 0, "the previous pager tap must page back");
+    render_null(c, 1920, 1080);
+    zp = find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_PAGER_PREV, -1, 0);
+    if (zp) pt_click(c, zone_cx(zp), zone_cy(zp));
+    CHECK(c->overlay_page == 0 && c->overlay_sel == 0, "the first page must clamp");
+
+    /* Row commit. */
+    const velum_zone_t *zo = find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW, 0, 2);
+    CHECK(zo != NULL, "the overlay must expose row 2");
+    if (zo) pt_click(c, zone_cx(zo), zone_cy(zo));
+    CHECK(c->items[0].value.i == 2 && c->overlay == 0,
+          "an overlay row tap must commit and close");
+
+    /* Outside closes only the overlay. */
+    render_null(c, 1920, 1080);
+    c->item = 0;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    render_null(c, 1920, 1080);
+    CHECK(c->overlay == 1, "the overlay must reopen");
+    pt_click(c, 4.0f, 4.0f);
+    CHECK(c->overlay == 0 && API()->lifecycle(c) == VELUM_STATE_OPEN,
+          "an outside click must close the overlay, not the menu");
+
+    /* Scroll is ignored under the overlay and works again at the root. */
+    render_null(c, 1920, 1080);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    render_null(c, 1920, 1080);
+    float st = c->scroll_target;
+    pt_event(c, VELUM_POINTER_SCROLL, 600.0f, 300.0f, 10.0f);
+    CHECK(c->scroll_target == st, "an overlay must ignore scrolling");
+    pad(c, VELUM_BTN_B); pad(c, 0);
+    render_null(c, 1920, 1080);
+    st = c->scroll_target;
+    pt_event(c, VELUM_POINTER_SCROLL, 600.0f, 300.0f, 10.0f);
+    CHECK(c->scroll_target == st, "a fitting root page must not scroll after the overlay closes");
 
     API()->destroy(c);
 }
@@ -1217,6 +1566,11 @@ static void test_overlay_ticker(void) {
     CHECK(fabsf(c->theme.ticker_delay - 0.7f) < 1e-6f, "ticker_delay default is 0.7 s");
     CHECK(fabsf(c->theme.ticker_speed - 32.0f) < 1e-6f, "ticker_speed default is 32 dp/s");
     CHECK(fabsf(c->theme.ticker_gap - 24.0f) < 1e-6f, "ticker_gap default is 24 dp");
+    CHECK(fabsf(c->theme.scroll_over - 48.0f) < 1e-6f, "scroll_over default is 48 dp");
+    CHECK(fabsf(c->theme.scroll_resist - 0.25f) < 1e-6f, "scroll_resist default is 0.25");
+    CHECK(fabsf(c->theme.scroll_over_delay - 0.15f) < 1e-6f, "scroll_over_delay default is 0.15 s");
+    CHECK(fabsf(c->theme.omega_scroll_band - 14.0f) < 1e-6f, "omega_scroll_band default is 14");
+    CHECK(fabsf(c->theme.zeta_scroll_band - 0.90f) < 1e-6f, "zeta_scroll_band default is 0.90");
 
     render_null(c, 1920, 1080);
     float s = c->ui_scale;
@@ -2259,6 +2613,11 @@ static void test_theme_completion(void) {
     CHECK(fabsf(c->theme.ticker_delay - 0.7f) < 1e-6f, "ticker_delay must be filled in");
     CHECK(fabsf(c->theme.ticker_speed - 32.0f) < 1e-6f, "ticker_speed must be filled in");
     CHECK(fabsf(c->theme.ticker_gap - 24.0f) < 1e-6f, "ticker_gap must be filled in");
+    CHECK(fabsf(c->theme.scroll_over - 48.0f) < 1e-6f, "scroll_over must be filled in");
+    CHECK(fabsf(c->theme.scroll_resist - 0.25f) < 1e-6f, "scroll_resist must be filled in");
+    CHECK(fabsf(c->theme.scroll_over_delay - 0.15f) < 1e-6f, "scroll_over_delay must be filled in");
+    CHECK(fabsf(c->theme.omega_scroll_band - 14.0f) < 1e-6f, "omega_scroll_band must be filled in");
+    CHECK(fabsf(c->theme.zeta_scroll_band - 0.90f) < 1e-6f, "zeta_scroll_band must be filled in");
     /* Colors are never invented: what the host supplied is used verbatim. */
     CHECK(c->theme.accent.r == zero.accent.r && c->theme.accent.g == zero.accent.g,
           "a supplied color must be kept as-is");
@@ -2347,9 +2706,229 @@ static void test_dlopen(void) {
 
 /* ------------------------------------------------------------------------------------------ */
 
+
+/* Wheel and touch share the scroll band. The logical target is clamped before the spring, so no
+ * event can overshoot; the wheel holds one band while events keep arriving and releases it after
+ * the idle delay, while a touch drag is held by the finger and springs back on release. */
+static void test_scroll_clamped(void) {
+    static velum_item_t it[30];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+    static char ids[30][16], labels[30][16];
+    memset(it, 0, sizeof it);
+    for (int i = 0; i < 30; ++i) {
+        snprintf(ids[i], sizeof ids[i], "r%d", i);
+        snprintf(labels[i], sizeof labels[i], "Row %d", i);
+        item(&it[i], ids[i], labels[i], VELUM_ITEM_SWITCH);
+    }
+    memset(pg, 0, sizeof pg);
+    pg[0].struct_size = (uint32_t)sizeof pg[0];
+    pg[0].id = "long"; pg[0].title = "Long"; pg[0].items = it; pg[0].item_count = 30;
+    memset(&sc, 0, sizeof sc);
+    sc.struct_size = (uint32_t)sizeof sc;
+    sc.game_title = "G"; sc.pages = pg; sc.page_count = 1;
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &sc);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+    c->item = 29;
+    render_null(c, 1920, 1080);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+    float max = c->scroll_max;
+    CHECK(max > 0.0f, "the long page must be scrollable");
+    CHECK(fabsf(c->scroll_target - max) < 0.5f,
+          "focus-last must rest at the bottom: target=%.2f max=%.2f", c->scroll_target, max);
+
+    /* A wheel and a drag share the same overscroll. Small wheel events accumulate into the
+     * same bounded band, so a trackpad can pull it all the way like a finger. */
+    float s = c->ui_scale > 0.0f ? c->ui_scale : 1.0f;
+    float band_max = c->theme.scroll_over * s;
+    pt_event(c, VELUM_POINTER_SCROLL, 600.0f, 300.0f, 0.5f);
+    CHECK(c->wheel_mode, "a scroll gesture must own the list");
+    CHECK(fabsf(c->scroll_target - max) < 0.01f,
+          "a bottom wheel target must clamp at the bottom: target=%.2f max=%.2f", c->scroll_target, max);
+    CHECK(c->scroll_band > 0.0f && c->scroll_band < band_max,
+          "the first small wheel must start a band: band=%.2f", c->scroll_band);
+    for (int i = 0; i < 16; ++i)
+        pt_event(c, VELUM_POINTER_SCROLL, 600.0f, 300.0f, 0.5f);
+    CHECK(fabsf(c->scroll_band - band_max) < 0.01f,
+          "repeated wheel travel must reach the same limit as a drag: band=%.2f max=%.2f",
+          c->scroll_band, band_max);
+    for (int i = 0; i < 10; ++i) {
+        g_now += 8000000ll;
+        (void)API()->want_frame(c, g_now);
+        render_null(c, 1920, 1080);
+    }
+    CHECK(c->scroll_band > 0.0f, "the band must be held while the wheel is still active");
+    CHECK(c->scroll.x > max && c->scroll.x <= max + band_max + 0.5f,
+          "the list must sit in the band: x=%.2f max=%.2f band=%.2f",
+          c->scroll.x, max, c->scroll_band);
+
+    /* Idle release: the band starts returning through its own slower spring. */
+    advance_ms(c, 160);
+    CHECK(!c->wheel_live, "the wheel band must be released after the idle delay");
+    CHECK(c->scroll_band > 0.0f, "the band must return slowly, not snap to zero");
+    float band_before = c->scroll_band;
+
+    /* Trackpad momentum keeps sending the same direction right after the release. It must
+     * stay clamped and must not grow or re-pull the band, or the list twitches. */
+    pt_event(c, VELUM_POINTER_SCROLL, 600.0f, 300.0f, 10.0f);
+    CHECK(!c->wheel_live && c->scroll_band <= band_before + 0.01f,
+          "same-end momentum must not grow or re-pull the band");
+    CHECK(fabsf(c->scroll_target - max) < 0.01f, "same-end momentum must stay clamped");
+    advance_ms(c, 800);
+    CHECK(c->scroll_band == 0.0f && fabsf(c->scroll.x - max) < 1.0f,
+          "the wheel band must settle back at the bottom: band=%.2f x=%.2f",
+          c->scroll_band, c->scroll.x);
+
+    /* A pause longer than the debounce means a new gesture: the band arms again. */
+    advance_ms(c, 400);
+    pt_event(c, VELUM_POINTER_SCROLL, 600.0f, 300.0f, 10.0f);
+    CHECK(c->scroll_band > 0.0f, "a new wheel gesture must re-arm the band");
+    advance_ms(c, 200);
+    CHECK(!c->wheel_live && c->scroll_band > 0.0f, "the re-armed band must return slowly");
+    advance_ms(c, 800);
+    CHECK(c->scroll_band == 0.0f && fabsf(c->scroll.x - max) < 1.0f,
+          "the re-armed band must settle at the bottom");
+
+    /* While a wheel gesture is active, focus-follow must not pull the target back; otherwise
+     * scrolling up from the bottom bounces. */
+    pt_event(c, VELUM_POINTER_SCROLL, 600.0f, 300.0f, -10.0f);
+    CHECK(c->wheel_mode, "the wheel gesture must stay active");
+    CHECK(c->scroll_target < max - 1.0f, "wheel-up must move the target away from the bottom");
+    CHECK(c->scroll_band == 0.0f, "wheel-up inside the list has no rubber band");
+    float up_target = c->scroll_target;
+    render_null(c, 1920, 1080);
+    CHECK(fabsf(c->scroll_target - up_target) < 0.01f,
+          "layout must not snap a wheel target back to the focused row");
+    for (int i = 0; i < 60; ++i) {
+        g_now += 8000000ll;
+        (void)API()->want_frame(c, g_now);
+        render_null(c, 1920, 1080);
+    }
+    CHECK(fabsf(c->scroll.x - up_target) < 1.0f,
+          "the list must settle at the wheel target: x=%.2f target=%.2f", c->scroll.x, up_target);
+
+    /* The top pulls a negative band the same way. */
+    c->wheel_mode = 0;
+    c->item = 0;
+    render_null(c, 1920, 1080);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+    CHECK(fabsf(c->scroll_target) < 0.5f, "focus-first must rest at the top");
+    pt_event(c, VELUM_POINTER_SCROLL, 600.0f, 300.0f, -100.0f);
+    CHECK(c->scroll_target >= -0.01f, "a top wheel target must clamp at zero");
+    CHECK(c->scroll_band < 0.0f && c->scroll_band >= -band_max,
+          "a top wheel must pull a bounded negative band: band=%.2f", c->scroll_band);
+    for (int i = 0; i < 10; ++i) {
+        g_now += 8000000ll;
+        (void)API()->want_frame(c, g_now);
+        render_null(c, 1920, 1080);
+    }
+    CHECK(c->scroll.x < -0.5f, "the list must sit in the top band: x=%.2f", c->scroll.x);
+    CHECK(c->scroll.x >= -band_max - 0.5f, "the top band must stay bounded");
+    advance_ms(c, 200);
+    CHECK(!c->wheel_live && c->scroll_band < 0.0f, "the top band must start returning");
+    advance_ms(c, 800);
+    CHECK(c->scroll_band == 0.0f && fabsf(c->scroll.x) < 1.0f,
+          "the list must spring back to the top: x=%.2f", c->scroll.x);
+
+    /* Touch drag at the top: pulling down compresses a bounded, negative band. The drag also
+     * cancels the tap on the switch it started from. */
+    const velum_zone_t *zs = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SWITCH, 0, -1);
+    CHECK(zs != NULL, "the first switch must have a zone");
+    int32_t before = c->items[0].value.i;
+    if (zs) {
+        float sx = zone_cx(zs), sy = zone_cy(zs);
+        pt_event(c, VELUM_POINTER_DOWN, sx, sy, 0.0f);
+        pt_event(c, VELUM_POINTER_MOVE, sx, sy + 100.0f, 0.0f);
+        CHECK(c->press.scroll_drag, "a vertical drag must become a scroll gesture");
+        CHECK(c->wheel_mode, "a touch scroll must suspend focus-follow");
+        CHECK(fabsf(c->scroll_target) < 0.01f, "the logical target must stay at the top");
+        CHECK(c->scroll_band < 0.0f && c->scroll_band >= -band_max,
+              "the top drag must pull a bounded band: band=%.2f", c->scroll_band);
+        pt_event(c, VELUM_POINTER_MOVE, sx, sy + 400.0f, 0.0f);
+        CHECK(fabsf(c->scroll_band + band_max) < 0.01f,
+              "the top band must cap at scroll_over: band=%.2f", c->scroll_band);
+        CHECK(fabsf(c->scroll.x - (c->scroll_target + c->scroll_band)) < 0.5f,
+              "the list must follow the finger into the band: x=%.2f", c->scroll.x);
+        pt_event(c, VELUM_POINTER_UP, sx, sy + 400.0f, 0.0f);
+        CHECK(!c->press.valid && c->scroll_band < 0.0f,
+              "release must hand the band to the return spring, not snap it: band=%.2f",
+              c->scroll_band);
+        CHECK(c->items[0].value.i == before, "a scroll drag must not activate the row");
+        for (int i = 0; i < 10; ++i) {
+            g_now += 8000000ll;
+            (void)API()->want_frame(c, g_now);
+            render_null(c, 1920, 1080);
+        }
+        CHECK(c->scroll_band < -5.0f, "the iOS-like return must still be moving after 80 ms: band=%.2f",
+              c->scroll_band);
+        advance_ms(c, 800);
+        CHECK(c->scroll_band == 0.0f && fabsf(c->scroll.x) < 1.0f,
+              "the top band must spring back: band=%.2f x=%.2f", c->scroll_band, c->scroll.x);
+    }
+
+    /* Touch drag at the bottom: the band is positive and bounded, and the spring returns. */
+    c->wheel_mode = 0;
+    c->item = 29;
+    render_null(c, 1920, 1080);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+    const velum_zone_t *zb = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SWITCH, 29, -1);
+    CHECK(zb != NULL, "the last switch must have a zone");
+    if (zb) {
+        float bx = zone_cx(zb), by = zone_cy(zb);
+        pt_event(c, VELUM_POINTER_DOWN, bx, by, 0.0f);
+        pt_event(c, VELUM_POINTER_MOVE, bx, by - 400.0f, 0.0f);
+        CHECK(c->press.scroll_drag, "the bottom drag must become a scroll gesture");
+        CHECK(fabsf(c->scroll_target - max) < 0.01f, "the logical target must stay at the bottom");
+        CHECK(fabsf(c->scroll_band - band_max) < 0.01f,
+              "the bottom band must cap at scroll_over: band=%.2f", c->scroll_band);
+        pt_event(c, VELUM_POINTER_UP, bx, by - 400.0f, 0.0f);
+        CHECK(c->scroll_band > 0.0f, "release must hand the bottom band to the return spring");
+        advance_ms(c, 800);
+        CHECK(c->scroll_band == 0.0f && fabsf(c->scroll.x - max) < 1.0f,
+              "the bottom band must spring back: x=%.2f max=%.2f", c->scroll.x, max);
+    }
+
+    /* Inside the range a drag is one-to-one: no band, and the release keeps the position. */
+    if (zb) {
+        float bx = zone_cx(zb), by = zone_cy(zb);
+        pt_event(c, VELUM_POINTER_DOWN, bx, by, 0.0f);
+        pt_event(c, VELUM_POINTER_MOVE, bx, by + 100.0f, 0.0f);
+        CHECK(fabsf(c->scroll_target - (max - 100.0f)) < 1.0f,
+              "a downward drag must move the target up by the drag distance: target=%.2f",
+              c->scroll_target);
+        CHECK(c->scroll_band == 0.0f, "a drag inside the range has no band");
+        pt_event(c, VELUM_POINTER_UP, bx, by + 100.0f, 0.0f);
+        for (int i = 0; i < 40; ++i) {
+            g_now += 8000000ll;
+            (void)API()->want_frame(c, g_now);
+            render_null(c, 1920, 1080);
+        }
+        CHECK(fabsf(c->scroll.x - (max - 100.0f)) < 1.0f,
+              "the list must rest at the dragged position: x=%.2f target=%.2f",
+              c->scroll.x, c->scroll_target);
+    }
+
+    /* A gamepad action ends the gesture and hands the list back to focus-follow. */
+    pad(c, VELUM_BTN_UP); pad(c, 0);
+    CHECK(!c->wheel_mode, "a gamepad action must end the scroll gesture");
+    render_null(c, 1920, 1080);
+    CHECK(c->scroll_target >= -0.01f && c->scroll_target <= max + 0.01f,
+          "focus-follow must stay inside the scroll range");
+
+    API()->destroy(c);
+}
+
 int main(void) {
     printf("velum core tests\n");
     build_schema();
+    test_scroll_clamped();
     test_spring();
     test_lifecycle();
     test_focus_and_visibility();
@@ -2358,6 +2937,8 @@ int main(void) {
     test_key_release_drain();
     test_layout_and_hit();
     test_hit_zones();
+    test_pointer_root();
+    test_pointer_overlay_pager();
     test_focus_pill_not_clipped(VELUM_LAYOUT_DRAWER_LEFT);
     test_focus_pill_not_clipped(VELUM_LAYOUT_CARD_CENTER);
     test_restart_badge();

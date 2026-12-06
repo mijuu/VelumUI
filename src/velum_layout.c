@@ -118,6 +118,9 @@ static void clip_content_push(velum_context_t *c, const layout_t *L, const velum
  * priority; a sub-control inside it wins. */
 #define VELUM_ZONE_PRIO_ROW  10
 #define VELUM_ZONE_PRIO_PART 20
+/* Platform touch minima (spec §10). Not theme tokens: every theme gets a usable target. */
+#define VELUM_TOUCH_MIN_DP    44.0f
+#define VELUM_STEP_TARGET_DP  24.0f
 
 static void zone_add(velum_context_t *c, int32_t surface, int32_t part, int32_t item,
                      int32_t focus, int32_t index, float x, float y, float w, float h,
@@ -186,8 +189,13 @@ static void paint_switch(velum_context_t *c, const velum_item_t *it, int32_t foc
     if (pill_h > c->theme.switch_h * s) pill_h = c->theme.switch_h * s;
     float pill_w = pill_h * c->theme.switch_aspect;
     float px = x + w - pill_w, py = y + (h - pill_h) * 0.5f;
+    float touch = VELUM_TOUCH_MIN_DP * s;
+    float zh = pill_h > touch ? pill_h : touch;
+    if (zh > h) zh = h;
+    float zw = pill_w > touch ? pill_w : touch;
     zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SWITCH, item_index_of(c, it), focus, 0,
-             px, py, pill_w, pill_h, VELUM_ZONE_PRIO_PART);
+             px + (pill_w - zw) * 0.5f, y + (h - zh) * 0.5f, zw, zh,
+             VELUM_ZONE_PRIO_PART);
     velum_color_t bg = velum_color_mix(&off_col, &accent, on_t);
     rect_fill(c, px, py, pill_w, pill_h, pill_h * 0.5f, bg);
     float inset = pill_h * 0.11f;
@@ -222,8 +230,12 @@ static void paint_segmented(velum_context_t *c, const velum_item_t *it, int32_t 
     border(pill, t->hairline_strong, 1.0f * s);
 
     for (uint32_t i = 0; i < n; ++i) {
+        float touch = VELUM_TOUCH_MIN_DP * s;
+        float zc_h = bh > touch ? bh : touch;
+        if (zc_h > h) zc_h = h;
+        float zc_y = py + ph * 0.5f - zc_h * 0.5f;
         zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SEG_CELL, item_index_of(c, it), focus,
-                 (int32_t)i, x + inset + (float)i * cell, py + inset, cell, bh,
+                 (int32_t)i, x + inset + (float)i * cell, zc_y, cell, zc_h,
                  VELUM_ZONE_PRIO_PART);
         velum_color_t col = (int32_t)i == it->value.i ? t->text_primary : t->text_secondary;
         float size = t->type_caption * s;
@@ -288,14 +300,25 @@ static void paint_select_value(velum_context_t *c, const layout_t *L, const velu
     int32_t item = item_index_of(c, it);
     zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_VALUE, item, focus_index, -1,
              value_x, y, value_w, h, VELUM_ZONE_PRIO_PART);
-    zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_LIST_OPENER, item, focus_index, -1,
-             x + w - chev_w, y, chev_w, h, VELUM_ZONE_PRIO_PART);
-    if (focused && v > 0)
+    {
+        /* The opener extends into the row's right padding so its target is also 24 dp; the
+         * value window beside it is already the primary touch target. */
+        float owe = chev_w > VELUM_STEP_TARGET_DP * s ? chev_w : VELUM_STEP_TARGET_DP * s;
+        zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_LIST_OPENER, item, focus_index, -1,
+                 x + w - chev_w, y, owe, h, VELUM_ZONE_PRIO_PART);
+    }
+    if (focused && v > 0) {
+        float touch = VELUM_STEP_TARGET_DP * s;
+        float zw = arrow_w > touch ? arrow_w : touch;
         zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_LEFT, item, focus_index, -1,
-                 x, y, arrow_w, h, VELUM_ZONE_PRIO_PART);
-    if (focused && v < (int32_t)n - 1)
+                 x + arrow_w * 0.5f - zw * 0.5f, y, zw, h, VELUM_ZONE_PRIO_PART);
+    }
+    if (focused && v < (int32_t)n - 1) {
+        float touch = VELUM_STEP_TARGET_DP * s;
+        float zw = arrow_w > touch ? arrow_w : touch;
         zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_RIGHT, item, focus_index, -1,
-                 rx, y, arrow_w, h, VELUM_ZONE_PRIO_PART);
+                 rx + arrow_w * 0.5f - zw * 0.5f, y, zw, h, VELUM_ZONE_PRIO_PART);
+    }
 
     /* The value is centred between two permanent arrow slots; an overlong option is ellipsised
      * by text() rather than shrinking the type, unless it is the focused row: that value dwells
@@ -361,11 +384,17 @@ static void paint_slider(velum_context_t *c, const velum_item_t *it, int32_t foc
     float kr = t->slider_knob * s;
     if (kr > h * 0.19f) kr = h * 0.19f;
     float kx = tx + track_w * f - kr, ky = ty + th * 0.5f - kr;
+    float touch = VELUM_TOUCH_MIN_DP * s;
     int32_t item = item_index_of(c, it);
+    float tzh = th > touch ? th : touch;
+    if (tzh > h) tzh = h;
+    float kzh = kr * 2.0f > touch ? kr * 2.0f : touch;
+    if (kzh > h) kzh = h;
+    float kcx = kx + kr, kcy = ky + kr;
     zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SLIDER_TRACK, item, focus, -1,
-             tx, ty, track_w, th, VELUM_ZONE_PRIO_PART);
+             tx, ty + th * 0.5f - tzh * 0.5f, track_w, tzh, VELUM_ZONE_PRIO_PART);
     zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SLIDER_KNOB, item, focus, -1,
-             kx, ky, kr * 2.0f, kr * 2.0f, VELUM_ZONE_PRIO_PART + 1);
+             kcx - kzh * 0.5f, kcy - kzh * 0.5f, kzh, kzh, VELUM_ZONE_PRIO_PART + 1);
     rect_fill(c, kx, ky, kr * 2.0f, kr * 2.0f, kr, t->text_primary);
 
     char buf[32];
@@ -617,13 +646,18 @@ static void scroll_to_focus(velum_context_t *c, float total_h, float view_h,
                             float focus_y, float focus_h, float gap) {
     float max_scroll = total_h - view_h;
     if (max_scroll < 0.0f) max_scroll = 0.0f;
+    c->scroll_max = max_scroll;
     float target = c->scroll_target;
     if (target > max_scroll) target = max_scroll;
     if (target < 0.0f) target = 0.0f;
 
-    float top = focus_y - target;
-    if (top < gap) target = focus_y - gap;
-    else if (top + focus_h > view_h - gap) target = focus_y + focus_h - view_h + gap;
+    /* A wheel gesture owns the scroll until the next key/pointer-down; letting focus-follow
+     * pull the target back every frame makes the spring fight the wheel at the ends. */
+    if (!c->wheel_mode) {
+        float top = focus_y - target;
+        if (top < gap) target = focus_y - gap;
+        else if (top + focus_h > view_h - gap) target = focus_y + focus_h - view_h + gap;
+    }
 
     if (target < 0.0f) target = 0.0f;
     if (target > max_scroll) target = max_scroll;
@@ -850,9 +884,10 @@ static void layout_drawer(velum_context_t *c, layout_t *L, const velum_theme_t *
         c->tabs[c->tab_n].w = rail - 4.0f * s;
         c->tabs[c->tab_n].h = rh;
         c->tabs[c->tab_n].index = (int32_t)p;
+        float tab_zh = rh > VELUM_TOUCH_MIN_DP * s ? rh : VELUM_TOUCH_MIN_DP * s;
         zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_TAB, -1, 0, (int32_t)p,
-                 c->tabs[c->tab_n].x, c->tabs[c->tab_n].y,
-                 c->tabs[c->tab_n].w, c->tabs[c->tab_n].h, VELUM_ZONE_PRIO_ROW);
+                 c->tabs[c->tab_n].x, c->tabs[c->tab_n].y + (rh - tab_zh) * 0.5f,
+                 c->tabs[c->tab_n].w, tab_zh, VELUM_ZONE_PRIO_ROW);
         c->tab_n++;
     }
 
@@ -945,9 +980,10 @@ static void layout_card(velum_context_t *c, layout_t *L, const velum_theme_t *t,
         c->tabs[c->tab_n].w = side_w - pad * 0.2f;
         c->tabs[c->tab_n].h = rh;
         c->tabs[c->tab_n].index = (int32_t)p;
+        float tab_zh = rh > VELUM_TOUCH_MIN_DP * s ? rh : VELUM_TOUCH_MIN_DP * s;
         zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_TAB, -1, 0, (int32_t)p,
-                 c->tabs[c->tab_n].x, c->tabs[c->tab_n].y,
-                 c->tabs[c->tab_n].w, c->tabs[c->tab_n].h, VELUM_ZONE_PRIO_ROW);
+                 c->tabs[c->tab_n].x, c->tabs[c->tab_n].y + (rh - tab_zh) * 0.5f,
+                 c->tabs[c->tab_n].w, tab_zh, VELUM_ZONE_PRIO_ROW);
         c->tab_n++;
     }
 
@@ -1185,12 +1221,18 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
         velum_color_t lc = c->overlay_page > 0 ? t->accent : t->text_disabled;
         velum_color_t rc = (uint32_t)(c->overlay_page + 1) < pages ? t->accent
                                                                   : t->text_disabled;
-        float fy_top = M.y + M.h - pager_h;
+        float touch = VELUM_TOUCH_MIN_DP * s;
+        float pzh = pager_h > touch ? pager_h : touch;
+        float pzy = M.y + M.h - pzh;
+        float pw = wl > touch ? wl : touch;
+        float nw = wr > touch ? wr : touch;
+        /* Extend each arrow outward from the counter so the two targets never overlap. */
+        float prev_x = fx + wl - pw;
+        float next_x = fx + wl + agap + wn + agap;
         zone_add(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_PAGER_PREV, item_index_of(c, it),
-                 -1, 0, fx, fy_top, wl, pager_h, VELUM_ZONE_PRIO_PART);
+                 -1, 0, prev_x, pzy, pw, pzh, VELUM_ZONE_PRIO_PART);
         zone_add(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_PAGER_NEXT, item_index_of(c, it),
-                 -1, 1, fx + wl + agap + wn + agap, fy_top, wr, pager_h,
-                 VELUM_ZONE_PRIO_PART);
+                 -1, 1, next_x, pzy, nw, pzh, VELUM_ZONE_PRIO_PART);
         text(c, fx, fy, wl, larr, 2, lc, 0);
         text(c, fx + wl + agap, fy, wn, buf, 2, t->text_secondary, 1);
         text(c, fx + wl + agap + wn + agap, fy, wr, rarr, 2, rc, 0);

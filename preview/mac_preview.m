@@ -910,6 +910,36 @@ static CVReturn display_link_cb(CVDisplayLinkRef link, const CVTimeStamp *inNow,
     pe.y = (float)(self.bounds.size.height - p.y) * sc;
     g_api->submit_pointer(g_ui, &pe, g_now);
 }
+- (void)mouseUp:(NSEvent *)e {
+    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+    float sc = g_metal_layer.contentsScale;
+    velum_pointer_t pe; VELUM_INIT_STRUCT(&pe);
+    pe.kind = VELUM_POINTER_UP;
+    pe.x = (float)p.x * sc;
+    pe.y = (float)(self.bounds.size.height - p.y) * sc;
+    g_api->submit_pointer(g_ui, &pe, g_now);
+}
+- (void)mouseDragged:(NSEvent *)e {
+    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+    float sc = g_metal_layer.contentsScale;
+    velum_pointer_t pe; VELUM_INIT_STRUCT(&pe);
+    pe.kind = VELUM_POINTER_MOVE;
+    pe.x = (float)p.x * sc;
+    pe.y = (float)(self.bounds.size.height - p.y) * sc;
+    g_api->submit_pointer(g_ui, &pe, g_now);
+}
+- (void)scrollWheel:(NSEvent *)e {
+    NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
+    float sc = g_metal_layer.contentsScale;
+    velum_pointer_t pe; VELUM_INIT_STRUCT(&pe);
+    pe.kind = VELUM_POINTER_SCROLL;
+    pe.x = (float)p.x * sc;
+    pe.y = (float)(self.bounds.size.height - p.y) * sc;
+    /* AppKit is positive when scrolling up (toward earlier content); the library's positive
+     * scroll_dy advances the list, so invert to keep the gesture natural. */
+    pe.scroll_dy = (float)(-e.scrollingDeltaY);
+    g_api->submit_pointer(g_ui, &pe, g_now);
+}
 @end
 
 @implementation VelumApp

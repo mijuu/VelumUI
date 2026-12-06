@@ -145,6 +145,11 @@ static void theme_common(velum_theme_t *t) {
     t->ticker_delay = 0.7f;
     t->ticker_speed = 32.0f;
     t->ticker_gap = 24.0f;
+    t->scroll_over = 48.0f;
+    t->scroll_resist = 0.25f;
+    t->scroll_over_delay = 0.15f;
+    t->omega_scroll_band = 14.0f;
+    t->zeta_scroll_band = 0.90f;
 
     t->bg_vignette = velum_color_srgb(0, 0, 0, 0.35f);
     t->hairline = velum_color_srgb(255, 255, 255, 0.11f);
@@ -228,6 +233,11 @@ void velum_theme_complete(velum_theme_t *t) {
     if (!(t->ticker_delay > 0.0f)) t->ticker_delay = d.ticker_delay;
     if (!(t->ticker_speed > 0.0f)) t->ticker_speed = d.ticker_speed;
     if (!(t->ticker_gap   > 0.0f)) t->ticker_gap   = d.ticker_gap;
+    if (!(t->scroll_over  > 0.0f)) t->scroll_over  = d.scroll_over;
+    if (!(t->scroll_resist > 0.0f)) t->scroll_resist = d.scroll_resist;
+    if (!(t->scroll_over_delay > 0.0f)) t->scroll_over_delay = d.scroll_over_delay;
+    if (!(t->omega_scroll_band > 0.0f)) t->omega_scroll_band = d.omega_scroll_band;
+    if (!(t->zeta_scroll_band  > 0.0f)) t->zeta_scroll_band  = d.zeta_scroll_band;
 
     t->struct_size = (uint32_t)sizeof *t;
 }

@@ -32,6 +32,21 @@ static void sfx(velum_context_t *c, velum_sfx_t id) {
     if (c->cfg.on_sfx) c->cfg.on_sfx(c->cfg.user, id);
 }
 
+static void press_clear(velum_context_t *c) {
+    memset(&c->press, 0, sizeof c->press);
+}
+
+/* Forgets the current scroll gesture: focus-follow may resume and any held band is dropped.
+ * The spring target itself is left alone, so an in-flight return can finish. */
+static void scroll_gesture_end(velum_context_t *c) {
+    c->wheel_mode = 0;
+    c->scroll_band = 0.0f;
+    c->wheel_end = 0;
+    c->wheel_live = 0;
+    c->wheel_last_ns = 0;
+    velum_spring_snap(&c->scroll_band_s, 0.0f);
+}
+
 /* ---------------------------------------------------------------------------------------------
  * Schema helpers
  * ------------------------------------------------------------------------------------------- */
@@ -213,8 +228,10 @@ static void overlay_close(velum_context_t *c, int32_t fire) {
     c->overlay = 0;
     c->overlay_sel = 0;
     c->overlay_page = 0;
+    scroll_gesture_end(c);
     c->ticker_pending = 0;
     c->ticker_active = 0;
+    press_clear(c);
     clamp_focus(c);
     /* The root row is focused again: start a fresh dwell for its current value. */
     row_ticker_reset(c);
@@ -253,6 +270,7 @@ static void open_option_overlay(velum_context_t *c, const velum_item_t *it) {
     if (sel >= n) sel = n - 1;
 
     c->overlay = 1;
+    scroll_gesture_end(c);
     c->overlay_sel = sel;
     c->overlay_page = sel / (int32_t)ps;
     if (c->overlay_page >= pages) c->overlay_page = pages - 1;
@@ -263,6 +281,7 @@ static void open_option_overlay(velum_context_t *c, const velum_item_t *it) {
     c->ticker_pending = 1;
     c->ticker_active = 0;
     row_ticker_clear(c);
+    press_clear(c);
     sfx(c, VELUM_SFX_CONFIRM);
 }
 
@@ -279,6 +298,9 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
     const int32_t l2 = (pressed & VELUM_BTN_L2) != 0;
     const int32_t r2 = (pressed & VELUM_BTN_R2) != 0;
     const int32_t menu = (pressed & VELUM_BTN_MENU) != 0;
+
+    /* Any gamepad action ends a wheel gesture; focus-follow may re-centre the list. */
+    if (pressed) scroll_gesture_end(c);
 
     if (c->state == VELUM_STATE_CLOSED) {
         if (menu) velum_open(c, now);
@@ -421,6 +443,7 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
                 c->overlay = 2;
                 c->overlay_sel = it->confirm_destructive ? 0 : 1;
                 row_ticker_clear(c);
+                press_clear(c);
                 sfx(c, VELUM_SFX_CONFIRM);
             }
             else if (c->cfg.on_action && it->id) { sfx(c, VELUM_SFX_CONFIRM); c->cfg.on_action(c->cfg.user, it->id); }
@@ -433,37 +456,360 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
 }
 
 /* ---------------------------------------------------------------------------------------------
- * Pointer handling (hit testing against the previous frame's layout)
+ * Pointer handling (DOWN locates, UP on the same target activates)
  * ------------------------------------------------------------------------------------------- */
+
+static velum_item_t *item_at(velum_context_t *c, int32_t index) {
+    if (!c || index < 0 || (uint32_t)index >= c->item_total) return NULL;
+    return &c->items[index];
+}
+
+static const velum_zone_t *zone_find_track(const velum_context_t *c, int32_t item) {
+    for (int32_t i = 0; i < c->zone_n; ++i) {
+        const velum_zone_t *z = &c->zones[i];
+        if (z->surface == VELUM_SURFACE_ROOT && z->part == VELUM_ZONE_SLIDER_TRACK &&
+            z->item == item)
+            return z;
+    }
+    return NULL;
+}
+
+/* Absolute x -> value, quantized to step_f and clamped. Called for the initial DOWN on a slider
+ * and for every MOVE while dragging. */
+static void slider_set_from_x(velum_context_t *c, velum_item_t *it, float x) {
+    if (!it || it->kind != VELUM_ITEM_SLIDER || it->disabled) return;
+    if (c->press.drag_w <= 0.0f) return;
+    float f = (x - c->press.drag_x) / c->press.drag_w;
+    f = velum_clampf(f, 0.0f, 1.0f);
+    float span = it->max_f - it->min_f;
+    float v = it->min_f + f * span;
+    if (it->step_f > 0.0f)
+        v = it->min_f + roundf((v - it->min_f) / it->step_f) * it->step_f;
+    if (v < it->min_f) v = it->min_f;
+    if (v > it->max_f) v = it->max_f;
+    if (v != it->value.f) {
+        velum_value_t nv = it->value;
+        nv.f = v;
+        nv.i = (int32_t)v;
+        value_set(c, it, nv);
+        sfx(c, VELUM_SFX_TICK);
+    }
+}
+
+/* Outside a surface: overlay/modal behave like B (pop, keep the menu open); root closes. */
+static void close_top_surface(velum_context_t *c, int64_t now) {
+    if (c->overlay != 0) {
+        sfx(c, VELUM_SFX_BACK);
+        overlay_close(c, 0);
+    } else {
+        velum_request_close(c, now);
+    }
+}
+
+/* A tap in the label area of a root row performs that row's A semantics, except that a SLIDER
+ * is inert (its track/knob is the interactive part) and a pill strip stays Left/Right-only. */
+static void pointer_activate_row(velum_context_t *c, velum_item_t *it) {
+    if (!it || it->disabled) return;
+    switch (it->kind) {
+        case VELUM_ITEM_DROPDOWN:
+        case VELUM_ITEM_PAGED_LIST:
+            open_option_overlay(c, it);
+            break;
+        case VELUM_ITEM_SEGMENTED:
+            if (row_select_form(c, it)) open_option_overlay(c, it);
+            break;
+        case VELUM_ITEM_SWITCH:
+            step_item(c, it, 1);
+            break;
+        case VELUM_ITEM_ROW:
+            if (it->confirm_title) {
+                c->overlay = 2;
+                c->overlay_sel = it->confirm_destructive ? 0 : 1;
+                row_ticker_clear(c);
+                press_clear(c);
+                sfx(c, VELUM_SFX_CONFIRM);
+            } else if (c->cfg.on_action && it->id) {
+                sfx(c, VELUM_SFX_CONFIRM);
+                c->cfg.on_action(c->cfg.user, it->id);
+            }
+            break;
+        default:   /* SLIDER: no activation from the label */
+            break;
+    }
+}
+
+static void pointer_activate(velum_context_t *c, const velum_press_t *pr) {
+    if (pr->surface == VELUM_SURFACE_ROOT) {
+        if (pr->part == VELUM_ZONE_TAB) {
+            if (pr->index >= 0 && pr->index < (int32_t)c->page_count) {
+                c->page = pr->index;
+                c->item = 0;
+                c->scroll_target = 0.0f;
+                velum_spring_snap(&c->scroll, 0.0f);
+                velum_row_ticker_reset(c);
+                sfx(c, VELUM_SFX_MOVE);
+            }
+            return;
+        }
+        velum_item_t *it = item_at(c, pr->item);
+        if (!it || it->disabled) return;
+        switch (pr->part) {
+            case VELUM_ZONE_STEP_LEFT:
+                step_item(c, it, -1);
+                break;
+            case VELUM_ZONE_STEP_RIGHT:
+                step_item(c, it, 1);
+                break;
+            case VELUM_ZONE_STEP_VALUE:
+            case VELUM_ZONE_LIST_OPENER:
+                open_option_overlay(c, it);
+                break;
+            case VELUM_ZONE_SWITCH:
+                step_item(c, it, 1);
+                break;
+            case VELUM_ZONE_SEG_CELL: {
+                int32_t n = (int32_t)it->option_count;
+                int32_t v = pr->index;
+                if (v >= 0 && v < n && v != it->value.i) {
+                    it->value.i = v;
+                    value_set(c, it, it->value);
+                    sfx(c, VELUM_SFX_TICK);
+                }
+                break;
+            }
+            case VELUM_ZONE_ROW:
+                pointer_activate_row(c, it);
+                break;
+            default:   /* slider track/knob: DOWN/MOVE already did the work */
+                break;
+        }
+        return;
+    }
+
+    if (pr->surface == VELUM_SURFACE_OVERLAY) {
+        velum_item_t *it = item_at(c, pr->item);
+        if (!it) return;
+        int32_t n = (int32_t)it->option_count;
+        if (pr->part == VELUM_ZONE_OVERLAY_ROW) {
+            if (pr->index < 0 || pr->index >= n) return;
+            it->value.i = pr->index;
+            sfx(c, VELUM_SFX_CONFIRM);
+            value_set(c, it, it->value);
+            overlay_close(c, 1);
+        } else if (pr->part == VELUM_ZONE_PAGER_PREV || pr->part == VELUM_ZONE_PAGER_NEXT) {
+            uint32_t ps = velum_option_page_size(it);
+            int32_t pages = (n + (int32_t)ps - 1) / (int32_t)ps;
+            if (pages < 1) pages = 1;
+            if (pages > 1) {
+                c->overlay_page += (pr->part == VELUM_ZONE_PAGER_NEXT) ? 1 : -1;
+                if (c->overlay_page < 0) c->overlay_page = 0;
+                if (c->overlay_page >= pages) c->overlay_page = pages - 1;
+                c->overlay_sel = c->overlay_page * (int32_t)ps;
+                if (c->overlay_sel >= n) c->overlay_sel = n - 1;
+                c->ticker_start_ns = c->now_ns;
+                c->ticker_pending = 1;
+                c->ticker_active = 0;
+                sfx(c, VELUM_SFX_MOVE);
+            }
+        }
+        return;
+    }
+
+    if (pr->surface == VELUM_SURFACE_MODAL && pr->part == VELUM_ZONE_MODAL_BUTTON) {
+        const velum_item_t *it = item_at(c, pr->item);
+        if (!it) it = focused_item(c);
+        confirm_fire(c, it, pr->index == 1);
+    }
+}
+
+/* A touch drag follows the finger one-to-one inside the list. Beyond either end the excess
+ * is compressed into a bounded rubber band (scroll_over, scroll_resist); pointer_up hands the
+ * band to its own slower return spring. */
+static void scroll_drag_to(velum_context_t *c, float y) {
+    /* A page that fits has no scroll range; a drag must not bounce it at all. */
+    if (c->scroll_max <= 0.0f) {
+        c->scroll_target = 0.0f;
+        c->scroll_band = 0.0f;
+        velum_spring_snap(&c->scroll_band_s, 0.0f);
+        velum_spring_snap(&c->scroll, 0.0f);
+        return;
+    }
+    float s = c->ui_scale > 0.0f ? c->ui_scale : 1.0f;
+    float desired = c->press.scroll_start + (c->press.y - y);
+    float logical = desired, band = 0.0f;
+    if (desired < 0.0f) {
+        logical = 0.0f;
+        band = desired * c->theme.scroll_resist;
+        float lim = -c->theme.scroll_over * s;
+        if (band < lim) band = lim;
+    } else if (desired > c->scroll_max) {
+        logical = c->scroll_max;
+        band = (desired - c->scroll_max) * c->theme.scroll_resist;
+        float lim = c->theme.scroll_over * s;
+        if (band > lim) band = lim;
+    }
+    c->scroll_target = logical;
+    c->scroll_band = band;
+    velum_spring_snap(&c->scroll_band_s, band);
+    velum_spring_snap(&c->scroll, logical + band);
+}
+
+static void pointer_down(velum_context_t *c, const velum_pointer_t *p) {
+    scroll_gesture_end(c);
+    velum_hit_t hit = velum_hit_test(c, p->x, p->y);
+    memset(&c->press, 0, sizeof c->press);
+    c->press.valid = 1;
+    c->press.surface = hit.surface;
+    c->press.part = hit.part;
+    c->press.item = hit.item;
+    c->press.focus = hit.focus;
+    c->press.index = hit.index;
+    c->press.x = p->x;
+    c->press.y = p->y;
+    c->press.scroll_start = c->scroll.x;
+    c->press.outside = hit.outside;
+    if (hit.outside) return;
+
+    if (hit.surface == VELUM_SURFACE_OVERLAY) {
+        if (hit.part == VELUM_ZONE_OVERLAY_ROW && hit.index >= 0)
+            c->overlay_sel = hit.index;
+        return;
+    }
+    if (hit.surface == VELUM_SURFACE_MODAL) {
+        if (hit.part == VELUM_ZONE_MODAL_BUTTON && hit.index >= 0)
+            c->overlay_sel = hit.index;
+        return;
+    }
+    if (hit.surface != VELUM_SURFACE_ROOT) return;
+
+    if (hit.part == VELUM_ZONE_TAB) return;   /* page changes on UP */
+    if (hit.focus >= 0 && c->item != hit.focus) {
+        c->item = hit.focus;
+        velum_row_ticker_reset(c);
+    }
+    if (hit.part == VELUM_ZONE_SLIDER_TRACK || hit.part == VELUM_ZONE_SLIDER_KNOB) {
+        velum_item_t *it = item_at(c, hit.item);
+        const velum_zone_t *track = zone_find_track(c, hit.item);
+        if (it && track) {
+            c->press.dragging = 1;
+            c->press.drag_item = hit.item;
+            c->press.drag_x = track->x;
+            c->press.drag_w = track->w;
+            slider_set_from_x(c, it, p->x);
+        }
+    }
+}
+
+static void pointer_move(velum_context_t *c, const velum_pointer_t *p) {
+    if (!c->press.valid) return;
+    if (c->press.dragging) {
+        if (c->press.surface != VELUM_SURFACE_ROOT) return;
+        velum_item_t *it = item_at(c, c->press.drag_item);
+        slider_set_from_x(c, it, p->x);
+        return;
+    }
+    if (c->press.scroll_drag) { scroll_drag_to(c, p->y); return; }
+    if (c->press.outside || c->press.surface != VELUM_SURFACE_ROOT) return;
+    if (c->press.part == VELUM_ZONE_TAB ||
+        c->press.part == VELUM_ZONE_SLIDER_TRACK ||
+        c->press.part == VELUM_ZONE_SLIDER_KNOB) return;
+
+    /* Start a scroll only when the gesture is vertical; a diagonal or sideways drag keeps
+     * its tap semantics and may still activate on release. */
+    float dx = p->x - c->press.x;
+    float dy = p->y - c->press.y;
+    float s = c->ui_scale > 0.0f ? c->ui_scale : 1.0f;
+    float thresh = c->theme.button_gap * s;
+    if (fabsf(dy) < thresh || fabsf(dy) <= fabsf(dx)) return;
+    c->press.scroll_drag = 1;   /* cancels the tap: pointer_up will not activate */
+    c->wheel_mode = 1;          /* focus-follow must not fight the gesture */
+    scroll_drag_to(c, p->y);
+}
+
+static void pointer_up(velum_context_t *c, const velum_pointer_t *p, int64_t now) {
+    velum_hit_t hit = velum_hit_test(c, p->x, p->y);
+    if (!c->press.valid) {
+        if (hit.outside) close_top_surface(c, now);
+        return;
+    }
+    int32_t same = !hit.outside && hit.surface == c->press.surface &&
+                   hit.part == c->press.part && hit.item == c->press.item &&
+                   hit.index == c->press.index;
+    int32_t was_outside = c->press.outside;
+    int32_t was_drag = c->press.dragging;
+    int32_t was_scroll = c->press.scroll_drag;
+    velum_press_t press = c->press;
+    press_clear(c);
+
+    if (was_scroll) {               /* release the band; its own spring returns it */
+        c->wheel_live = 0;
+        velum_spring_set(&c->scroll_band_s, 0.0f);
+        return;
+    }
+    if (was_outside) {
+        if (hit.outside) close_top_surface(c, now);   /* DOWN and UP both outside */
+        return;
+    }
+    if (hit.outside || !same) return;                 /* cancelled; no close, no activation */
+    if (was_drag) return;                             /* slider drag ends here */
+    pointer_activate(c, &press);
+}
 
 static void handle_pointer(velum_context_t *c, const velum_pointer_t *p, int64_t now) {
     if (c->state == VELUM_STATE_CLOSING_WAIT_RELEASE || c->state == VELUM_STATE_CLOSED) return;
     if (p->kind == VELUM_POINTER_SCROLL) {
-        c->scroll_target += p->scroll_dy * 40.0f;
-        return;
-    }
-    velum_hit_t hit = velum_hit_test(c, p->x, p->y);
-    if (p->kind == VELUM_POINTER_UP) {
-        if (hit.outside) { velum_request_close(c, now); return; }   /* outside the panel */
-        return;
-    }
-    if (p->kind != VELUM_POINTER_DOWN) return;
-
-    /* Phase 1 keeps only the pre-existing focus behaviour: a tap on a tab switches pages and a
-     * tap anywhere in a root row focuses it. Overlay/modal pointer actions are Phase 2. */
-    if (hit.surface != VELUM_SURFACE_ROOT) return;
-    if (hit.part == VELUM_ZONE_TAB) {
-        if (hit.index >= 0 && hit.index < (int32_t)c->page_count) {
-            c->page = hit.index;
-            c->item = 0;
+        /* Scrolling only applies to the root list; an overlay/modal owns its own input.
+         * A wheel and a touch drag are the same overscroll behavior with different input:
+         * the logical target is clamped first, then further travel accumulates into the same
+         * bounded band. Wheel events keep arriving while momentum decays, so the band is held
+         * while they continue, released once the stream idles, and same-direction momentum
+         * after the release stays hard-clamped. A longer pause is a new gesture. */
+        if (c->overlay != 0 || p->scroll_dy == 0.0f) return;
+        c->wheel_mode = 1;
+        int64_t delay_ns = (int64_t)(c->theme.scroll_over_delay * 1e9f);
+        int64_t since = now - c->wheel_last_ns;
+        c->wheel_last_ns = now;
+        if (c->scroll_max <= 0.0f) {
             c->scroll_target = 0.0f;
-            velum_spring_snap(&c->scroll, 0.0f);
-            velum_row_ticker_reset(c);
+            c->scroll_band = 0.0f;
+            c->wheel_end = 0;
+            c->wheel_live = 0;
+            velum_spring_snap(&c->scroll_band_s, 0.0f);
+            return;
         }
-    } else if (hit.focus >= 0 && c->item != hit.focus) {
-        c->item = hit.focus;
-        velum_row_ticker_reset(c);
+        float s = c->ui_scale > 0.0f ? c->ui_scale : 1.0f;
+        float band_max = c->theme.scroll_over * s;
+        float raw = c->scroll_target + p->scroll_dy * 40.0f;
+        int32_t dir = p->scroll_dy > 0.0f ? 1 : -1;
+        int32_t fresh = since > delay_ns * 2;
+        if (raw >= 0.0f && raw <= c->scroll_max) {
+            c->scroll_target = raw;
+            c->scroll_band = 0.0f;
+            c->wheel_end = 0;
+            c->wheel_live = 0;
+            velum_spring_snap(&c->scroll_band_s, 0.0f);
+            return;
+        }
+
+        c->scroll_target = raw < 0.0f ? 0.0f : c->scroll_max;
+        if (c->wheel_end != dir || fresh) {
+            c->wheel_end = dir;   /* a new arrival starts the band from zero */
+            c->wheel_live = 1;
+            c->scroll_band = 0.0f;
+            velum_spring_snap(&c->scroll_band_s, 0.0f);
+        } else if (!c->wheel_live) {
+            return;               /* momentum after the release stays hard-clamped */
+        }
+        float excess = raw < 0.0f ? raw : raw - c->scroll_max;
+        c->scroll_band += excess * c->theme.scroll_resist;
+        if (c->scroll_band > band_max) c->scroll_band = band_max;
+        if (c->scroll_band < -band_max) c->scroll_band = -band_max;
+        velum_spring_snap(&c->scroll_band_s, c->scroll_band);
+        return;
     }
+    if (p->kind == VELUM_POINTER_DOWN) pointer_down(c, p);
+    else if (p->kind == VELUM_POINTER_MOVE) pointer_move(c, p);
+    else if (p->kind == VELUM_POINTER_UP) pointer_up(c, p, now);
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -479,6 +825,7 @@ void velum_open(velum_context_t *c, int64_t now_ns) {
     c->overlay = 0;
     c->item = 0;
     c->scroll_target = 0.0f;
+    scroll_gesture_end(c);
     velum_spring_snap(&c->scroll, 0.0f);
     velum_spring_set(&c->panel, 1.0f);
     c->prev_btn = 0;
@@ -497,15 +844,18 @@ void velum_open(velum_context_t *c, int64_t now_ns) {
     c->row_ticker_active = 0;
     c->ticker_pending = 0;
     c->ticker_active = 0;
+    press_clear(c);
 }
 
 void velum_request_close(velum_context_t *c, int64_t now_ns) {
     if (!c || c->state == VELUM_STATE_CLOSED) return;
     c->state = VELUM_STATE_CLOSING_WAIT_RELEASE;
     c->overlay = 0;
+    scroll_gesture_end(c);
     c->ticker_pending = 0;
     c->ticker_active = 0;
     row_ticker_clear(c);
+    press_clear(c);
     velum_spring_set(&c->panel, 0.0f);
     c->close_wait_ns = now_ns;
 }
@@ -534,6 +884,9 @@ int32_t velum_want_frame(velum_context_t *c, int64_t now_ns) {
     } else if (c->overlay == 0) {
         if (c->row_ticker_pending || c->row_ticker_active) return 1;
     }
+    /* An active touch drag, or a wheel band waiting out its idle delay, keeps producing frames. */
+    if (c->press.scroll_drag) return 1;
+    if (c->wheel_mode && c->scroll_band != 0.0f) return 1;
     if (c->toast_until_ns > now_ns) return 1;
     if (c->next_repeat_ns > now_ns && c->prev_btn) return 1;
     return 0;
@@ -601,8 +954,23 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
     velum_spring_step(&c->focus_y, dt);
     velum_spring_step(&c->focus_h, dt);
 
-    /* Scroll follows the focus, clamped in layout; step toward the target here. */
-    velum_spring_set(&c->scroll, c->scroll_target);
+    /* Scroll follows the focus, clamped in layout; step toward the target here. Clamp again
+     * in case a host set a value before the first layout provided scroll_max. The band has its
+     * own slower spring: the wheel releases it after the idle delay, and a touch release leaves
+     * the finger's last offset for the same spring to carry back. Ordinary following keeps the
+     * responsive scroll spring. */
+    if (!c->press.scroll_drag && c->wheel_live && c->scroll_max > 0.0f) {
+        int64_t delay = (int64_t)(c->theme.scroll_over_delay * 1e9f);
+        if (now_ns - c->wheel_last_ns >= delay) {
+            c->wheel_live = 0;
+            velum_spring_set(&c->scroll_band_s, 0.0f);
+        }
+    }
+    velum_spring_step(&c->scroll_band_s, dt);
+    c->scroll_band = c->scroll_band_s.x;
+    if (c->scroll_target < 0.0f) c->scroll_target = 0.0f;
+    if (c->scroll_target > c->scroll_max) c->scroll_target = c->scroll_max;
+    velum_spring_set(&c->scroll, c->scroll_target + c->scroll_band);
     velum_spring_step(&c->scroll, dt);
 
     if (c->state == VELUM_STATE_CLOSING_WAIT_RELEASE) {
@@ -749,6 +1117,8 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
     velum_spring_init(&c->focus_y, c->theme.omega_focus, c->theme.zeta_focus, 0.0f);
     velum_spring_init(&c->focus_h, c->theme.omega_focus, c->theme.zeta_focus, 0.0f);
     velum_spring_init(&c->scroll, c->theme.omega_scroll, c->theme.zeta_scroll, 0.0f);
+    velum_spring_init(&c->scroll_band_s, c->theme.omega_scroll_band,
+                      c->theme.zeta_scroll_band, 0.0f);
     velum_spring_init(&c->toast_y, 26.0f, 0.95f, 0.0f);
     c->cmd_n = 0;
     c->row_n = 0;
@@ -900,6 +1270,9 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s) {
     row_ticker_reset(c);
     c->ticker_pending = 0;
     c->ticker_active = 0;
+    scroll_gesture_end(c);
+    c->scroll_max = 0.0f;
+    press_clear(c);
 }
 
 void velum_set_schema(velum_context_t *c, const velum_schema_t *schema) {
@@ -928,6 +1301,8 @@ void velum_set_theme(velum_context_t *c, const velum_theme_t *theme) {
     c->focus_y.omega = c->theme.omega_focus; c->focus_y.zeta = c->theme.zeta_focus;
     c->focus_h.omega = c->theme.omega_focus; c->focus_h.zeta = c->theme.zeta_focus;
     c->scroll.omega = c->theme.omega_scroll; c->scroll.zeta = c->theme.zeta_scroll;
+    c->scroll_band_s.omega = c->theme.omega_scroll_band;
+    c->scroll_band_s.zeta = c->theme.zeta_scroll_band;
 }
 
 static const velum_api_t g_api = {

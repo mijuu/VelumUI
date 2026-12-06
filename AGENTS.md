@@ -81,6 +81,12 @@ a `CONFIRM_MODAL` and a `TOAST`. Adding a seventh widget needs a design decision
 
 - Hit testing is a pure query: draw and hit share the same rectangles, and a hit test never
   changes page, focus, selection or ticker state.
+- Pointer and gamepad call the same semantic actions. Never add a parallel pointer state machine
+  or a pointer-only behavior that the gamepad truth table does not describe.
+- A wheel or touch drag owns the root list until the next gamepad press or pointer DOWN; do not
+  let focus-follow re-centre it mid-gesture. Both share the `scroll_over`/`scroll_resist` limit
+  (wheel travel accumulates to it) and return through the separate slow band spring. A wheel
+  band is debounced by `scroll_over_delay` and must never re-pull from momentum.
 - Every clip push has a matching pop. Until the Phase 3 clip stack lands, do not add new manual
   clip restorations; document the known one instead.
 - A new input path or interactive part ships with a truth-table entry and a unit test. Never add

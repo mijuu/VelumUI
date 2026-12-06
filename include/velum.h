@@ -109,6 +109,14 @@ typedef struct velum_theme_t {
     /* Long-option ticker inside a list overlay (appended: hosts must recompile).
      * delay in seconds, speed in dp/s, gap between repeats in dp. */
     float ticker_delay, ticker_speed, ticker_gap;
+
+    /* Scroll-end rubber band (appended: hosts must recompile).
+     * over: maximum pull in dp; resist: fraction of the travel beyond the end;
+     * delay: wheel idle time in seconds before the band springs back.
+     * The band release has its own spring so it can settle slowly (iOS-like) without
+     * making ordinary list following sluggish. */
+    float scroll_over, scroll_resist, scroll_over_delay;
+    float omega_scroll_band, zeta_scroll_band;
 } velum_theme_t;
 
 /* ---------------------------------------------------------------------------------------------

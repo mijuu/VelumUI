@@ -129,6 +129,90 @@ static void clamp_focus(velum_context_t *c) {
 }
 
 /* ---------------------------------------------------------------------------------------------
+ * Focus pill and widget motion
+ *
+ * The focus pill and every widget animate in layout space, not in viewport space: the spring
+ * tracks the row's own position above the content origin, so a focus move glides even while
+ * the list itself is scrolling, and a wheel gesture does not make the pill chase the spring
+ * that is already following it.
+ * ------------------------------------------------------------------------------------------- */
+
+float velum_row_h_dp(const velum_theme_t *t, const velum_item_t *it) {
+    if (it && it->subtitle && *it->subtitle) return t->row_height + t->type_caption * 1.5f;
+    return t->row_height;
+}
+
+int32_t velum_focus_rect_dp(const velum_context_t *c, float *y_dp, float *h_dp) {
+    uint32_t first, count;
+    velum_page_span(c, (uint32_t)c->page, &first, &count);
+    float y = 0.0f;
+    int32_t k = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const velum_item_t *it = &c->items[first + i];
+        if (!it->focusable || !velum_item_visible(c, it)) continue;
+        float rh = velum_row_h_dp(&c->theme, it);
+        if (k == c->item) {
+            if (y_dp) *y_dp = y;
+            if (h_dp) *h_dp = rh;
+            return 1;
+        }
+        y += rh + c->theme.row_gap;
+        ++k;
+    }
+    return 0;
+}
+
+/* Re-derives the pill's target from the state. `snap` places it without a spring: on open, on
+ * a page change, and in the first frame after a schema swap, where there is nothing to glide
+ * from. Every other focus or visibility change sets the target and lets the spring run. */
+static void sync_focus_spring(velum_context_t *c, int32_t snap) {
+    float y_dp = 0.0f, h_dp = 0.0f;
+    if (!velum_focus_rect_dp(c, &y_dp, &h_dp)) {
+        c->focus_valid = 0;
+        velum_spring_snap(&c->focus_y, 0.0f);
+        velum_spring_snap(&c->focus_h, 0.0f);
+        return;
+    }
+    if (snap || !c->focus_valid) {
+        velum_spring_snap(&c->focus_y, y_dp);
+        velum_spring_snap(&c->focus_h, h_dp);
+        c->focus_valid = 1;
+        return;
+    }
+    velum_spring_set(&c->focus_y, y_dp);
+    velum_spring_set(&c->focus_h, h_dp);
+}
+
+/* A widget's spring position is its rendered state, in the widget's own range: 0..1 for a
+ * switch or slider, an option index for a segmented control. */
+static float item_spring_target(const velum_item_t *it) {
+    switch (it->kind) {
+        case VELUM_ITEM_SWITCH: return it->value.i ? 1.0f : 0.0f;
+        case VELUM_ITEM_SLIDER: {
+            float span = it->max_f - it->min_f;
+            return span > 0.0f ? velum_clampf((it->value.f - it->min_f) / span, 0.0f, 1.0f)
+                               : 0.0f;
+        }
+        case VELUM_ITEM_SEGMENTED: return (float)it->value.i;
+        default: return 0.0f;
+    }
+}
+
+static velum_spring_t *item_spring(velum_context_t *c, const velum_item_t *it) {
+    if (!c->item_springs || !it) return NULL;
+    if (it < c->items || it >= c->items + c->item_total) return NULL;
+    return &c->item_springs[it - c->items];
+}
+
+static void sync_item_spring(velum_context_t *c, const velum_item_t *it, int32_t snap) {
+    velum_spring_t *s = item_spring(c, it);
+    if (!s) return;
+    float tgt = item_spring_target(it);
+    if (snap) velum_spring_snap(s, tgt);
+    else velum_spring_set(s, tgt);
+}
+
+/* ---------------------------------------------------------------------------------------------
  * Value mutation
  * ------------------------------------------------------------------------------------------- */
 
@@ -170,6 +254,24 @@ static void row_ticker_clear(velum_context_t *c) {
     c->row_ticker_active = 0;
 }
 
+/* One page change, in one place: the rail indicator glides to the new tab, the content enters
+ * from the direction of travel, and the pill is placed on the new page's first row rather than
+ * gliding from a row that no longer exists. */
+static void switch_page(velum_context_t *c, int32_t new_page, int32_t dir) {
+    c->page = new_page;
+    c->item = 0;
+    clamp_focus(c);
+    c->scroll_target = 0.0f;
+    velum_spring_snap(&c->scroll, 0.0f);
+    scroll_gesture_end(c);
+    sync_focus_spring(c, 1);
+    velum_spring_set(&c->tab_anim, (float)c->page);
+    c->page_dir = dir >= 0 ? 1 : -1;
+    velum_spring_snap(&c->page_anim, 0.0f);
+    velum_spring_set(&c->page_anim, 1.0f);
+    row_ticker_reset(c);
+}
+
 /* layout.c changes focus from a pointer hit and must restart the dwell too. */
 void velum_row_ticker_reset(velum_context_t *c) { row_ticker_reset(c); }
 
@@ -177,6 +279,10 @@ static void value_set(velum_context_t *c, velum_item_t *it, velum_value_t v) {
     it->value = v;
     /* A dependency may have flipped: a now-hidden item must not keep focus. */
     clamp_focus(c);
+    /* A widget animates from its old value, but visibility may have moved every row below it,
+     * so the pill takes a new target instead of teleporting. */
+    sync_item_spring(c, it, 0);
+    sync_focus_spring(c, 0);
     row_ticker_reset(c);
 }
 
@@ -225,6 +331,20 @@ static void step_item(velum_context_t *c, velum_item_t *it, int32_t dir) {
 
 static void overlay_close(velum_context_t *c, int32_t fire) {
     (void)fire;
+    /* The root list becomes interactive immediately, but the closing surface keeps its own
+     * content so it can fade out where it stood. Re-deriving it from the focused row would make
+     * the panel jump to whatever the root now shows. */
+    if (c->overlay != 0) {
+        c->overlay_closing = c->overlay;
+        c->overlay_closing_item = -1;
+        {
+            const velum_item_t *fit = focused_item(c);
+            if (fit) c->overlay_closing_item = (int32_t)(fit - c->items);
+        }
+        c->overlay_closing_sel = c->overlay_sel;
+        c->overlay_closing_page = c->overlay_page;
+        velum_spring_set(&c->overlay_anim, 0.0f);
+    }
     c->overlay = 0;
     c->overlay_sel = 0;
     c->overlay_page = 0;
@@ -235,6 +355,31 @@ static void overlay_close(velum_context_t *c, int32_t fire) {
     clamp_focus(c);
     /* The root row is focused again: start a fresh dwell for its current value. */
     row_ticker_reset(c);
+}
+
+/* A surface that is still fading out is reused when it reopens on the same item, so an
+ * accidental double press does not blink the panel back to nothing. */
+static void overlay_enter(velum_context_t *c, int32_t kind, const velum_item_t *it) {
+    int32_t idx = it ? (int32_t)(it - c->items) : -1;
+    if (c->overlay_closing != kind || c->overlay_closing_item != idx ||
+        c->overlay_anim.x <= VELUM_ANIM_SNAP)
+        velum_spring_snap(&c->overlay_anim, 0.0f);
+    c->overlay = kind;
+    c->overlay_closing = kind;
+    c->overlay_closing_item = idx;
+    velum_spring_set(&c->overlay_anim, 1.0f);
+    velum_spring_snap(&c->overlay_page_anim, 1.0f);
+}
+
+static void open_confirm_modal(velum_context_t *c, const velum_item_t *it) {
+    if (!it) return;
+    overlay_enter(c, 2, it);
+    c->overlay_closing_sel = it->confirm_destructive ? 0 : 1;
+    c->overlay_sel = c->overlay_closing_sel;
+    velum_spring_snap(&c->overlay_sel_anim, (float)c->overlay_sel);
+    row_ticker_clear(c);
+    press_clear(c);
+    sfx(c, VELUM_SFX_CONFIRM);
 }
 
 static void confirm_fire(velum_context_t *c, const velum_item_t *it, int32_t confirmed) {
@@ -275,6 +420,13 @@ static void open_option_overlay(velum_context_t *c, const velum_item_t *it) {
     c->overlay_page = sel / (int32_t)ps;
     if (c->overlay_page >= pages) c->overlay_page = pages - 1;
     if (c->overlay_page < 0) c->overlay_page = 0;
+    /* The row that was just tapped is the one that opens: reusing a fading panel on the same
+     * item keeps a double press from blinking. */
+    overlay_enter(c, 1, it);
+    velum_spring_snap(&c->overlay_sel_anim,
+                      (float)(c->overlay_sel - c->overlay_page * (int32_t)ps));
+    c->overlay_closing_sel = c->overlay_sel;
+    c->overlay_closing_page = c->overlay_page;
     c->ticker_start_ns = c->now_ns;
     /* Provisional: the layout clears this if the selected text fits, but the first frame must
      * still be requested so the layout gets a chance to decide. */
@@ -314,7 +466,11 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
 
     if (c->overlay == 2) {
         const velum_item_t *fit = focused_item(c);
-        if (l1 || r1 || left || right || up || down) c->overlay_sel = !c->overlay_sel;
+        if (l1 || r1 || left || right || up || down) {
+            c->overlay_sel = !c->overlay_sel;
+            velum_spring_set(&c->overlay_sel_anim, (float)c->overlay_sel);
+            sfx(c, VELUM_SFX_MOVE);
+        }
         else if (a) confirm_fire(c, fit, c->overlay_sel == 1);
         else if (b) { sfx(c, VELUM_SFX_BACK); overlay_close(c, 0); }
         return;
@@ -334,8 +490,19 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
             if (v >= n) v = n - 1;
             if (v != c->overlay_sel) {
                 c->overlay_sel = v;
-                /* The selection must never leave the page being drawn. */
-                c->overlay_page = v / (int32_t)ps;
+                /* The selection must never leave the page being drawn. If it does move to the
+                 * next page, the rows enter from the direction of travel and the highlight is
+                 * already at its new row rather than sliding off the panel. */
+                int32_t new_page = v / (int32_t)ps;
+                if (new_page != c->overlay_page) {
+                    c->overlay_page_dir = new_page > c->overlay_page ? 1 : -1;
+                    velum_spring_snap(&c->overlay_page_anim, 0.0f);
+                    velum_spring_set(&c->overlay_page_anim, 1.0f);
+                    velum_spring_snap(&c->overlay_sel_anim, (float)(v - new_page * (int32_t)ps));
+                } else {
+                    velum_spring_set(&c->overlay_sel_anim, (float)(v - new_page * (int32_t)ps));
+                }
+                c->overlay_page = new_page;
                 c->ticker_start_ns = now;
                 c->ticker_pending = 1;
                 c->ticker_active = 0;
@@ -345,11 +512,18 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
             /* Left/Right page exactly like L2/R2; the selection lands on the page's first row. */
             if (pages > 1) {
                 int32_t dir = (r2 || right) ? 1 : -1;
+                int32_t was = c->overlay_page;
                 c->overlay_page += dir;
                 if (c->overlay_page < 0) c->overlay_page = 0;
                 if (c->overlay_page >= pages) c->overlay_page = pages - 1;
                 c->overlay_sel = c->overlay_page * (int32_t)ps;
                 if (c->overlay_sel >= n) c->overlay_sel = n - 1;
+                if (c->overlay_page != was) {
+                    c->overlay_page_dir = dir;
+                    velum_spring_snap(&c->overlay_sel_anim, 0.0f);
+                    velum_spring_snap(&c->overlay_page_anim, 0.0f);
+                    velum_spring_set(&c->overlay_page_anim, 1.0f);
+                }
                 c->ticker_start_ns = now;
                 c->ticker_pending = 1;
                 c->ticker_active = 0;
@@ -371,13 +545,13 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
     /* Root list. */
     if (l1 || r1) {
         if (c->page_count > 1) {
-            c->page += r1 ? 1 : -1;
-            if (c->page < 0) c->page = (int32_t)c->page_count - 1;
-            if ((uint32_t)c->page >= c->page_count) c->page = 0;
-            c->item = 0;
-            row_ticker_reset(c);
-            sfx(c, VELUM_SFX_MOVE);
-            clamp_focus(c);
+            int32_t new_page = c->page + (r1 ? 1 : -1);
+            if (new_page < 0) new_page = (int32_t)c->page_count - 1;
+            if ((uint32_t)new_page >= c->page_count) new_page = 0;
+            if (new_page != c->page) {
+                switch_page(c, new_page, r1 ? 1 : -1);
+                sfx(c, VELUM_SFX_MOVE);
+            }
         }
         return;
     }
@@ -389,6 +563,7 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
         if (v >= n) v = n - 1;
         if (v != c->item) {
             c->item = v;
+            sync_focus_spring(c, 0);
             row_ticker_reset(c);
             sfx(c, VELUM_SFX_MOVE);
         }
@@ -420,11 +595,8 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
 
     if (b) {
         if (c->page > 0) {
-            c->page = 0;
-            c->item = 0;
-            row_ticker_reset(c);
+            switch_page(c, 0, -1);
             sfx(c, VELUM_SFX_BACK);
-            clamp_focus(c);
         }
         else velum_request_close(c, now);
         return;
@@ -440,11 +612,7 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
             if (row_select_form(c, it)) open_option_overlay(c, it);
         } else if (it->kind == VELUM_ITEM_ROW) {
             if (it->confirm_title) {
-                c->overlay = 2;
-                c->overlay_sel = it->confirm_destructive ? 0 : 1;
-                row_ticker_clear(c);
-                press_clear(c);
-                sfx(c, VELUM_SFX_CONFIRM);
+                open_confirm_modal(c, it);
             }
             else if (c->cfg.on_action && it->id) { sfx(c, VELUM_SFX_CONFIRM); c->cfg.on_action(c->cfg.user, it->id); }
         } else {
@@ -523,11 +691,7 @@ static void pointer_activate_row(velum_context_t *c, velum_item_t *it) {
             break;
         case VELUM_ITEM_ROW:
             if (it->confirm_title) {
-                c->overlay = 2;
-                c->overlay_sel = it->confirm_destructive ? 0 : 1;
-                row_ticker_clear(c);
-                press_clear(c);
-                sfx(c, VELUM_SFX_CONFIRM);
+                open_confirm_modal(c, it);
             } else if (c->cfg.on_action && it->id) {
                 sfx(c, VELUM_SFX_CONFIRM);
                 c->cfg.on_action(c->cfg.user, it->id);
@@ -541,12 +705,8 @@ static void pointer_activate_row(velum_context_t *c, velum_item_t *it) {
 static void pointer_activate(velum_context_t *c, const velum_press_t *pr) {
     if (pr->surface == VELUM_SURFACE_ROOT) {
         if (pr->part == VELUM_ZONE_TAB) {
-            if (pr->index >= 0 && pr->index < (int32_t)c->page_count) {
-                c->page = pr->index;
-                c->item = 0;
-                c->scroll_target = 0.0f;
-                velum_spring_snap(&c->scroll, 0.0f);
-                velum_row_ticker_reset(c);
+            if (pr->index >= 0 && pr->index < (int32_t)c->page_count && pr->index != c->page) {
+                switch_page(c, pr->index, pr->index > c->page ? 1 : -1);
                 sfx(c, VELUM_SFX_MOVE);
             }
             return;
@@ -601,11 +761,18 @@ static void pointer_activate(velum_context_t *c, const velum_press_t *pr) {
             int32_t pages = (n + (int32_t)ps - 1) / (int32_t)ps;
             if (pages < 1) pages = 1;
             if (pages > 1) {
+                int32_t was = c->overlay_page;
                 c->overlay_page += (pr->part == VELUM_ZONE_PAGER_NEXT) ? 1 : -1;
                 if (c->overlay_page < 0) c->overlay_page = 0;
                 if (c->overlay_page >= pages) c->overlay_page = pages - 1;
                 c->overlay_sel = c->overlay_page * (int32_t)ps;
                 if (c->overlay_sel >= n) c->overlay_sel = n - 1;
+                if (c->overlay_page != was) {
+                    c->overlay_page_dir = pr->part == VELUM_ZONE_PAGER_NEXT ? 1 : -1;
+                    velum_spring_snap(&c->overlay_sel_anim, 0.0f);
+                    velum_spring_snap(&c->overlay_page_anim, 0.0f);
+                    velum_spring_set(&c->overlay_page_anim, 1.0f);
+                }
                 c->ticker_start_ns = c->now_ns;
                 c->ticker_pending = 1;
                 c->ticker_active = 0;
@@ -671,13 +838,20 @@ static void pointer_down(velum_context_t *c, const velum_pointer_t *p) {
     if (hit.outside) return;
 
     if (hit.surface == VELUM_SURFACE_OVERLAY) {
-        if (hit.part == VELUM_ZONE_OVERLAY_ROW && hit.index >= 0)
+        if (hit.part == VELUM_ZONE_OVERLAY_ROW && hit.index >= 0) {
             c->overlay_sel = hit.index;
+            /* The highlight slides to the tapped row instead of teleporting. */
+            uint32_t ps = velum_option_page_size(item_at(c, hit.item));
+            int32_t row_in_page = ps ? hit.index % (int32_t)ps : 0;
+            velum_spring_set(&c->overlay_sel_anim, (float)row_in_page);
+        }
         return;
     }
     if (hit.surface == VELUM_SURFACE_MODAL) {
-        if (hit.part == VELUM_ZONE_MODAL_BUTTON && hit.index >= 0)
+        if (hit.part == VELUM_ZONE_MODAL_BUTTON && hit.index >= 0) {
             c->overlay_sel = hit.index;
+            velum_spring_set(&c->overlay_sel_anim, (float)c->overlay_sel);
+        }
         return;
     }
     if (hit.surface != VELUM_SURFACE_ROOT) return;
@@ -685,6 +859,7 @@ static void pointer_down(velum_context_t *c, const velum_pointer_t *p) {
     if (hit.part == VELUM_ZONE_TAB) return;   /* page changes on UP */
     if (hit.focus >= 0 && c->item != hit.focus) {
         c->item = hit.focus;
+        sync_focus_spring(c, 0);
         velum_row_ticker_reset(c);
     }
     if (hit.part == VELUM_ZONE_SLIDER_TRACK || hit.part == VELUM_ZONE_SLIDER_KNOB) {
@@ -828,6 +1003,18 @@ void velum_open(velum_context_t *c, int64_t now_ns) {
     scroll_gesture_end(c);
     velum_spring_snap(&c->scroll, 0.0f);
     velum_spring_set(&c->panel, 1.0f);
+    /* The first frame of a session has no previous geometry to glide from. */
+    c->focus_valid = 0;
+    sync_focus_spring(c, 1);
+    velum_spring_snap(&c->tab_anim, (float)c->page);
+    velum_spring_snap(&c->page_anim, 1.0f);
+    c->page_dir = 1;
+    velum_spring_snap(&c->overlay_anim, 0.0f);
+    velum_spring_snap(&c->overlay_sel_anim, 0.0f);
+    velum_spring_snap(&c->overlay_page_anim, 1.0f);
+    c->overlay_page_dir = 1;
+    c->overlay_closing = 0;
+    c->overlay_closing_item = -1;
     c->prev_btn = 0;
     c->repeat_count = 0;
     c->next_repeat_ns = 0;
@@ -851,12 +1038,19 @@ void velum_request_close(velum_context_t *c, int64_t now_ns) {
     if (!c || c->state == VELUM_STATE_CLOSED) return;
     c->state = VELUM_STATE_CLOSING_WAIT_RELEASE;
     c->overlay = 0;
+    c->overlay_closing = 0;
+    c->overlay_closing_item = -1;
     scroll_gesture_end(c);
     c->ticker_pending = 0;
     c->ticker_active = 0;
     row_ticker_clear(c);
     press_clear(c);
     velum_spring_set(&c->panel, 0.0f);
+    /* The surface and the toast leave with the menu; nothing may pop back on reopen. */
+    velum_spring_snap(&c->overlay_anim, 0.0f);
+    c->toast[0] = 0;
+    c->toast_until_ns = 0;
+    velum_spring_snap(&c->toast_y, 0.0f);
     c->close_wait_ns = now_ns;
 }
 
@@ -874,12 +1068,19 @@ int32_t velum_want_frame(velum_context_t *c, int64_t now_ns) {
      * spring is already at rest. */
     if (c->chrome_dirty) { c->chrome_dirty = 0; return 1; }
     if (!velum_spring_rest(&c->panel)) return 1;
-    if (!velum_spring_rest(&c->focus_y) || !velum_spring_rest(&c->focus_h)) return 1;
-    if (!velum_spring_rest(&c->scroll)) return 1;
     if (c->state == VELUM_STATE_OPENING) {
         c->state = VELUM_STATE_OPEN;
         return 1;
     }
+    if (!velum_spring_rest(&c->focus_y) || !velum_spring_rest(&c->focus_h)) return 1;
+    if (!velum_spring_rest(&c->tab_anim) || !velum_spring_rest(&c->page_anim)) return 1;
+    if (!velum_spring_rest(&c->overlay_anim) || !velum_spring_rest(&c->overlay_sel_anim) ||
+        !velum_spring_rest(&c->overlay_page_anim)) return 1;
+    for (uint32_t i = 0; c->item_springs && i < c->item_total; ++i)
+        if (!velum_spring_rest(&c->item_springs[i])) return 1;
+    if (!velum_spring_rest(&c->scroll)) return 1;
+    if (!velum_spring_rest(&c->scroll_band_s)) return 1;
+    if (c->toast[0] && (c->toast_until_ns > now_ns || !velum_spring_rest(&c->toast_y))) return 1;
     /* A long value keeps producing frames through its dwell and scroll. The root row ticker and
      * the overlay ticker are mutually exclusive surfaces. */
     if (c->overlay == 1) {
@@ -890,7 +1091,6 @@ int32_t velum_want_frame(velum_context_t *c, int64_t now_ns) {
     /* An active touch drag, or a wheel band waiting out its idle delay, keeps producing frames. */
     if (c->press.scroll_drag) return 1;
     if (c->wheel_mode && c->scroll_band != 0.0f) return 1;
-    if (c->toast_until_ns > now_ns) return 1;
     if (c->next_repeat_ns > now_ns && c->prev_btn) return 1;
     return 0;
 }
@@ -956,6 +1156,32 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
     velum_spring_step(&c->panel, dt);
     velum_spring_step(&c->focus_y, dt);
     velum_spring_step(&c->focus_h, dt);
+    velum_spring_step(&c->tab_anim, dt);
+    velum_spring_step(&c->page_anim, dt);
+    velum_spring_step(&c->overlay_anim, dt);
+    velum_spring_step(&c->overlay_sel_anim, dt);
+    velum_spring_step(&c->overlay_page_anim, dt);
+    for (uint32_t i = 0; c->item_springs && i < c->item_total; ++i)
+        velum_spring_step(&c->item_springs[i], dt);
+    /* A surface that has finished fading out stops being drawn. */
+    if (c->overlay == 0 && c->overlay_closing != 0 && velum_spring_rest(&c->overlay_anim)) {
+        velum_spring_snap(&c->overlay_anim, 0.0f);
+        c->overlay_closing = 0;
+        c->overlay_closing_item = -1;
+    }
+
+    /* Toast: it enters on its spring, lives for the caller's duration, then leaves on the same
+     * spring. The string is only cleared once the exit has settled, so no glyph vanishes
+     * mid-fade. */
+    if (c->toast[0]) {
+        if (c->toast_until_ns <= now_ns) velum_spring_set(&c->toast_y, 0.0f);
+        velum_spring_step(&c->toast_y, dt);
+        if (c->toast_until_ns <= now_ns && velum_spring_rest(&c->toast_y)) {
+            velum_spring_snap(&c->toast_y, 0.0f);
+            c->toast[0] = 0;
+            c->toast_until_ns = 0;
+        }
+    }
 
     /* Scroll follows the focus, clamped in layout; step toward the target here. Clamp again
      * in case a host set a value before the first layout provided scroll_max. The band has its
@@ -982,6 +1208,7 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
             c->state = VELUM_STATE_CLOSED;
             c->toast[0] = 0;
             c->toast_until_ns = 0;
+            velum_spring_snap(&c->toast_y, 0.0f);
             if (c->cfg.on_closed) c->cfg.on_closed(c->cfg.user);
         } else if (!c->close_wait_ns) {
             c->close_wait_ns = now_ns;
@@ -989,6 +1216,7 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
             c->state = VELUM_STATE_CLOSED;
             c->toast[0] = 0;
             c->toast_until_ns = 0;
+            velum_spring_snap(&c->toast_y, 0.0f);
             if (c->cfg.on_closed) c->cfg.on_closed(c->cfg.user);
         }
     }
@@ -1062,6 +1290,10 @@ void velum_post_toast(velum_context_t *c, const char *message, int32_t is_error,
     c->toast_error = is_error;
     int64_t base = c->now_ns ? c->now_ns : velum_now_ns();
     c->toast_until_ns = base + (int64_t)(duration_ms ? duration_ms : 2200u) * 1000000ll;
+    /* A toast that is still leaving restarts from where it is; one that is fully gone enters
+     * from nothing rather than from the previous exit's tail. */
+    if (c->toast_y.x <= VELUM_ANIM_SNAP) velum_spring_snap(&c->toast_y, 0.0f);
+    velum_spring_set(&c->toast_y, 1.0f);
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -1116,13 +1348,23 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
 
     /* The theme stays in dp. viewport scale and user_scale are both applied once, in the
      * layout, so a custom theme's numbers mean the same thing as the spec's tables. */
-    velum_spring_init(&c->panel, c->theme.omega_panel, c->theme.zeta_panel, 0.0f);
+    velum_spring_init_unit(&c->panel, c->theme.omega_panel, c->theme.zeta_panel, 0.0f);
     velum_spring_init(&c->focus_y, c->theme.omega_focus, c->theme.zeta_focus, 0.0f);
     velum_spring_init(&c->focus_h, c->theme.omega_focus, c->theme.zeta_focus, 0.0f);
     velum_spring_init(&c->scroll, c->theme.omega_scroll, c->theme.zeta_scroll, 0.0f);
     velum_spring_init(&c->scroll_band_s, c->theme.omega_scroll_band,
                       c->theme.zeta_scroll_band, 0.0f);
-    velum_spring_init(&c->toast_y, 26.0f, 0.95f, 0.0f);
+    velum_spring_init_unit(&c->toast_y, c->theme.omega_toast, c->theme.zeta_toast, 0.0f);
+    velum_spring_init_unit(&c->tab_anim, c->theme.omega_focus, c->theme.zeta_focus, 0.0f);
+    velum_spring_init_unit(&c->page_anim, c->theme.omega_focus, c->theme.zeta_focus, 1.0f);
+    velum_spring_init_unit(&c->overlay_anim, c->theme.omega_modal, c->theme.zeta_modal, 0.0f);
+    velum_spring_init_unit(&c->overlay_sel_anim, c->theme.omega_focus, c->theme.zeta_focus,
+                           0.0f);
+    velum_spring_init_unit(&c->overlay_page_anim, c->theme.omega_focus, c->theme.zeta_focus,
+                           1.0f);
+    c->page_dir = 1;
+    c->overlay_page_dir = 1;
+    c->overlay_closing_item = -1;
     c->cmd_n = 0;
     c->row_n = 0;
     c->tab_n = 0;
@@ -1141,6 +1383,7 @@ static void ctx_destroy(velum_context_t *c) {
     if (!c) return;
     if (c->be.destroy) c->be.destroy(c->be.impl);
     free(c->snapshot);
+    free(c->item_springs);
     free(c->items);
     free(c->pages);
     free(c->title);
@@ -1150,6 +1393,8 @@ static void ctx_destroy(velum_context_t *c) {
 }
 
 static void schema_free(velum_context_t *c) {
+    free(c->item_springs);
+    c->item_springs = NULL;
     if (c->items) {
         for (uint32_t i = 0; i < c->item_total; ++i) {
             velum_item_t *it = &c->items[i];
@@ -1215,7 +1460,8 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s) {
 
     c->pages = (velum_page_t *)calloc(s->page_count ? s->page_count : 1, sizeof *c->pages);
     c->items = (velum_item_t *)calloc(total ? total : 1, sizeof *c->items);
-    if (!c->pages || !c->items) {
+    c->item_springs = (velum_spring_t *)calloc(total ? total : 1, sizeof *c->item_springs);
+    if (!c->pages || !c->items || !c->item_springs) {
         schema_free(c);
         if (keep) { for (uint32_t i = 0; i < keep_n; ++i) free(keep[i].id); free(keep); }
         return;
@@ -1269,6 +1515,20 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s) {
         for (uint32_t i = 0; i < keep_n; ++i) free(keep[i].id);
         free(keep);
     }
+    /* Widgets start at their own values: a schema swap is not an animation. The pill and the
+     * page indicator are placed the same way, since the rows they referred to are gone. */
+    for (uint32_t i = 0; i < c->item_total; ++i)
+        velum_spring_init_unit(&c->item_springs[i], c->theme.omega_widget, c->theme.zeta_widget,
+                               item_spring_target(&c->items[i]));
+    c->focus_valid = 0;
+    sync_focus_spring(c, 1);
+    velum_spring_snap(&c->tab_anim, (float)c->page);
+    velum_spring_snap(&c->page_anim, 1.0f);
+    velum_spring_snap(&c->overlay_anim, 0.0f);
+    velum_spring_snap(&c->overlay_sel_anim, 0.0f);
+    velum_spring_snap(&c->overlay_page_anim, 1.0f);
+    c->overlay_closing = 0;
+    c->overlay_closing_item = -1;
     /* A new schema starts a fresh dwell; a stale overlay ticker cannot survive it. */
     row_ticker_reset(c);
     c->ticker_pending = 0;
@@ -1303,9 +1563,22 @@ void velum_set_theme(velum_context_t *c, const velum_theme_t *theme) {
     c->panel.omega = c->theme.omega_panel;   c->panel.zeta = c->theme.zeta_panel;
     c->focus_y.omega = c->theme.omega_focus; c->focus_y.zeta = c->theme.zeta_focus;
     c->focus_h.omega = c->theme.omega_focus; c->focus_h.zeta = c->theme.zeta_focus;
+    c->tab_anim.omega = c->theme.omega_focus; c->tab_anim.zeta = c->theme.zeta_focus;
+    c->page_anim.omega = c->theme.omega_focus; c->page_anim.zeta = c->theme.zeta_focus;
+    c->overlay_sel_anim.omega = c->theme.omega_focus;
+    c->overlay_sel_anim.zeta = c->theme.zeta_focus;
+    c->overlay_page_anim.omega = c->theme.omega_focus;
+    c->overlay_page_anim.zeta = c->theme.zeta_focus;
     c->scroll.omega = c->theme.omega_scroll; c->scroll.zeta = c->theme.zeta_scroll;
     c->scroll_band_s.omega = c->theme.omega_scroll_band;
     c->scroll_band_s.zeta = c->theme.zeta_scroll_band;
+    c->overlay_anim.omega = c->theme.omega_modal;
+    c->overlay_anim.zeta = c->theme.zeta_modal;
+    c->toast_y.omega = c->theme.omega_toast; c->toast_y.zeta = c->theme.zeta_toast;
+    for (uint32_t i = 0; c->item_springs && i < c->item_total; ++i) {
+        c->item_springs[i].omega = c->theme.omega_widget;
+        c->item_springs[i].zeta = c->theme.zeta_widget;
+    }
 }
 
 void velum_set_gamepad_type(velum_context_t *c, velum_gamepad_type_t type) {

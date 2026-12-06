@@ -50,6 +50,12 @@ one is a bug, not a style opinion.
     touch pass either end through the same bounded rubber band and spring back.
 11. **Every invariant is enforced.** Each rule above has a unit test or a snapshot in
    `build/snapshots`; a visual change updates the matching one in the same change.
+12. **Motion is spring, and it settles.** Every animated value (except the long-value ticker in
+   invariant 8, which is deliberately time-parameterised) is a `velum_spring_t` channel with its own
+   rest band, never `lerp(t / duration)` and never a fixed duration (§6). A spring reaches rest
+   exactly, so `velum_want_frame()` returns false and an idle menu costs no frames. Opening,
+   closing, retargeting mid-flight and dropped frames all behave the same, and every spring and
+   ticker parameter comes from `velum_theme_t`.
 
 ## 1. Scale and grid
 
@@ -113,12 +119,15 @@ only the palette. Sizes are in dp and are multiplied by `ui_scale` at layout tim
 | `scroll_resist` | 0.25 | fraction of the travel beyond the end that becomes band |
 | `scroll_over_delay` | 0.15 s | wheel idle time before the band springs back |
 | `omega_scroll_band` / `zeta_scroll_band` | 14 / 0.90 | slow band return (see §6) |
+| `omega_toast` / `zeta_toast` | 26 / 0.95 | toast enter/exit spring (see §6) |
+| `omega_modal` / `zeta_modal` | 28 / 0.95 | list overlay and confirmation modal surface enter/exit (see §6) |
 
 A custom theme may leave any geometry, spring or ticker field at 0; `velum_theme_complete()` then
 fills it from the built-in default. Colors are never defaulted — what the host supplies is used
 verbatim. `ticker_delay`, `ticker_speed`, `ticker_gap`, `scroll_over`, `scroll_resist`,
-`scroll_over_delay`, `omega_scroll_band` and `zeta_scroll_band` were appended to
-`velum_theme_t`; hosts must recompile against the new header.
+`scroll_over_delay`, `omega_scroll_band`, `zeta_scroll_band`, `omega_toast`, `zeta_toast`,
+`omega_modal` and `zeta_modal` were appended to `velum_theme_t`; hosts must recompile against the
+new header.
 
 Derived chrome composes the tokens above; it adds no geometry fields:
 
@@ -258,21 +267,69 @@ x' = (f*x + dt*v + hhoo*target) / (f + hhoo)    f = 1 + 2*dt*zeta*omega, hhoo = 
 v' = (v + hoo*(target - x)) / (f + hhoo)        hoo  = dt*omega^2
 ```
 
-Rest: `|x - target| < 0.25 dp` and `|v| < 0.05 dp/s` → snap and zero.
+Rest: a channel snaps and zeroes its velocity when it is inside its band. The band depends on what
+the channel measures:
+
+| Channel kind | Position band | Velocity band |
+|---|---|---|
+| layout, measured in dp (`focus_y`, `focus_h`, `scroll`, `scroll_band_s`) | `< 0.25 dp` | `< 0.05 dp/s` |
+| normalized 0..1 or index (`panel`, `tab_anim`, `page_anim`, `overlay_anim`, `overlay_sel_anim`, `overlay_page_anim`, `toast_y`, widget springs) | `< 0.002` | `< 0.02 /s` |
+
+The band has to match the units. A single dp band applied to a 0..1 channel would call it settled
+the moment it moved less than a quarter of its whole travel, so a slider would teleport instead of
+glide; the normalized band is what makes `0 → 1` springs actually animate.
 
 | Channel | omega | zeta | Notes |
 |---|---|---|---|
-| panel open/close | 24 | 1.00 | drives dim, blur mix, panel offset |
-| focus pill | 28 | 1.00 | position and size together |
+| panel open/close | 24 | 1.00 | backdrop blur mix, `bg_dim` and vignette alpha; drawer slides in from its edge and fades; card scales `0.96 → 1.0` about its centre, rises slightly and fades; hint bar rises and fades |
+| focus pill | 28 | 1.00 | position and size together; the one root pill, never a per-row copy |
+| tab indicator | 28 | 1.00 | rail bar (drawer) or sidebar pill + bar (card) plus label cross-fade |
+| page transition | 28 | 1.00 | incoming page title and rows slide in along the travel direction and fade from `0.15` to `1.0` |
 | scroll position | 26 | 1.00 | follows focus, clamped to content |
 | scroll band return | 14 | 0.90 | slow, iOS-like release of the wheel/touch overscroll |
-| switch thumb | 32 | 0.92 | slight overshoot, feels mechanical |
-| slider thumb | 32 | 0.92 | same |
-| toast enter/exit | 26 | 0.95 | vertical offset + alpha |
-| modal enter | 28 | 0.95 | scale 0.94 → 1.0 plus alpha |
+| widget value | 32 | 0.92 | switch thumb travel + track colour mix, slider fill + knob, segmented pill + adjacent label cross-fade |
+| toast enter/exit | 26 | 0.95 | scale `0.96 → 1.0`, vertical rise, alpha |
+| overlay selection | 28 | 1.00 | one highlight sliding between rows; modal buttons cross-fade instead of moving |
+| overlay page flip | 28 | 1.00 | rows slide horizontally with a fade, direction from the pressed pager key |
+| overlay + modal surface | 28 | 0.95 | the list overlay and the confirmation dialog share this channel: scale `0.94 → 1.0`, vertical offset, scrim and surface alpha |
 
 The rubber band has its own return channel (`omega_scroll_band`, `zeta_scroll_band`), so it can
-settle slowly without making ordinary list following sluggish.
+settle slowly without making ordinary list following sluggish. The toast and the overlay/modal
+surfaces have their own `omega_toast`/`zeta_toast` and `omega_modal`/`zeta_modal` tokens for the
+same reason: both are short-lived surfaces that need a slightly softer landing than the panel.
+
+Text inside a scaling surface (card, overlay, toast) is drawn with affine glyph scaling: the glyph
+run is measured and its ellipsis resolved at layout time, then only the emitted quads and advances
+are scaled. A surface never re-measures or re-runs elision mid-flight, so the glyph atlas does not
+churn while it moves.
+
+### Entrance grammar
+
+The preset decides how the menu surface arrives; the two grammars are deliberately different and
+must not be unified:
+
+| Preset | Entrance |
+|---|---|
+| `VELUM_LAYOUT_DRAWER_LEFT` | the panel is laid out at its settled position, then drawn with `dx = -(1 - t) * total_w * 0.35` and alpha `t`, i.e. it slides in from its own edge. |
+| `VELUM_LAYOUT_CARD_CENTER` | the card is laid out at its settled position, then drawn scaled by `0.96 + 0.04 * t` about its centre with `dy = (1 - t) * pad * 0.75` and alpha `t`. |
+
+The hint bar rises and fades in both presets, and the two surfaces share the `panel` progress, so
+the backdrop blur mix, dim and vignette stay locked to the panel's motion. Layout is always
+computed at the settled rectangle and the whole frame is transformed on emit; no layout pass ever
+sees a partially open panel, which is what keeps hit zones and the focus pill consistent while the
+surface moves.
+
+### Closing surfaces are visual only
+
+When an overlay or modal closes, the menu state returns to the root **immediately** — focus, input
+routing and hit zones are the root's on that same frame. The surface that was open is snapshotted
+(focused item, selection, page) and drawn for the length of the closing spring as a visual-only
+ghost: it keeps the `modal` channel's scale-down and alpha fade, and it registers no hit zones at
+all. This is why a click during the close cannot land on a dying overlay.
+
+A retarget mid-flight is legal everywhere: pressing `A` on a modal that is still entering continues
+from its current position, and closing then reopening an overlay reverses the same spring instead
+of restarting it.
 
 Never `lerp`. Never a fixed duration. A spring is immune to dropped frames and interruption, which
 is exactly what makes a menu feel like a console system rather than a web page.
@@ -315,6 +372,11 @@ CLOSED ──open()──▶ OPENING ──spring settled──▶ OPEN
   being delivered to the game as a cancel/dodge on the first unfrozen frame.
 - `velum_want_frame()` returns true while any spring is moving or any timer (toast, repeat) is
   pending. At rest it returns false and the host may stop presenting entirely (0 fps idle).
+- Every animated value is snapped, not started from zero, on the first open and after a schema
+  swap, so a freshly opened menu does not fly in from a stale position. `velum_request_close()`
+  likewise clears the toast and ticker immediately and snaps the toast offset to rest.
+- An overlay or modal that is still entering is **interactive**: its close is a retarget of the same
+  spring, not a restart.
 - The baseline used by the restart badge and `needs_restart()` is captured on the **first** open
   of a schema and re-captured when the host swaps the schema while the menu is open. Closing and
   reopening the menu keeps it; a game restart is a new context and a new baseline.

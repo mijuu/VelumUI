@@ -16,6 +16,9 @@
 #define VELUM_MAX_ZONES 1024
 #define VELUM_PARAGRAPH_MAX_LINES 3   /* a confirm body is clamped to this many lines (§11) */
 #define VELUM_TEXT_ARENA 8192   /* per-frame storage for strings longer than text_inline */
+/* A progress spring below this is visually at rest: used to decide whether a closing surface
+ * is worth drawing at all. Below a quarter of a pixel, so it never pops. */
+#define VELUM_ANIM_SNAP 0.002f
 
 /* ---------------------------------------------------------------------------------------------
  * Spring
@@ -25,9 +28,13 @@ typedef struct velum_spring_t {
     float x, v;      /* position, velocity */
     float target;
     float omega, zeta;
+    float rest_pos, rest_vel;  /* rest thresholds; 0 = the dp defaults (see velum_spring.c) */
 } velum_spring_t;
 
 void  velum_spring_init(velum_spring_t *s, float omega, float zeta, float x);
+/* Same spring with the normalized rest band, for channels that move through a 0..1 range
+ * (panel progress, option index, toast progress). */
+void  velum_spring_init_unit(velum_spring_t *s, float omega, float zeta, float x);
 void  velum_spring_set(velum_spring_t *s, float target);
 void  velum_spring_step(velum_spring_t *s, float dt);
 void  velum_spring_snap(velum_spring_t *s, float x);
@@ -179,6 +186,7 @@ typedef struct velum_cmd_t {
     int32_t align;           /* 0 left, 1 center, 2 right */
     float max_w;
     float size;              /* pixel size for TEXT */
+    float scale;             /* TEXT: affine glyph scale about (x, y); 0 or 1 = unscaled */
 } velum_cmd_t;
 
 /* ---------------------------------------------------------------------------------------------
@@ -233,7 +241,11 @@ struct velum_context_t {
     int32_t row_ticker_active;
 
     velum_spring_t panel;       /* 0 closed .. 1 open */
-    velum_spring_t focus_y, focus_h;
+    velum_spring_t focus_y, focus_h;  /* focus pill, in dp above the content origin */
+    int32_t focus_valid;        /* focus_y/focus_h carry a real rect */
+    velum_spring_t tab_anim;    /* (float)page: the rail or sidebar indicator */
+    velum_spring_t page_anim;   /* 0 -> 1 when the page content changes */
+    int32_t page_dir;           /* +1 or -1: the direction of that change */
     velum_spring_t scroll;
     velum_spring_t scroll_band_s;  /* band offset; released slowly from 0 */
     float scroll_target;
@@ -243,6 +255,23 @@ struct velum_context_t {
     int32_t wheel_end;          /* -1 top / +1 bottom while a wheel holds a band; 0 inside */
     int32_t wheel_live;         /* the wheel is still extending a band, not returning it */
     int64_t wheel_last_ns;      /* last wheel event, for the idle band release */
+
+    /* Overlay and modal motion. `overlay_anim` runs 0 -> 1 on open and 1 -> 0 on close; a
+     * closing surface keeps its last content in the `closing_*` snapshot so it can fade out
+     * after the state has already returned to the root list. */
+    velum_spring_t overlay_anim;
+    velum_spring_t overlay_sel_anim;   /* row within the page, or the modal's button */
+    velum_spring_t overlay_page_anim;  /* 0 -> 1 when the overlay page changes */
+    int32_t overlay_page_dir;
+    int32_t overlay_closing;           /* 0 none, 1 list overlay, 2 confirm modal */
+    int32_t overlay_closing_item;
+    int32_t overlay_closing_sel;
+    int32_t overlay_closing_page;
+
+    /* One spring per item, in the flat item array: switch thumb, slider fill, segmented
+     * selection. Created with the schema, because the range is the item's own.
+     */
+    velum_spring_t *item_springs;
 
     uint32_t prev_btn;
     int32_t stick_dy;
@@ -320,5 +349,12 @@ void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi);
 velum_hit_t velum_hit_test(const velum_context_t *c, float x, float y);
 /* Restart the focused row's ticker dwell after a pointer-driven focus change. */
 void velum_row_ticker_reset(velum_context_t *c);
+/* The row's laid-out height in dp, from the theme's tokens and the row's content. Shared by
+ * the layout and by core's focus-pill spring so both agree on every row. */
+float velum_row_h_dp(const velum_theme_t *t, const velum_item_t *it);
+/* The focused row's top and height in dp above the content origin. Returns 0 when the page
+ * has no visible focusable item. There is no scroll or viewport in this measurement: the
+ * layout adds those, so a focus change animates even when the list itself is not moving. */
+int32_t velum_focus_rect_dp(const velum_context_t *c, float *y_dp, float *h_dp);
 
 #endif /* VELUM_INTERNAL_H */

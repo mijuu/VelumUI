@@ -671,8 +671,10 @@ static void run_case(const velum_api_t *api, velum_context_t *ui, int64_t *now,
     press_n(api, ui, now, VELUM_BTN_DOWN, row);
     if (open) press_btn(api, ui, now, VELUM_BTN_A);
     /* The two ticker demos wait past the 0.7 s dwell so the scroll offset is visible. */
+    /* 75 frames = 600 ms: every spring is at rest and the long-value cases are still inside the
+     * 0.7 s ticker dwell, so the snapshots show the pre-scroll state. */
     settle_frames(api, ui, now, (!strcmp(cn, "long-ticker") ||
-                                 !strcmp(cn, "long-value-ticker")) ? 120 : 30);
+                                 !strcmp(cn, "long-value-ticker")) ? 120 : 75);
 }
 
 static int run_headless(const opts_t *o) {
@@ -734,25 +736,25 @@ static int run_headless(const opts_t *o) {
             press_btn(api, ui, &now, VELUM_BTN_L1);
             press_btn(api, ui, &now, VELUM_BTN_DOWN);
             press_btn(api, ui, &now, VELUM_BTN_A);
-            for (int i = 0; i < 30; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
+            for (int i = 0; i < 75; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
         } else if (o->dropdown) {
             /* sr is on, so "sharp" is visible: row 0 -> 3 is Scaling Filter. */
             press_btn(api, ui, &now, VELUM_BTN_DOWN);
             press_btn(api, ui, &now, VELUM_BTN_DOWN);
             press_btn(api, ui, &now, VELUM_BTN_DOWN);
             press_btn(api, ui, &now, VELUM_BTN_A);
-            for (int i = 0; i < 30; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
+            for (int i = 0; i < 75; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
         } else if (o->paged) {
             /* Page 0 -> 3 (Cheats); focus is row 0, the PAGED_LIST. */
             press_btn(api, ui, &now, VELUM_BTN_R1);
             press_btn(api, ui, &now, VELUM_BTN_R1);
             press_btn(api, ui, &now, VELUM_BTN_R1);
             press_btn(api, ui, &now, VELUM_BTN_A);
-            for (int i = 0; i < 30; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
+            for (int i = 0; i < 75; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
         } else if (o->changed) {
             /* Change the focused restart-required row so the badge has state to show. */
             press_btn(api, ui, &now, VELUM_BTN_RIGHT);
-            for (int i = 0; i < 30; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
+            for (int i = 0; i < 75; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
         } else if (o->stepper || o->stepper_last) {
             /* Focus the Scaling Filter row without pressing A, so the stepper is visible. */
             press_btn(api, ui, &now, VELUM_BTN_DOWN);
@@ -762,14 +764,17 @@ static int run_headless(const opts_t *o) {
             memset(&v, 0, sizeof v);
             v.i = o->stepper_last ? 4 : 2;
             api->set_value(ui, "filter", &v);
-            for (int i = 0; i < 30; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
+            for (int i = 0; i < 75; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
         }
 
         if (o->case_name) run_case(api, ui, &now, o->case_name);
 
-        if (o->toast)
+        if (o->toast) {
             api->post_toast(ui, g_zh ? "已导入金手指文件：5 项"
                                         : "Cheat file imported: 5 cheats", 0, 4000);
+            /* 60 frames = 480 ms: fully entered, far inside the 4 s dwell. */
+            settle_frames(api, ui, &now, 60);
+        }
 
         velum_frame_t f;
         VELUM_INIT_STRUCT(&f);

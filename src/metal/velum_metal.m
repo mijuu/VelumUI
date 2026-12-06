@@ -564,9 +564,11 @@ static uint32_t utf8_next(const unsigned char **pp) {
     return cp;
 }
 
-/* Draws the run [s, end) and returns the pen position after it. */
+/* Draws the run [s, end) and returns the pen position after it. `sc` is the command's affine
+ * glyph scale: only the quads and the advances take it, never the measure, so a scaling label
+ * never re-runs the ellipsis or churns the glyph atlas while it animates. */
 static float emit_run(metal_impl *m, const char *s, const char *end, float pen, float base_y,
-                      float size, velum_color_t col) {
+                      float size, velum_color_t col, float sc) {
     const unsigned char *p = (const unsigned char *)s;
     const unsigned char *stop = (const unsigned char *)end;
     while (*p && p < stop) {
@@ -574,10 +576,10 @@ static float emit_run(metal_impl *m, const char *s, const char *end, float pen, 
         float adv = 0.0f;
         const glyph_t *g = glyph_get(m, cp, size, &adv);
         if (g && g->u1 > g->u0)
-            push_glyph_quad(m, pen + g->ox, base_y - g->oy - g->h,
-                            pen + g->ox + g->w, base_y - g->oy,
+            push_glyph_quad(m, pen + g->ox * sc, base_y - (g->oy + g->h) * sc,
+                            pen + (g->ox + g->w) * sc, base_y - g->oy * sc,
                             g->u0, g->v0, g->u1, g->v1, col);
-        pen += adv;
+        pen += adv * sc;
     }
     return pen;
 }
@@ -612,14 +614,21 @@ static void emit_text(metal_impl *m, const velum_cmd_t *k) {
     }
 
     float x = k->x;
-    if (k->align == 1) x = k->x + (k->max_w - w) * 0.5f;
-    else if (k->align == 2) x = k->x + k->max_w - w;
+    float off_x = 0.0f;
+    if (k->align == 1) off_x = (k->max_w - w) * 0.5f;
+    else if (k->align == 2) off_x = k->max_w - w;
 
     velum_color_t col = premul(k->fill);
-    float base_y = k->y + size * 0.86f;   /* k->y is the line's top in layout units */
-    float pen = emit_run(m, text, end, x, base_y, size, col);
+    float sc = k->scale > 0.0f ? k->scale : 1.0f;
+    /* k->max_w and the measured width stay unscaled, so the alignment offset has to take the
+     * scale too: a shrinking label must stay centred (or right-aligned) in its own column. */
+    x += off_x * sc;
+    /* k->y is the line's top in layout units; the baseline follows the glyph scale so a
+     * shrinking label shrinks about its own origin and its optical centre stays put. */
+    float base_y = k->y + size * 0.86f * sc;
+    float pen = emit_run(m, text, end, x, base_y, size, col, sc);
     if (ell_w > 0.0f)
-        (void)emit_run(m, ell, ell + strlen(ell), pen, base_y, size, col);
+        (void)emit_run(m, ell, ell + strlen(ell), pen, base_y, size, col, sc);
 }
 
 static int mtl_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *f) {
@@ -703,7 +712,7 @@ static int mtl_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *
                 U.dim[0] = d.r; U.dim[1] = d.g; U.dim[2] = d.b; U.dim[3] = k->fill.a;
                 velum_color_t v = velum_color_linear(&k->border);
                 U.vign[0] = v.r; U.vign[1] = v.g; U.vign[2] = v.b; U.vign[3] = k->border.a;
-                U.flags[2] = k->glass > 0.0f ? k->glass : 1.0f;
+                U.flags[2] = velum_clampf(k->glass, 0.0f, 1.0f);
                 [e setRenderPipelineState:pipes->backdrop];
                 [e setFragmentBytes:&U length:sizeof U atIndex:0];
                 [e setFragmentTexture:game atIndex:0];

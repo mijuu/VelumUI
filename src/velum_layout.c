@@ -114,6 +114,57 @@ static void clip_content_push(velum_context_t *c, const layout_t *L, const velum
               L->content_w + 20.0f * s, L->content_h + clip_pad * 2.0f);
 }
 
+/* Applies one animated transform to the commands emitted since `from`.
+ *
+ * Text keeps its measured `size` and `max_w`: only the glyph quads and the advances are scaled,
+ * so an animating label never re-runs its ellipsis or churns the glyph atlas mid-flight. A clip
+ * with a height is the viewport and moves only when the caller scales it too (a pop is never
+ * touched). An identity transform writes nothing, so a settled frame is byte-identical to the
+ * one before animation existed. */
+static void cmds_transform(velum_context_t *c, int32_t from, float cx, float cy, float scale,
+                           float dx, float dy, float alpha, int32_t scale_clips) {
+    if (from < 0) from = 0;
+    if (scale <= 0.0f) scale = 1.0f;
+    if (alpha < 0.0f) alpha = 0.0f;
+    if (scale == 1.0f && dx == 0.0f && dy == 0.0f && alpha >= 1.0f) return;
+
+    for (int32_t i = from; i < c->cmd_n; ++i) {
+        velum_cmd_t *k = &c->cmds[i];
+        switch (k->kind) {
+            case VELUM_CMD_RECT:
+                k->x = cx + (k->x - cx) * scale + dx;
+                k->y = cy + (k->y - cy) * scale + dy;
+                k->w *= scale;
+                k->h *= scale;
+                k->radius *= scale;
+                k->border_w *= scale;
+                k->shadow_blur *= scale;
+                k->shadow_off *= scale;
+                k->fill.a *= alpha;
+                k->fill2.a *= alpha;
+                k->border.a *= alpha;
+                k->shadow_alpha *= alpha;
+                break;
+            case VELUM_CMD_TEXT:
+                k->x = cx + (k->x - cx) * scale + dx;
+                k->y = cy + (k->y - cy) * scale + dy;
+                k->scale = (k->scale > 0.0f ? k->scale : 1.0f) * scale;
+                k->fill.a *= alpha;
+                break;
+            case VELUM_CMD_CLIP:
+                if (k->h >= 0.0f && scale_clips) {
+                    k->x = cx + (k->x - cx) * scale + dx;
+                    k->y = cy + (k->y - cy) * scale + dy;
+                    k->w *= scale;
+                    k->h *= scale;
+                }
+                break;
+            default:
+                break;
+        }
+    }
+}
+
 /* Hit zones are built from the same rectangles the draw list uses. A row-level rect has a low
  * priority; a sub-control inside it wins. */
 #define VELUM_ZONE_PRIO_ROW  10
@@ -166,17 +217,27 @@ static const velum_item_t *visible_item(const velum_context_t *c, int32_t page, 
     return NULL;
 }
 
-static float row_h_for(const velum_theme_t *t, const velum_item_t *it) {
-    if (it->subtitle && *it->subtitle) return t->row_height + t->type_caption * 1.5f;
-    return t->row_height;
-}
-
 static float measure(velum_context_t *c, const char *s, int32_t tier, float size_px) {
     if (c->be.measure) {
         float m = c->be.measure(c->be.impl, s, tier, size_px);
         if (m > 0.0f) return m;
     }
     return velum_text_estimate(s, size_px);
+}
+
+/* A widget's animated position: 0..1 for a switch or slider, an option index for a segmented
+ * control. `fallback` is the settled value, used before the spring exists. */
+static float item_pos(const velum_context_t *c, const velum_item_t *it, float fallback) {
+    if (!c->item_springs || !it || it < c->items || it >= c->items + c->item_total)
+        return fallback;
+    return c->item_springs[it - c->items].x;
+}
+
+/* Tab text and sidebar labels carry focus by colour, so they cross-fade with the indicator
+ * instead of flipping a frame ahead of it. */
+static float near_t(const velum_spring_t *s, int32_t index) {
+    float d = fabsf(s->x - (float)index);
+    return velum_clampf(1.0f - d, 0.0f, 1.0f);
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -196,12 +257,15 @@ static void paint_switch(velum_context_t *c, const velum_item_t *it, int32_t foc
     zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SWITCH, item_index_of(c, it), focus, 0,
              px + (pill_w - zw) * 0.5f, y + (h - zh) * 0.5f, zw, zh,
              VELUM_ZONE_PRIO_PART);
-    velum_color_t bg = velum_color_mix(&off_col, &accent, on_t);
+    velum_color_t bg = velum_color_mix(&off_col, &accent, velum_clampf(on_t, 0.0f, 1.0f));
     rect_fill(c, px, py, pill_w, pill_h, pill_h * 0.5f, bg);
+    /* The thumb is driven by the same spring as the track colour; the small overshoot of the
+     * spring is clamped so the knob never leaves its own pill. */
+    float inert = velum_clampf(on_t, -0.06f, 1.06f);
     float inset = pill_h * 0.11f;
     float knob = pill_h - inset * 2.0f;
     float travel = pill_w - knob - inset * 2.0f;
-    rect_fill(c, px + inset + travel * on_t, py + inset, knob, knob, knob * 0.5f,
+    rect_fill(c, px + inset + travel * inert, py + inset, knob, knob, knob * 0.5f,
               c->theme.text_primary);
 }
 
@@ -216,11 +280,15 @@ static void paint_segmented(velum_context_t *c, const velum_item_t *it, int32_t 
     float inset = 3.0f * s;
     rect_fill(c, x, py, w, ph, ph * 0.5f, t->surface_sunken);
 
+    /* The pill glides between cells and the two labels it passes cross-fade, both driven by the
+     * one spring, so a tap never teleports the selection. */
+    float pos = item_pos(c, it, (float)it->value.i);
+    pos = velum_clampf(pos, 0.0f, (float)n - 1.0f);
     float cell = (w - inset * 2.0f) / (float)n;
     float bh = ph - inset * 2.0f;
     velum_cmd_t *pill = cmd_push(c, VELUM_CMD_RECT);
     if (!pill) return;
-    pill->x = x + inset + (float)it->value.i * cell;
+    pill->x = x + inset + pos * cell;
     pill->y = py + inset;
     pill->w = cell;
     pill->h = bh;
@@ -237,7 +305,8 @@ static void paint_segmented(velum_context_t *c, const velum_item_t *it, int32_t 
         zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SEG_CELL, item_index_of(c, it), focus,
                  (int32_t)i, x + inset + (float)i * cell, zc_y, cell, zc_h,
                  VELUM_ZONE_PRIO_PART);
-        velum_color_t col = (int32_t)i == it->value.i ? t->text_primary : t->text_secondary;
+        float prox = velum_clampf(1.0f - fabsf(pos - (float)i), 0.0f, 1.0f);
+        velum_color_t col = velum_color_mix(&t->text_secondary, &t->text_primary, prox);
         float size = t->type_caption * s;
         text(c, x + inset + (float)i * cell, py + ph * 0.5f - size * 0.52f, cell,
              it->options[i], 2, col, 1);
@@ -376,9 +445,8 @@ static void paint_slider(velum_context_t *c, const velum_item_t *it, int32_t foc
     rect_fill(c, tx, ty, track_w, th, th * 0.5f, t->surface_sunken);
 
     float span = it->max_f - it->min_f;
-    float f = span > 0.0f ? (it->value.f - it->min_f) / span : 0.0f;
-    if (f < 0.0f) f = 0.0f;
-    if (f > 1.0f) f = 1.0f;
+    float def = span > 0.0f ? (it->value.f - it->min_f) / span : 0.0f;
+    float f = velum_clampf(item_pos(c, it, def), 0.0f, 1.0f);
     if (f > 0.0f) rect_fill(c, tx, ty, track_w * f, th, th * 0.5f, t->accent);
 
     float kr = t->slider_knob * s;
@@ -524,8 +592,10 @@ static void paint_panel(velum_context_t *c, const layout_t *L, const velum_theme
 /* Only actions that currently do something are advertised: the root shows the four navigation
  * hints, an option overlay shows select/back (plus paging when it has more than one page), and a
  * modal shows select/back. */
-static void paint_hint_bar(velum_context_t *c, const layout_t *L, const velum_theme_t *t) {
+static void paint_hint_bar(velum_context_t *c, const layout_t *L, const velum_theme_t *t,
+                          float open_t) {
     float s = dp(L);
+    int32_t start = c->cmd_n;
     const char *hints[4];
     int32_t hn = 0;
 
@@ -580,11 +650,20 @@ static void paint_hint_bar(velum_context_t *c, const layout_t *L, const velum_th
         text(c, x, ty, widths[i], hints[i], 2, t->text_secondary, 0);
         x += widths[i] + gap;
     }
+    /* The hint bar belongs to the panel: it rises and fades with the same progress. */
+    cmds_transform(c, start, 0.0f, 0.0f, 1.0f, 0.0f, (1.0f - open_t) * t->button_gap * s,
+                   open_t, 0);
 }
 
-static void paint_toast(velum_context_t *c, const layout_t *L, const velum_theme_t *t) {
-    if (!c->toast[0] || c->toast_until_ns <= c->now_ns) return;
+static void paint_toast(velum_context_t *c, const layout_t *L, const velum_theme_t *t,
+                        float open_t) {
+    /* The string is cleared only once the exit spring has settled, so the toast is drawn while
+     * it is still leaving: the gate is the spring, not the deadline. */
+    if (!c->toast[0]) return;
+    float tt = velum_clampf(c->toast_y.x, 0.0f, 1.0f);
+    if (tt <= VELUM_ANIM_SNAP) return;
     float s = dp(L);
+    int32_t start = c->cmd_n;
     float size = t->type_body * s;
     float tw = measure(c, c->toast, 1, size) + t->pad_x * s * 1.5f;
     float maxw = L->W - 2.0f * (L->ins_l + t->pad_x * s);
@@ -604,6 +683,9 @@ static void paint_toast(velum_context_t *c, const layout_t *L, const velum_theme
     text(c, tx + t->pad_x * s * 0.75f, ty + th * 0.5f - size * 0.52f,
          tw - t->pad_x * s * 1.5f, c->toast, 1,
          c->toast_error ? t->danger : t->text_primary, 1);
+    /* It rises into place from just below its slot and fades with the same spring. */
+    cmds_transform(c, start, tx + tw * 0.5f, ty + th * 0.5f, 0.96f + 0.04f * tt, 0.0f,
+                   (1.0f - tt) * t->pad_y * s * 0.67f, tt * open_t, 0);
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -627,7 +709,7 @@ static int32_t plan_rows(velum_context_t *c, const layout_t *L, const velum_them
     for (int32_t i = 0; i < 128; ++i) {
         const velum_item_t *it = visible_item(c, c->page, i);
         if (!it) break;
-        float rh = row_h_for(t, it) * s;
+        float rh = velum_row_h_dp(t, it) * s;
         if (i == c->item) { *focus_y = y; *focus_h = rh; }
         if (n < cap) {
             out[n].vis_index = i;
@@ -673,6 +755,44 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
     c->row_ticker_pending = 0;
     c->row_ticker_active = 0;
 
+    /* One focus pill, drawn under every row and spring-followed in the list's own coordinates.
+     * It is placed here rather than per row so a focus change glides instead of cutting, and it
+     * is emitted before the first row so it never lands on top of a widget. */
+    int32_t have_pill = 0;
+    if (c->overlay == 0 && n > 0) {
+        /* A page, schema or visibility change moves the rows under the pill; keep the target in
+         * sync so the spring follows the row it should be on. The first frame after such a swap
+         * has no rect to glide from, so it is placed rather than animated. */
+        float ty = 0.0f, th = 0.0f;
+        if (velum_focus_rect_dp(c, &ty, &th)) {
+            if (!c->focus_valid) {
+                velum_spring_snap(&c->focus_y, ty);
+                velum_spring_snap(&c->focus_h, th);
+                c->focus_valid = 1;
+            } else if (fabsf(ty - c->focus_y.target) > 0.01f ||
+                       fabsf(th - c->focus_h.target) > 0.01f) {
+                velum_spring_set(&c->focus_y, ty);
+                velum_spring_set(&c->focus_h, th);
+            }
+            have_pill = 1;
+        }
+        if (have_pill) {
+            float pill_y = L->content_y + c->focus_y.x * s - L->scroll - t->focus_pad_y * s;
+            float pill_h = c->focus_h.x * s + t->focus_pad_y * 2.0f * s;
+            velum_cmd_t *pill = cmd_push(c, VELUM_CMD_RECT);
+            if (pill) {
+                pill->x = cx - t->focus_pad_x * s;
+                pill->y = pill_y;
+                pill->w = cw + t->focus_pad_x * 2.0f * s;
+                pill->h = pill_h;
+                pill->radius = t->radius_row * s;
+                pill->fill = t->accent_soft;
+                pill->fill2 = t->accent_soft;
+                border(pill, t->accent, t->glow_width * s * 0.55f);
+            }
+        }
+    }
+
     for (int32_t i = 0; i < n; ++i) {
         const rowplan_t *p = &rows[i];
         const velum_item_t *it = p->it;
@@ -681,19 +801,6 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
         if (y + rh < L->content_y - rh || y > L->content_y + L->content_h + rh) continue;
 
         int32_t focused = (p->vis_index == c->item && c->overlay == 0);
-        if (focused) {
-            velum_cmd_t *pill = cmd_push(c, VELUM_CMD_RECT);
-            if (pill) {
-                pill->x = cx - t->focus_pad_x * s;
-                pill->y = y - t->focus_pad_y * s;
-                pill->w = cw + t->focus_pad_x * 2.0f * s;
-                pill->h = rh + t->focus_pad_y * 2.0f * s;
-                pill->radius = t->radius_row * s;
-                pill->fill = t->accent_soft;
-                pill->fill2 = t->accent_soft;
-                border(pill, t->accent, t->glow_width * s * 0.55f);
-            }
-        }
 
         velum_color_t label_col = it->disabled ? t->text_disabled : t->text_primary;
         float body = t->type_body * s;
@@ -770,11 +877,12 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
         }
 
         switch (it->kind) {
-            case VELUM_ITEM_SWITCH:
-                paint_switch(c, it, p->vis_index, wx, y, right_w, rh,
-                             it->value.i ? 1.0f : 0.0f, t->surface_sunken,
+            case VELUM_ITEM_SWITCH: {
+                float on_t = item_pos(c, it, it->value.i ? 1.0f : 0.0f);
+                paint_switch(c, it, p->vis_index, wx, y, right_w, rh, on_t, t->surface_sunken,
                              it->disabled ? t->text_disabled : t->accent, s);
                 break;
+            }
             case VELUM_ITEM_SEGMENTED:
                 if (select_form)
                     paint_select_value(c, L, it, wx, y, right_w, rh, body, t, s, focused,
@@ -855,27 +963,32 @@ static void layout_drawer(velum_context_t *c, layout_t *L, const velum_theme_t *
     L->w = total_w;
     L->h = L->H - L->ins_t - L->ins_b - pad * 1.2f;
     if (L->h > t->drawer_max_h * s) L->h = t->drawer_max_h * s;
-    L->x = L->ins_l + pad * 0.6f - (1.0f - open_t) * (total_w * 0.45f);
+    /* The panel is laid out where it belongs and slid into place by the final transform, so hit
+     * zones and the hit-test rect never move with the animation. */
+    L->x = L->ins_l + pad * 0.6f;
     L->y = L->ins_t + pad * 0.6f;
 
     c->panel_x = L->x; c->panel_y = L->y; c->panel_w = L->w; c->panel_h = L->h;
 
+    int32_t panel_start = c->cmd_n;
     paint_panel(c, L, t, open_t, 0);
 
-    /* Category rail along the panel's left edge. */
+    /* Category rail along the panel's left edge. The indicator is one rect that follows the
+     * page spring, and the labels cross-fade with it instead of flipping a frame ahead. */
     float ry = L->y + pad * 2.0f;
     float rh = t->rail_row_h * s;
     float rstep = rh + t->row_gap * s * 0.6f;
 
     if (c->page_count > 0) {
-        float bar_y = ry + (float)c->page * rstep;
+        float bar_y = ry + c->tab_anim.x * rstep;
         rect_fill(c, L->x + 5.0f * s, bar_y + rh * 0.18f, 3.0f * s, rh * 0.64f, 1.5f * s,
                   t->accent);
     }
     for (uint32_t p = 0; p < c->page_count && p < 16; ++p) {
         const char *g = (c->pages[p].glyph && *c->pages[p].glyph) ? c->pages[p].glyph
                                                                  : c->pages[p].title;
-        velum_color_t col = (int32_t)p == c->page ? t->text_primary : t->text_disabled;
+        velum_color_t col = velum_color_mix(&t->text_disabled, &t->text_primary,
+                                            near_t(&c->tab_anim, (int32_t)p));
         float size = t->type_body * s;
         float tab_y = ry + (float)p * rstep;
         text(c, L->x, tab_y + rh * 0.5f - size * 0.52f, rail, g, 1, col, 1);
@@ -909,7 +1022,14 @@ static void layout_drawer(velum_context_t *c, layout_t *L, const velum_theme_t *
 
     float page_title_y = hy + head_h + pad * 0.72f;
     const char *pt = c->page_count ? c->pages[c->page].title : "";
+    /* The page title and its rows enter from the direction of travel; the rows are transformed
+     * inside their own clip, so the viewport itself does not move. */
+    float page_t = velum_clampf(c->page_anim.x, 0.0f, 1.0f);
+    float page_dy = (1.0f - page_t) * (float)c->page_dir * t->button_gap * s;
+    float page_a = 0.15f + 0.85f * page_t;
+    int32_t title_start = c->cmd_n;
     text(c, L->content_x, page_title_y, L->content_w, pt, 2, t->accent, 0);
+    cmds_transform(c, title_start, 0.0f, 0.0f, 1.0f, 0.0f, page_dy, page_a, 0);
 
     L->content_y = page_title_y + t->type_caption * s * 2.1f;
     L->content_h = L->y + L->h - pad * 0.9f - L->content_y;
@@ -924,10 +1044,17 @@ static void layout_drawer(velum_context_t *c, layout_t *L, const velum_theme_t *
     /* The viewport must clear the focus pill's own pad and ring, or the first and last row
      * lose their top/bottom edge to the scissor. */
     clip_content_push(c, L, t);
+    int32_t rows_start = c->cmd_n;
     draw_rows(c, L, t, rows, n);
+    cmds_transform(c, rows_start, 0.0f, 0.0f, 1.0f, 0.0f, page_dy, page_a, 0);
     clip_pop(c);
 
     draw_scrollbar(c, L, t, total_h);
+
+    /* The whole drawer enters and leaves as one: it slides in from the left edge and fades with
+     * the same progress that drives the glass and the dim. */
+    cmds_transform(c, panel_start, 0.0f, 0.0f, 1.0f,
+                   -(1.0f - open_t) * (total_w * 0.35f), 0.0f, open_t, 0);
 }
 
 static void layout_card(velum_context_t *c, layout_t *L, const velum_theme_t *t, float open_t) {
@@ -943,11 +1070,13 @@ static void layout_card(velum_context_t *c, layout_t *L, const velum_theme_t *t,
     L->w = cw;
     L->h = chh;
     L->x = L->ins_l + (L->W - L->ins_l - L->ins_r - cw) * 0.5f;
-    L->y = L->ins_t + (L->H - L->ins_t - L->ins_b - chh) * 0.5f
-           - (1.0f - open_t) * pad * 1.1f;
+    /* Laid out settled and placed by the final transform: hit zones and the hit-test rect stay
+     * where the card ends up, never where it currently is mid-animation. */
+    L->y = L->ins_t + (L->H - L->ins_t - L->ins_b - chh) * 0.5f;
 
     c->panel_x = L->x; c->panel_y = L->y; c->panel_w = L->w; c->panel_h = L->h;
 
+    int32_t panel_start = c->cmd_n;
     paint_panel(c, L, t, open_t, 0);
 
     float side_w = t->card_side_w * s;
@@ -963,15 +1092,20 @@ static void layout_card(velum_context_t *c, layout_t *L, const velum_theme_t *t,
     float rh = t->card_side_row_h * s;
     float rstep = rh + t->row_gap * s * 0.5f;
 
+    /* One active pill and one accent bar, following the page spring, so a category change
+     * glides instead of cutting. The labels cross-fade with it. */
+    if (c->page_count > 0) {
+        float ry = ry0 + c->tab_anim.x * rstep;
+        rect_fill(c, sx - pad * 0.3f, ry, side_w - pad * 0.2f, rh, t->radius_row * s,
+                  t->surface_raised);
+        rect_fill(c, sx - pad * 0.3f, ry + rh * 0.18f, 3.0f * s, rh * 0.64f, 1.5f * s,
+                  t->accent);
+    }
+
     for (uint32_t p = 0; p < c->page_count && p < 16; ++p) {
         float ry = ry0 + (float)p * rstep;
-        if ((int32_t)p == c->page) {
-            rect_fill(c, sx - pad * 0.3f, ry, side_w - pad * 0.2f, rh, t->radius_row * s,
-                      t->surface_raised);
-            rect_fill(c, sx - pad * 0.3f, ry + rh * 0.18f, 3.0f * s, rh * 0.64f, 1.5f * s,
-                      t->accent);
-        }
-        velum_color_t col = (int32_t)p == c->page ? t->text_primary : t->text_secondary;
+        velum_color_t col = velum_color_mix(&t->text_secondary, &t->text_primary,
+                                            near_t(&c->tab_anim, (int32_t)p));
         float size = t->type_body * s;
         text(c, sx + pad * 0.32f, ry + rh * 0.5f - size * 0.52f, side_w - pad * 0.8f,
              c->pages[p].title, 1, col, 0);
@@ -994,7 +1128,12 @@ static void layout_card(velum_context_t *c, layout_t *L, const velum_theme_t *t,
     L->content_w = L->x + L->w - pad * 0.9f - L->content_x;
 
     const char *pt = c->page_count ? c->pages[c->page].title : "";
+    float page_t = velum_clampf(c->page_anim.x, 0.0f, 1.0f);
+    float page_dy = (1.0f - page_t) * (float)c->page_dir * t->button_gap * s;
+    float page_a = 0.15f + 0.85f * page_t;
+    int32_t title_start = c->cmd_n;
     text(c, L->content_x, sy, L->content_w, pt, 0, t->text_primary, 0);
+    cmds_transform(c, title_start, 0.0f, 0.0f, 1.0f, 0.0f, page_dy, page_a, 0);
 
     L->content_y = sy + t->type_title * s * 1.9f;
     L->content_h = L->y + L->h - pad * 0.9f - L->content_y;
@@ -1007,26 +1146,54 @@ static void layout_card(velum_context_t *c, layout_t *L, const velum_theme_t *t,
     L->scroll = c->scroll.x;
 
     clip_content_push(c, L, t);
+    int32_t rows_start = c->cmd_n;
     draw_rows(c, L, t, rows, n);
+    cmds_transform(c, rows_start, 0.0f, 0.0f, 1.0f, 0.0f, page_dy, page_a, 0);
     clip_pop(c);
 
     draw_scrollbar(c, L, t, total_h);
+
+    /* The card rises a little and scales up from 0.96 about its own centre while it fades in.
+     * The content clip is scaled with it, so nothing is cut at the edges. */
+    cmds_transform(c, panel_start, L->x + L->w * 0.5f, L->y + L->h * 0.5f,
+                   0.96f + 0.04f * open_t, 0.0f, (1.0f - open_t) * pad * 0.75f,
+                   open_t, 1);
 }
 
 /* ------------------------------------------------------------------------------------------ */
 /* Overlays                                                                                    */
 
-static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_theme_t *t) {
+static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_theme_t *t,
+                           float open_t) {
     float s = dp(L);
     float pad = t->pad_x * s;
-    const velum_item_t *it = visible_item(c, c->page, c->item);
+    /* A closing surface is drawn from its own snapshot and is visual only: it registers no hit
+     * zones and never moves the hit-test rect, so the root list underneath is interactive from
+     * the frame the state returned. */
+    int32_t interactive = (c->overlay != 0);
+    int32_t kind = interactive ? c->overlay : c->overlay_closing;
+    float ot = velum_clampf(c->overlay_anim.x, 0.0f, 1.0f);
+    if (kind == 0) return;
+    if (!interactive && ot <= VELUM_ANIM_SNAP) return;
+
+    const velum_item_t *it = NULL;
+    if (interactive) {
+        it = visible_item(c, c->page, c->item);
+    } else if (c->overlay_closing_item >= 0 &&
+               (uint32_t)c->overlay_closing_item < c->item_total) {
+        it = &c->items[c->overlay_closing_item];
+    }
     if (!it) return;
 
-    rect_fill(c, 0, 0, L->W, L->H, 0.0f, t->bg_dim);
+    int32_t cur_sel = interactive ? c->overlay_sel : c->overlay_closing_sel;
+    int32_t cur_page = interactive ? c->overlay_page : c->overlay_closing_page;
+
+    rect_fill(c, 0, 0, L->W, L->H, 0.0f, velum_color_mul_a(&t->bg_dim, ot * open_t));
 
     layout_t M = *L;
+    int32_t panel_start = c->cmd_n;
 
-    if (c->overlay == 2) {
+    if (kind == 2) {
         float mw = t->modal_w * s;
         float avail = L->W - 2.0f * (L->ins_l + pad);
         if (mw > avail) mw = avail;
@@ -1074,26 +1241,27 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
         float by = M.y + M.h - pad * 0.8f - bh;
         velum_color_t dark_ink = t->toast_bg;
         dark_ink.a = 1.0f;
+        /* The selection is one spring, so the two buttons cross-fade towards and away from it
+         * instead of swapping colour in a single frame. At rest each endpoint is exact. */
+        float sel_t = velum_clampf(c->overlay_sel_anim.x, 0.0f, 1.0f);
 
         for (int32_t i = 0; i < 2; ++i) {
             float bx = M.x + pad * 0.8f + (float)i * (bw + gap);
-            int32_t sel = (c->overlay_sel == i);
-            zone_add(c, VELUM_SURFACE_MODAL, VELUM_ZONE_MODAL_BUTTON, item_index_of(c, it),
-                     -1, i, bx, by, bw, bh, VELUM_ZONE_PRIO_ROW);
-            velum_color_t fill = t->surface_sunken;
-            velum_color_t edge = t->hairline;
-            velum_color_t tc = t->text_secondary;
-
+            if (interactive)
+                zone_add(c, VELUM_SURFACE_MODAL, VELUM_ZONE_MODAL_BUTTON,
+                         item_index_of(c, it), -1, i, bx, by, bw, bh, VELUM_ZONE_PRIO_ROW);
+            velum_color_t fill, edge, tc;
             if (i == 0) {
-                if (sel) {
-                    fill = t->accent_soft;
-                    edge = t->accent;
-                    tc = t->text_primary;
-                }
+                float k = 1.0f - sel_t;
+                fill = velum_color_mix(&t->surface_sunken, &t->accent_soft, k);
+                edge = velum_color_mix(&t->hairline, &t->accent, k);
+                tc = velum_color_mix(&t->text_secondary, &t->text_primary, k);
             } else {
                 velum_color_t ccol = it->confirm_destructive ? t->danger : t->accent;
-                if (sel) { fill = ccol; edge = t->hairline_strong; tc = dark_ink; }
-                else { fill = t->surface_sunken; edge = velum_color_mul_a(&ccol, 0.45f); tc = ccol; }
+                velum_color_t outline = velum_color_mul_a(&ccol, 0.45f);
+                fill = velum_color_mix(&t->surface_sunken, &ccol, sel_t);
+                edge = velum_color_mix(&outline, &t->hairline_strong, sel_t);
+                tc = velum_color_mix(&ccol, &dark_ink, sel_t);
             }
 
             velum_cmd_t *k = cmd_push(c, VELUM_CMD_RECT);
@@ -1106,16 +1274,24 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
             float size = t->type_body * s;
             text(c, bx, by + bh * 0.5f - size * 0.52f, bw, labels[i], 1, tc, 1);
         }
-        c->panel_x = M.x; c->panel_y = M.y; c->panel_w = M.w; c->panel_h = M.h;
+        if (interactive) {
+            c->panel_x = M.x; c->panel_y = M.y; c->panel_w = M.w; c->panel_h = M.h;
+        }
+        cmds_transform(c, panel_start, M.x + M.w * 0.5f, M.y + M.h * 0.5f,
+                       0.94f + 0.06f * ot, 0.0f, (1.0f - ot) * t->row_gap * s,
+                       ot * open_t, 1);
         return;
     }
 
     uint32_t n = it->option_count;
     if (n == 0) return;
     /* The layout is authoritative for the ticker: a selected row that fits clears it, an
-     * overflowing one keeps it pending (dwell) or active (scrolling). */
-    c->ticker_pending = 0;
-    c->ticker_active = 0;
+     * overflowing one keeps it pending (dwell) or active (scrolling). A closing surface owns no
+     * ticker, so it can never keep a frame alive after the state returned. */
+    if (interactive) {
+        c->ticker_pending = 0;
+        c->ticker_active = 0;
+    }
     uint32_t page_size = velum_option_page_size(it);
     uint32_t pages = (n + page_size - 1u) / page_size;
     int32_t show_pager = pages > 1u;
@@ -1135,10 +1311,22 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
     M.w = lw; M.h = panel_h;
     M.x = L->ins_l + (L->W - L->ins_l - L->ins_r - lw) * 0.5f;
     M.y = L->ins_t + (L->H - L->ins_t - L->ins_b - panel_h) * 0.5f;
-    paint_panel(c, &M, t, 1.0f, 1);
+    paint_panel(c, &M, t, ot, 1);
 
-    uint32_t first = (uint32_t)c->overlay_page * page_size;
+    uint32_t first = (uint32_t)cur_page * page_size;
     if (first >= n) first = 0;
+
+    /* The selection highlight is one rect that follows the selection spring, so moving the
+     * selection glides instead of cutting. It stays inside the page being drawn. */
+    uint32_t page_rows = 0;
+    for (uint32_t i = 0; i < page_size && first + i < n; ++i) ++page_rows;
+    {
+        float sel_row = velum_clampf(c->overlay_sel_anim.x, 0.0f,
+                                     page_rows > 0u ? (float)page_rows - 1.0f : 0.0f);
+        float hy = M.y + pad * 0.75f + sel_row * row_h;
+        rect_fill(c, M.x + pad * 0.5f, hy, M.w - pad, row_h, t->radius_row * s,
+                  t->accent_soft);
+    }
 
     /* The check owns a gutter inside the right border; the label column stops short of it. */
     float check_size = t->type_body * s;
@@ -1148,25 +1336,25 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
     float text_x = M.x + pad * 0.7f;
     float text_w = check_x - text_x - 8.0f * s;
     if (text_w < 20.0f * s) text_w = 20.0f * s;
+    int32_t list_start = c->cmd_n;
 
     for (uint32_t i = 0; i < page_size && first + i < n; ++i) {
         uint32_t idx = first + i;
         float ry = M.y + pad * 0.75f + (float)i * row_h;
-        int32_t sel = ((int32_t)idx == c->overlay_sel);
+        int32_t sel = ((int32_t)idx == cur_sel);
         int32_t current = (it->value.i == (int32_t)idx);
-        zone_add(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW, item_index_of(c, it),
-                 -1, (int32_t)idx, M.x + pad * 0.5f, ry, M.w - pad, row_h,
-                 VELUM_ZONE_PRIO_ROW);
+        if (interactive)
+            zone_add(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW, item_index_of(c, it),
+                     -1, (int32_t)idx, M.x + pad * 0.5f, ry, M.w - pad, row_h,
+                     VELUM_ZONE_PRIO_ROW);
 
-        if (sel) rect_fill(c, M.x + pad * 0.5f, ry, M.w - pad, row_h, t->radius_row * s,
-                           t->accent_soft);
         float size = t->type_body * s;
         velum_color_t col = current ? t->text_primary : t->text_secondary;
         float ty = ry + row_h * 0.5f - size * 0.52f;
         const char *option = it->options[idx];
         int32_t ticking = 0;
 
-        if (sel) {
+        if (sel && interactive) {
             float full_w = measure(c, option, 1, size);
             if (full_w > text_w + 0.5f) {
                 c->ticker_pending = 1;
@@ -1202,12 +1390,21 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
                  "\xE2\x9C\x93", 1, t->accent, 0);
     }
 
+    /* A page change slides the rows in from the direction of travel and fades them up. The
+     * highlight is left out: the selection was already placed on the entering page's first row,
+     * so letting it slide as well would show it crossing rows it is not on. */
+    {
+        float op_t = velum_clampf(c->overlay_page_anim.x, 0.0f, 1.0f);
+        float dx = (1.0f - op_t) * (float)c->overlay_page_dir * t->pad_x * s * 0.6f;
+        cmds_transform(c, list_start, 0.0f, 0.0f, 1.0f, dx, 0.0f, 0.15f + 0.85f * op_t, 0);
+    }
+
     /* A multi-page list always explains itself: ‹ n / m ›, with L2/R2 named in the hint bar.
      * DROPDOWN auto-pages above eight options, so it gets the same footer as PAGED_LIST. */
     if (show_pager) {
         char buf[32];
         snprintf(buf, sizeof buf, velum_str(c, VELUM_STR_COUNTER_FMT),
-                 c->overlay_page + 1, (int32_t)pages);
+                 cur_page + 1, (int32_t)pages);
         const char *larr = "\xE2\x80\xB9";   /* ‹ */
         const char *rarr = "\xE2\x80\xBA";   /* › */
         float cap = t->type_caption * s;
@@ -1218,9 +1415,8 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
         float total = wl + agap + wn + agap + wr;
         float fx = M.x + (M.w - total) * 0.5f;
         float fy = M.y + M.h - pager_h + pager_h * 0.5f - cap * 0.52f;
-        velum_color_t lc = c->overlay_page > 0 ? t->accent : t->text_disabled;
-        velum_color_t rc = (uint32_t)(c->overlay_page + 1) < pages ? t->accent
-                                                                  : t->text_disabled;
+        velum_color_t lc = cur_page > 0 ? t->accent : t->text_disabled;
+        velum_color_t rc = (uint32_t)(cur_page + 1) < pages ? t->accent : t->text_disabled;
         float touch = VELUM_TOUCH_MIN_DP * s;
         float pzh = pager_h > touch ? pager_h : touch;
         float pzy = M.y + M.h - pzh;
@@ -1229,16 +1425,26 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
         /* Extend each arrow outward from the counter so the two targets never overlap. */
         float prev_x = fx + wl - pw;
         float next_x = fx + wl + agap + wn + agap;
-        zone_add(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_PAGER_PREV, item_index_of(c, it),
-                 -1, 0, prev_x, pzy, pw, pzh, VELUM_ZONE_PRIO_PART);
-        zone_add(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_PAGER_NEXT, item_index_of(c, it),
-                 -1, 1, next_x, pzy, nw, pzh, VELUM_ZONE_PRIO_PART);
+        if (interactive) {
+            zone_add(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_PAGER_PREV, item_index_of(c, it),
+                     -1, 0, prev_x, pzy, pw, pzh, VELUM_ZONE_PRIO_PART);
+            zone_add(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_PAGER_NEXT, item_index_of(c, it),
+                     -1, 1, next_x, pzy, nw, pzh, VELUM_ZONE_PRIO_PART);
+        }
         text(c, fx, fy, wl, larr, 2, lc, 0);
         text(c, fx + wl + agap, fy, wn, buf, 2, t->text_secondary, 1);
         text(c, fx + wl + agap + wn + agap, fy, wr, rarr, 2, rc, 0);
     }
 
-    c->panel_x = M.x; c->panel_y = M.y; c->panel_w = M.w; c->panel_h = M.h;
+    if (interactive) {
+        c->panel_x = M.x; c->panel_y = M.y; c->panel_w = M.w; c->panel_h = M.h;
+    }
+
+    /* The surface scales up from 0.94 and fades in, and the same progress runs it back out on
+     * close. The clip is scaled with it so nothing is cut at the panel edge. */
+    cmds_transform(c, panel_start, M.x + M.w * 0.5f, M.y + M.h * 0.5f,
+                   0.94f + 0.06f * ot, 0.0f, (1.0f - ot) * t->row_gap * s,
+                   ot * open_t, 1);
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -1261,12 +1467,13 @@ void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi) {
     c->ui_scale = L.s;
     L.ins_l = c->ins_l; L.ins_t = c->ins_t; L.ins_r = c->ins_r; L.ins_b = c->ins_b;
 
-    /* The backdrop command first: dim, vignette and the blurred frame. */
+    /* The backdrop command first: dim, vignette and the blurred frame. All three ramp with the
+     * panel, so the frozen frame is not dimmed a frame before the panel exists. */
     velum_cmd_t *bd = cmd_push(c, VELUM_CMD_BACKDROP);
     if (bd) {
         bd->x = 0; bd->y = 0; bd->w = L.W; bd->h = L.H;
-        bd->fill = t->bg_dim;
-        bd->border = t->bg_vignette;
+        bd->fill = velum_color_mul_a(&t->bg_dim, open_t);
+        bd->border = velum_color_mul_a(&t->bg_vignette, open_t);
         bd->glass = open_t;
     }
 
@@ -1274,10 +1481,12 @@ void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi) {
     else layout_drawer(c, &L, t, open_t);
 
     /* The overlay scrim covers the panel, so the overlay, the hint bar and the toast are all
-     * drawn above it. The hint bar adapts to the surface that is actually active. */
-    if (c->overlay != 0) layout_overlay(c, &L, t);
-    paint_hint_bar(c, &L, t);
-    paint_toast(c, &L, t);
+     * drawn above it. The hint bar adapts to the surface that is actually active. A surface that
+     * is already closed keeps drawing while it fades out: it is visual only, so the root list
+     * underneath is interactive from the frame the state returned. */
+    if (c->overlay != 0 || c->overlay_closing != 0) layout_overlay(c, &L, t, open_t);
+    paint_hint_bar(c, &L, t, open_t);
+    paint_toast(c, &L, t, open_t);
 }
 
 /* ------------------------------------------------------------------------------------------ */

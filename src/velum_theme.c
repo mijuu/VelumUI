@@ -150,6 +150,10 @@ static void theme_common(velum_theme_t *t) {
     t->scroll_over_delay = 0.15f;
     t->omega_scroll_band = 14.0f;
     t->zeta_scroll_band = 0.90f;
+    t->omega_toast = 26.0f;
+    t->zeta_toast = 0.95f;
+    t->omega_modal = 28.0f;
+    t->zeta_modal = 0.95f;
 
     t->bg_vignette = velum_color_srgb(0, 0, 0, 0.35f);
     t->hairline = velum_color_srgb(255, 255, 255, 0.11f);
@@ -238,6 +242,10 @@ void velum_theme_complete(velum_theme_t *t) {
     if (!(t->scroll_over_delay > 0.0f)) t->scroll_over_delay = d.scroll_over_delay;
     if (!(t->omega_scroll_band > 0.0f)) t->omega_scroll_band = d.omega_scroll_band;
     if (!(t->zeta_scroll_band  > 0.0f)) t->zeta_scroll_band  = d.zeta_scroll_band;
+    if (!(t->omega_toast > 0.0f)) t->omega_toast = d.omega_toast;
+    if (!(t->zeta_toast  > 0.0f)) t->zeta_toast  = d.zeta_toast;
+    if (!(t->omega_modal > 0.0f)) t->omega_modal = d.omega_modal;
+    if (!(t->zeta_modal  > 0.0f)) t->zeta_modal  = d.zeta_modal;
 
     t->struct_size = (uint32_t)sizeof *t;
 }

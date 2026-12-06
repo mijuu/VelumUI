@@ -1373,6 +1373,7 @@ static void test_overlay_gutter_and_pager(void) {
     CHECK(c->overlay == 1, "A must open the paged list overlay");
     CHECK(c->overlay_page == 1, "the overlay must open on the current value's page, page=%d",
           c->overlay_page);
+    advance_ms(c, 500);   /* the enter spring settles in ~340 ms; glyphs and arrows are at rest */
     render_null(c, 2400, 1080);
 
     const velum_cmd_t *counter = find_text_cmd(c, "2 / 2", 2);
@@ -1429,6 +1430,7 @@ static void test_overlay_gutter_and_pager(void) {
     /* L2/R2 page; the selection follows the page. */
     pad(c, VELUM_BTN_L2); pad(c, 0);
     CHECK(c->overlay_page == 0 && c->overlay_sel == 0, "L2 must page back to the first page");
+    advance_ms(c, 500);   /* let the page transition settle before reading its colours */
     render_null(c, 2400, 1080);
     larr = find_text_cmd(c, "\xE2\x80\xB9", 2);
     rarr = find_text_cmd(c, "\xE2\x80\xBA", 2);
@@ -1577,6 +1579,9 @@ static void test_overlay_ticker(void) {
     c->item = 0;
     pad(c, VELUM_BTN_A); pad(c, 0);
     CHECK(c->overlay == 1, "the long list must be open");
+    /* The surface enters over ~340 ms; the row must be at its settled place and scale before
+     * the dwell is measured, so `base_x` describes the text's resting position. */
+    advance_ms(c, 400);
     render_null(c, 1920, 1080);
 
     /* Pending during the dwell; the text still takes the ellipsis path. */
@@ -1592,7 +1597,7 @@ static void test_overlay_ticker(void) {
           "the selected option must actually overflow its column");
     CHECK(API()->want_frame(c, g_now), "the dwell must keep frames coming");
 
-    advance_ms(c, 300);
+    advance_ms(c, 200);   /* total 600 ms: inside the 0.7 s dwell */
     render_null(c, 1920, 1080);
     CHECK(c->ticker_pending == 1 && c->ticker_active == 0, "before the dwell only pending is set");
     mn = collect_text_cmds(c, k_tick3[0], 1, m, 8);
@@ -1600,7 +1605,7 @@ static void test_overlay_ticker(void) {
     CHECK(base->x == base_x && base->max_w == base_w,
           "before the dwell the text must not move or lose its ellipsis");
 
-    advance_ms(c, 500);   /* past 0.7 s */
+    advance_ms(c, 250);   /* past 0.7 s */
     render_null(c, 1920, 1080);
     CHECK(c->ticker_pending == 1 && c->ticker_active == 1,
           "after the dwell the ticker must be active (pending=%d active=%d)",
@@ -1673,6 +1678,7 @@ static void test_overlay_ticker(void) {
     pad(c, VELUM_BTN_DOWN); pad(c, 0);
     pad(c, VELUM_BTN_DOWN); pad(c, 0);
     CHECK(c->overlay_sel == 2, "the short option must be selected");
+    advance_ms(c, 500);   /* settle the selection glide before asserting 0 fps idle */
     render_null(c, 1920, 1080);
     CHECK(c->ticker_pending == 0 && c->ticker_active == 0,
           "a fitting option must not arm the ticker");
@@ -2743,7 +2749,7 @@ static void test_gamepad_type_preserves_state(void) {
     pad(c, 0);
     pad(c, VELUM_BTN_A);   /* open the Filter dropdown */
     pad(c, 0);
-    advance_ms(c, 400);
+    advance_ms(c, 650);   /* three focus moves plus the overlay enter must settle */
     render_null(c, 1920, 1080);
     CHECK(c->overlay == 1, "the dropdown must be open before the swap, overlay=%d", c->overlay);
 
@@ -3112,11 +3118,375 @@ static void test_scroll_clamped(void) {
     API()->destroy(c);
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* Motion                                                                                      */
+
+/* A normalized spring must travel visibly before it settles. The dp rest band (0.25) would
+ * snap a 0..1 channel almost immediately, which is why unit springs carry their own band. */
+static void test_unit_spring_precision(void) {
+    velum_spring_t s;
+    velum_spring_init_unit(&s, 26.0f, 0.95f, 0.0f);
+    velum_spring_set(&s, 1.0f);
+    velum_spring_step(&s, 1.0f / 60.0f);
+    CHECK(s.x > 0.02f && s.x < 0.35f,
+          "one 60 Hz step of a unit spring must travel a little, not all the way: x=%.4f", s.x);
+
+    int32_t frames = 1;
+    while (!velum_spring_rest(&s) && frames < 400) { velum_spring_step(&s, 1.0f / 60.0f); ++frames; }
+    CHECK(velum_spring_rest(&s), "the unit spring must settle");
+    CHECK(s.x == 1.0f && s.v == 0.0f, "a settled unit spring must snap to its target exactly");
+    CHECK(frames > 10, "a unit spring must take more than 10 frames to settle, took %d", frames);
+
+    /* A small normalized step (a slider's 0.5 -> 0.55) must animate: the dp band snapped it on
+     * the very first frame, which is exactly what made widgets feel stiff. */
+    velum_spring_init_unit(&s, 32.0f, 0.92f, 0.50f);
+    velum_spring_set(&s, 0.55f);
+    velum_spring_step(&s, 1.0f / 60.0f);
+    CHECK(s.x > 0.50f && s.x < 0.55f,
+          "a 0.05 unit step must still be in flight after one frame, got %.4f", s.x);
+
+    /* The dp band is unchanged, so layout channels keep their old, coarser rest test. */
+    velum_spring_t dp_s;
+    velum_spring_init(&dp_s, 28.0f, 1.0f, 0.0f);
+    velum_spring_set(&dp_s, 0.2f);
+    CHECK(velum_spring_rest(&dp_s), "a dp spring inside a quarter dp is at rest");
+
+    /* The new channels are defaulted like every other spring. */
+    velum_theme_t t;
+    velum_theme_builtin(&t, VELUM_THEME_CONSOLE_OBSIDIAN);
+    CHECK(fabsf(t.omega_toast - 26.0f) < 1e-6f, "omega_toast default is 26, got %.2f", t.omega_toast);
+    CHECK(fabsf(t.zeta_toast - 0.95f) < 1e-6f, "zeta_toast default is 0.95");
+    CHECK(fabsf(t.omega_modal - 28.0f) < 1e-6f, "omega_modal default is 28, got %.2f", t.omega_modal);
+    CHECK(fabsf(t.zeta_modal - 0.95f) < 1e-6f, "zeta_modal default is 0.95");
+}
+
+/* The panel, the frozen frame behind it and the toast all ride one progress channel: none of
+ * them may appear fully formed on the first frame. */
+static void test_panel_and_backdrop_motion(velum_layout_preset_t preset) {
+    velum_context_t *c = make_ctx(preset);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+
+    /* Mid-flight: the dim, the vignette and the glass are all partial, and a card is scaled. */
+    advance_ms(c, 120);
+    render_null(c, 1920, 1080);
+    const velum_cmd_t *bd = &c->cmds[0];
+    CHECK(bd->kind == VELUM_CMD_BACKDROP, "the backdrop must be the first command");
+    CHECK(c->panel.x > 0.05f && c->panel.x < 0.95f,
+          "120 ms into the open the panel must be mid-flight, got %.3f", c->panel.x);
+    CHECK(bd->glass > 0.05f && bd->glass < 0.95f,
+          "the blur mix must ramp with the panel, got %.3f", bd->glass);
+    CHECK(bd->fill.a > 0.0f && bd->fill.a < c->theme.bg_dim.a,
+          "the dim must fade in, got %.3f of %.3f", bd->fill.a, c->theme.bg_dim.a);
+    CHECK(bd->border.a > 0.0f && bd->border.a < c->theme.bg_vignette.a,
+          "the vignette must fade in, got %.3f", bd->border.a);
+
+    if (preset == VELUM_LAYOUT_CARD_CENTER) {
+        const velum_cmd_t *title = find_text_cmd(c, "Graphics", 0);
+        CHECK(title != NULL, "the card page title must be drawn");
+        if (title)
+            CHECK(title->scale > 0.0f && title->scale < 1.0f,
+                  "a card still entering must carry a glyph scale, got %.3f", title->scale);
+    }
+
+    advance_ms(c, 800);
+    render_null(c, 1920, 1080);
+    bd = &c->cmds[0];
+    CHECK(c->panel.x == 1.0f, "the panel must settle fully open, got %.4f", c->panel.x);
+    CHECK(bd->glass == 1.0f, "a settled panel must sample the blur fully, got %.4f", bd->glass);
+    CHECK(color_is(bd->fill, c->theme.bg_dim), "a settled backdrop must use the dim verbatim");
+    CHECK(color_is(bd->border, c->theme.bg_vignette),
+          "a settled backdrop must use the vignette verbatim");
+    if (preset == VELUM_LAYOUT_CARD_CENTER) {
+        const velum_cmd_t *title = find_text_cmd(c, "Graphics", 0);
+        CHECK(title && (title->scale == 0.0f),
+              "a settled card must carry no residual scale, got %.4f",
+              title ? title->scale : -1.0f);
+    }
+    CHECK(!API()->want_frame(c, g_now), "a settled panel must reach 0 fps idle");
+
+    /* Closing is the same channel in reverse: the panel leaves before the state does. */
+    API()->request_close(c, g_now);
+    advance_ms(c, 100);
+    render_null(c, 1920, 1080);
+    CHECK(c->panel.x > 0.0f && c->panel.x < 1.0f,
+          "the close must animate, got %.3f", c->panel.x);
+    bd = &c->cmds[0];
+    CHECK(bd->glass < 1.0f, "the blur must fade out with the panel, got %.3f", bd->glass);
+
+    API()->destroy(c);
+}
+
+/* The focus pill is one rect that glides: moving focus between rows of different heights moves
+ * both its position and its height through intermediate values. */
+static void test_focus_and_tab_motion(void) {
+    static velum_item_t it[3];
+    static velum_page_t pg[2];
+    static velum_schema_t sc;
+    memset(it, 0, sizeof it);
+    item(&it[0], "a", "Plain", VELUM_ITEM_SWITCH);
+    item(&it[1], "b", "With a subtitle", VELUM_ITEM_SWITCH);
+    it[1].subtitle = "and a second line";
+    item(&it[2], "c", "Other page", VELUM_ITEM_SWITCH);
+
+    memset(pg, 0, sizeof pg);
+    pg[0].struct_size = (uint32_t)sizeof pg[0];
+    pg[0].id = "p0"; pg[0].title = "First"; pg[0].items = it; pg[0].item_count = 2;
+    pg[1].struct_size = (uint32_t)sizeof pg[1];
+    pg[1].id = "p1"; pg[1].title = "Second"; pg[1].items = &it[2]; pg[1].item_count = 1;
+    memset(&sc, 0, sizeof sc);
+    sc.struct_size = (uint32_t)sizeof sc;
+    sc.pages = pg; sc.page_count = 2;
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &sc);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+
+    float y0 = c->focus_y.x, h0 = c->focus_h.x;
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    advance_ms(c, 80);
+    CHECK(c->focus_y.x > y0 && c->focus_y.x < c->focus_y.target,
+          "the pill must glide, not cut: y=%.2f (from %.2f to %.2f)",
+          c->focus_y.x, y0, c->focus_y.target);
+    CHECK(c->focus_h.x > h0 - 0.01f && c->focus_h.x < c->focus_h.target,
+          "the pill height must grow with the row: h=%.2f (from %.2f to %.2f)",
+          c->focus_h.x, h0, c->focus_h.target);
+
+    /* Exactly one pill is drawn, and it is the bordered rect under the rows. */
+    render_null(c, 1920, 1080);
+    int32_t pills = 0;
+    for (int32_t i = 0; i < c->cmd_n; ++i)
+        if (c->cmds[i].kind == VELUM_CMD_RECT && c->cmds[i].border_w > 0.0f &&
+            color_is(c->cmds[i].fill, c->theme.accent_soft))
+            ++pills;
+    CHECK(pills == 1, "exactly one focus pill must be drawn, found %d", pills);
+
+    advance_ms(c, 700);
+    CHECK(c->focus_y.x == c->focus_y.target && c->focus_h.x == c->focus_h.target,
+          "the pill must settle on the focused row (y=%.3f h=%.3f)", c->focus_y.x, c->focus_h.x);
+
+    /* The rail indicator and the page content ride their own springs. */
+    pad(c, VELUM_BTN_R1); pad(c, 0);
+    advance_ms(c, 60);
+    CHECK(c->tab_anim.x > 0.0f && c->tab_anim.x < 1.0f,
+          "the rail indicator must glide, got %.3f", c->tab_anim.x);
+    CHECK(c->page_anim.x > 0.0f && c->page_anim.x < 1.0f,
+          "the page content must enter, got %.3f", c->page_anim.x);
+    advance_ms(c, 700);
+    CHECK(c->tab_anim.x == 1.0f && c->page_anim.x == 1.0f, "the page change must settle");
+    render_null(c, 1920, 1080);
+    CHECK(!API()->want_frame(c, g_now), "a settled page change must reach 0 fps idle");
+
+    API()->destroy(c);
+}
+
+/* Widgets animate from their old state: a switch thumb slides, a slider fill grows, a segmented
+ * pill travels. None of them may teleport. */
+static void test_widget_motion(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+
+    CHECK(c->item_springs != NULL, "every item must own a spring");
+    CHECK(c->items[0].value.i == 0, "the switch must start off");
+    velum_spring_t *sw = &c->item_springs[0];
+    CHECK(sw->omega == c->theme.omega_widget && sw->zeta == c->theme.zeta_widget,
+          "an item spring must adopt the widget constants");
+
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);   /* toggle the switch */
+    advance_ms(c, 40);
+    CHECK(sw->x > 0.0f && sw->x < 1.0f,
+          "the switch must animate its thumb, got %.3f", sw->x);
+    advance_ms(c, 700);
+    CHECK(sw->x == 1.0f && sw->target == 1.0f, "the switch must settle on, got %.3f", sw->x);
+
+    /* A slider step is a small normalized move and must still animate. */
+    c->item = 1;
+    velum_spring_t *sl = &c->item_springs[1];
+    float before = sl->x;
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    advance_ms(c, 40);
+    CHECK(sl->x > before && sl->x < sl->target,
+          "the slider fill must grow smoothly (%.4f -> %.4f)", before, sl->x);
+    advance_ms(c, 700);
+    CHECK(sl->x == sl->target, "the slider must settle on its new value");
+
+    /* A segmented control slides its pill from cell to cell. */
+    c->item = 2;
+    velum_spring_t *sg = &c->item_springs[2];
+    float was = sg->x;
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    advance_ms(c, 40);
+    CHECK(sg->x > was && sg->x < sg->target,
+          "the segmented pill must travel (%.3f -> %.3f)", was, sg->x);
+    advance_ms(c, 700);
+    CHECK(sg->x == sg->target, "the segmented pill must settle in the new cell");
+
+    /* A theme swap adopts the new constants on live springs without teleporting them. */
+    velum_theme_t t;
+    API()->theme_preset(&t, VELUM_THEME_HORIZON_SLATE);
+    t.omega_widget = 20.0f;
+    t.omega_modal = 18.0f;
+    t.omega_toast = 16.0f;
+    float keep = sg->x;
+    API()->set_theme(c, &t);
+    CHECK(sg->omega == 20.0f, "set_theme must adopt omega_widget, got %.2f", sg->omega);
+    CHECK(sg->x == keep, "set_theme must not teleport a widget, got %.4f", sg->x);
+    CHECK(c->overlay_anim.omega == 18.0f, "set_theme must adopt omega_modal");
+    CHECK(c->toast_y.omega == 16.0f, "set_theme must adopt omega_toast");
+
+    API()->destroy(c);
+}
+
+/* An overlay and a modal enter and leave on one progress channel. The closing surface is visual
+ * only: the root list is interactive from the frame the state returned. */
+static void test_overlay_and_modal_motion(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+
+    /* List overlay: it grows in and registers its zones at once. */
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);   /* sr -> fps */
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);   /* fps -> filter */
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 1, "A must open the option overlay (item=%d)", c->item);
+    CHECK(c->overlay_anim.x == 0.0f, "the surface must start from nothing");
+    advance_ms(c, 80);
+    render_null(c, 1920, 1080);
+    CHECK(c->overlay_anim.x > 0.0f && c->overlay_anim.x < 1.0f,
+          "the overlay must animate in, got %.3f", c->overlay_anim.x);
+    CHECK(count_zones(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW) > 0,
+          "an entering overlay must already accept input");
+    advance_ms(c, 700);
+    CHECK(c->overlay_anim.x == 1.0f, "the overlay must settle fully open");
+
+    /* Moving the selection glides the highlight instead of cutting. */
+    float sel_from = c->overlay_sel_anim.x;
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    float sel_to = c->overlay_sel_anim.target;
+    CHECK(sel_to > sel_from, "the selection must move forward (%.2f -> %.2f)", sel_from, sel_to);
+    advance_ms(c, 40);
+    CHECK(c->overlay_sel_anim.x > sel_from && c->overlay_sel_anim.x < sel_to,
+          "the overlay highlight must glide, got %.3f (from %.2f to %.2f)",
+          c->overlay_sel_anim.x, sel_from, sel_to);
+    advance_ms(c, 700);
+    CHECK(c->overlay_sel_anim.x == sel_to, "the highlight must settle on its row, got %.3f",
+          c->overlay_sel_anim.x);
+
+    /* Closing keeps the surface on screen while the root becomes interactive at once. */
+    pad(c, VELUM_BTN_B); pad(c, 0);
+    CHECK(c->overlay == 0, "B must pop the overlay immediately");
+    CHECK(c->overlay_closing == 1, "the closing surface must be kept for the fade");
+    advance_ms(c, 80);
+    render_null(c, 1920, 1080);
+    CHECK(c->overlay_anim.x > 0.0f && c->overlay_anim.x < 1.0f,
+          "the overlay must fade out, got %.3f", c->overlay_anim.x);
+    CHECK(count_zones(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW) == 0,
+          "a closing overlay must register no hit zones");
+    CHECK(c->zone_n > 0 && find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, -1, -1) != NULL,
+          "the root list must be interactive while the overlay fades");
+    advance_ms(c, 700);
+    CHECK(c->overlay_closing == 0, "a settled fade must retire the closing surface");
+    CHECK(c->overlay_anim.x == 0.0f, "the fade must end at nothing");
+    render_null(c, 1920, 1080);
+    CHECK(!API()->want_frame(c, g_now), "a retired overlay must reach 0 fps idle");
+
+    /* The confirm modal uses the same channel with its own constants. */
+    pad(c, VELUM_BTN_R1); pad(c, 0);     /* page 0 -> 1 */
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);   /* cheats -> reset all settings */
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 2, "A on a confirming row must open the modal (item=%d)", c->item);
+    advance_ms(c, 80);
+    render_null(c, 1920, 1080);
+    CHECK(c->overlay_anim.x > 0.0f && c->overlay_anim.x < 1.0f,
+          "the modal must animate in, got %.3f", c->overlay_anim.x);
+    CHECK(count_zones(c, VELUM_SURFACE_MODAL, VELUM_ZONE_MODAL_BUTTON) == 2,
+          "the entering modal must expose both buttons");
+    advance_ms(c, 700);
+    CHECK(c->overlay_anim.x == 1.0f, "the modal must settle fully open");
+
+    pad(c, VELUM_BTN_B); pad(c, 0);
+    CHECK(c->overlay == 0 && c->overlay_closing == 2,
+          "B must leave the modal fading out");
+    advance_ms(c, 700);
+    CHECK(c->overlay_closing == 0, "the modal fade must retire");
+    render_null(c, 1920, 1080);
+    CHECK(!API()->want_frame(c, g_now), "a retired modal must reach 0 fps idle");
+
+    API()->destroy(c);
+}
+
+/* The toast enters, dwells and leaves on its own spring; its string survives the fade so no glyph
+ * disappears mid-flight. */
+static void test_toast_motion(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+
+    API()->post_toast(c, "Saved", 0, 1200);
+    CHECK(c->toast_y.x == 0.0f && c->toast_y.target == 1.0f,
+          "a new toast must enter from nothing");
+    advance_ms(c, 60);
+    render_null(c, 1920, 1080);
+    CHECK(c->toast_y.x > 0.0f && c->toast_y.x < 1.0f,
+          "the toast must animate in, got %.3f", c->toast_y.x);
+    CHECK(find_text_cmd(c, "Saved", 1) != NULL, "the toast text must be drawn while it enters");
+    advance_ms(c, 700);
+    CHECK(c->toast_y.x == 1.0f, "the toast must settle fully visible, got %.3f", c->toast_y.x);
+
+    /* Past its deadline it leaves on the same spring, and the string survives the fade. */
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+    CHECK(c->toast_until_ns <= g_now, "the deadline must have passed");
+    CHECK(c->toast[0] != 0, "the string must still exist while the toast fades");
+    CHECK(c->toast_y.x < 1.0f && c->toast_y.x > 0.0f,
+          "the toast must fade out smoothly, got %.3f", c->toast_y.x);
+    CHECK(find_text_cmd(c, "Saved", 1) != NULL, "a fading toast must still be drawn");
+
+    advance_ms(c, 800);
+    CHECK(c->toast[0] == 0, "a settled exit must clear the string");
+    CHECK(c->toast_y.x == 0.0f, "a settled exit must end at nothing");
+    CHECK(!API()->want_frame(c, g_now), "a finished toast must reach 0 fps idle");
+
+    /* Closing the menu takes an active toast with it: nothing may pop back on reopen. */
+    API()->post_toast(c, "Saved", 0, 4000);
+    advance_ms(c, 200);
+    CHECK(c->toast[0] != 0, "the toast must be live before the close");
+    API()->request_close(c, g_now);
+    CHECK(c->toast[0] == 0, "closing must clear the toast");
+    CHECK(c->toast_y.x == 0.0f, "closing must snap the toast out of the way");
+
+    API()->destroy(c);
+}
+
+/* The 0 fps idle contract: a menu that has never animated anything still settles to no frames. */
+static void test_idle_after_open(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 900);
+    render_null(c, 1920, 1080);
+    CHECK(!API()->want_frame(c, g_now), "an idle menu must not want frames");
+    API()->destroy(c);
+}
+
 int main(void) {
     printf("velum core tests\n");
     build_schema();
     test_scroll_clamped();
     test_spring();
+    test_unit_spring_precision();
+    test_idle_after_open();
+    test_panel_and_backdrop_motion(VELUM_LAYOUT_DRAWER_LEFT);
+    test_panel_and_backdrop_motion(VELUM_LAYOUT_CARD_CENTER);
+    test_focus_and_tab_motion();
+    test_widget_motion();
+    test_overlay_and_modal_motion();
+    test_toast_motion();
     test_lifecycle();
     test_focus_and_visibility();
     test_reset_and_restart();

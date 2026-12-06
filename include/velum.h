@@ -117,6 +117,10 @@ typedef struct velum_theme_t {
      * making ordinary list following sluggish. */
     float scroll_over, scroll_resist, scroll_over_delay;
     float omega_scroll_band, zeta_scroll_band;
+
+    /* Toast and overlay/modal enter/exit springs (appended: hosts must recompile). */
+    float omega_toast, zeta_toast;
+    float omega_modal, zeta_modal;
 } velum_theme_t;
 
 /* ---------------------------------------------------------------------------------------------

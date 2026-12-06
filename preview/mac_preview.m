@@ -115,6 +115,7 @@ static str2 S(const char *en, const char *zh) { str2 s = { en, zh }; return s; }
 
 static int g_zh = 0;
 static const char *g_long_labels = NULL;
+static int g_flat_background = -1;   /* -1 = procedural frame, 0..255 = flat grey */
 static const char *T(str2 s) { return g_zh ? s.zh : s.en; }
 
 static velum_item_t g_items[5][8];
@@ -236,6 +237,13 @@ static void build_schema(void) {
         it->confirm_body = T(S("All settings will return to their defaults.",
                               "所有设置将恢复为默认值。"));
         it->confirm_destructive = 1;
+        /* --long swaps in a body that cannot fit one line, to prove the wrapping. */
+        if (g_long_labels) {
+            it->confirm_title = "Reset all settings?";
+            it->confirm_body = "Every graphics, performance and gamepad setting will return "
+                               "to its default value. Imported cheat files are kept. "
+                               "This cannot be undone.";
+        }
 
         it = add_item(4, "about", S("About", "关于"), VELUM_ITEM_ROW);
         it->right_badge = "v0.1";
@@ -286,6 +294,14 @@ static id<MTLTexture> make_game_texture(id<MTLDevice> dev, int w, int h) {
     uint8_t *px = (uint8_t *)malloc((size_t)w * h * 4);
     if (!px) return t;
     make_game_frame(px, w, h);
+    /* A flat backdrop isolates the composited contrast from the frame's own gradients. */
+    if (g_flat_background >= 0) {
+        uint8_t v = (uint8_t)g_flat_background;
+        for (size_t i = 0; i < (size_t)w * h; ++i) {
+            px[i * 4 + 0] = v; px[i * 4 + 1] = v;
+            px[i * 4 + 2] = v; px[i * 4 + 3] = 255;
+        }
+    }
     [t replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h) mipmapLevel:0
            withBytes:px bytesPerRow:(NSUInteger)w * 4];
     free(px);
@@ -699,6 +715,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--dropdown")) o.dropdown = 1;
         else if (!strcmp(argv[i], "--toast")) o.toast = 1;
         else if (!strcmp(argv[i], "--long")) o.long_labels = 1;
+        else if (!strcmp(argv[i], "--flat") && i + 1 < argc) g_flat_background = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) {
             char *s = argv[++i];
             char *x = strchr(s, 'x');

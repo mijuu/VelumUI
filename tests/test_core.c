@@ -354,6 +354,38 @@ static void test_theme_contrast(void) {
     CHECK(ratio >= 7.0f, "text_primary on surface must reach 7:1, got %.2f", ratio);
 }
 
+/* The 7:1 floor has to hold on the *composited* panel, not on the raw token: the shader dims the
+ * frame, blends the panel's translucent fill over it, then draws text on top, all in linear space.
+ * A pure-white game frame is the worst case for a dark panel. */
+static float composite_luminance(const velum_theme_t *t, int white_frame, int raised) {
+    float g = white_frame ? 1.0f : 0.0f;
+    float dim = velum_srgb_to_linear1(t->bg_dim.r);
+    float bg = g + (dim - g) * t->bg_dim.a;         /* backdrop dim */
+    const velum_color_t *s = raised ? &t->surface_raised : &t->surface;
+    float sr = velum_srgb_to_linear1(s->r);
+    return sr * s->a + bg * (1.0f - s->a);          /* src-over, premultiplied */
+}
+
+static void test_contrast_on_composited_panel(void) {
+    const velum_theme_preset_t presets[2] = { VELUM_THEME_CONSOLE_OBSIDIAN,
+                                              VELUM_THEME_HORIZON_SLATE };
+    const char *names[2] = { "obsidian", "slate" };
+
+    for (int i = 0; i < 2; ++i) {
+        velum_theme_t t;
+        velum_theme_builtin(&t, presets[i]);
+        float ink = velum_srgb_to_linear1(t.text_primary.r);
+
+        for (int white = 0; white <= 1; ++white) {
+            float bg = composite_luminance(&t, white, 0);
+            float hi = ink > bg ? ink : bg, lo = ink > bg ? bg : ink;
+            float r = (hi + 0.05f) / (lo + 0.05f);
+            CHECK(r >= 7.0f, "%s: text on panel over a %s frame must reach 7:1, got %.2f",
+                  names[i], white ? "white" : "black", r);
+        }
+    }
+}
+
 /* user_scale used to be applied twice: once onto the theme in ctx_create and once more in the
  * layout. The theme must stay in dp, and the layout must apply viewport scale * user_scale once. */
 static void test_user_scale(void) {
@@ -394,6 +426,344 @@ static void test_user_scale(void) {
         CHECK(fabsf(k->size - expected) < 0.05f, "a body-tier label must be %.2f px, got %.2f", expected, k->size);
     }
     CHECK(seen > 0, "the layout must have emitted body text");
+
+    API()->destroy(c);
+}
+
+/* A confirm body that cannot fit one line must be broken into several, and the modal must grow
+ * to hold them. Without wrapping the text ran under the buttons. */
+
+/* True when `s` is well-formed UTF-8: no truncated sequence, no stray continuation byte. */
+static int utf8_well_formed(const char *s) {
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        int n;
+        if (p[0] < 0x80u) { ++p; continue; }
+        else if ((p[0] & 0xE0u) == 0xC0u) n = 2;
+        else if ((p[0] & 0xF0u) == 0xE0u) n = 3;
+        else if ((p[0] & 0xF8u) == 0xF0u) n = 4;
+        else return 0;
+        for (int i = 1; i < n; ++i)
+            if (!p[i] || (p[i] & 0xC0u) != 0x80u) return 0;
+        p += n;
+    }
+    return 1;
+}
+
+/* Copy `src` into `dst`, collapsing every whitespace run to one space and trimming the ends, so
+ * a wrapped-and-rejoined paragraph can be compared with the original body. */
+static void normalize_ws(char *dst, size_t cap, const char *src) {
+    size_t o = 0;
+    int pending = 0;
+    for (const char *p = src; *p; ++p) {
+        int space = (*p == ' ' || *p == '\n' || *p == '\t');
+        if (space) { pending = (o > 0); continue; }
+        if (pending && o + 1 < cap) dst[o++] = ' ';
+        pending = 0;
+        if (o + 1 < cap) dst[o++] = *p;
+    }
+    if (o < cap) dst[o] = 0;
+}
+
+/* Tier-2 text runs drawn inside the modal rect: those are the wrapped body lines. */
+typedef struct { int32_t idx[16]; int32_t n; } body_runs_t;
+
+static void collect_body_runs(velum_context_t *c, body_runs_t *r) {
+    r->n = 0;
+    for (int32_t i = 0; i < c->cmd_n && r->n < 16; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind != VELUM_CMD_TEXT || k->tier != 2) continue;
+        if (!k->text || !*k->text) continue;
+        if (k->y < c->panel_y || k->y > c->panel_y + c->panel_h) continue;
+        if (k->x < c->panel_x || k->x > c->panel_x + c->panel_w) continue;
+        r->idx[r->n++] = i;
+    }
+}
+
+static void check_wrapped_body(velum_context_t *c, const char *body) {
+    body_runs_t r;
+    collect_body_runs(c, &r);
+    CHECK(c->overlay == 2, "the confirm modal must be open, overlay=%d", c->overlay);
+    CHECK(r.n >= 2, "the long body must wrap onto several lines, got %d", r.n);
+    if (r.n < 2) return;
+
+    size_t joined_cap = strlen(body) + 16;
+    char *joined = (char *)malloc(joined_cap);
+    CHECK(joined != NULL, "out of memory");
+    if (!joined) return;
+    joined[0] = 0;
+
+    float widest_allowed = 0.0f;
+    for (int32_t i = 0; i < r.n; ++i) {
+        const velum_cmd_t *k = &c->cmds[r.idx[i]];
+        CHECK(utf8_well_formed(k->text), "body line %d is not well-formed UTF-8: %s", i, k->text);
+        widest_allowed = k->max_w;
+        if (i + 1 < r.n) {
+            /* Every line but the last must fit the column; the last may overflow and is
+             * ellipsised by the backend when drawn. */
+            float w = velum_text_estimate(k->text, k->size);
+            CHECK(w <= k->max_w + 0.5f, "body line %d is %.1f px wide, column is %.1f px", i, w,
+                  k->max_w);
+        }
+        if (i > 0) {
+            /* The breaker consumes the space at a break, so a latin line break is rejoined with
+             * one; a CJK break has no space to restore. */
+            const char *prev = c->cmds[r.idx[i - 1]].text;
+            size_t plen = strlen(prev);
+            if (plen > 0 && (unsigned char)prev[plen - 1] < 0x80u)
+                strncat(joined, " ", joined_cap - strlen(joined) - 1);
+        }
+        strncat(joined, k->text, joined_cap - strlen(joined) - 1);
+    }
+
+    char *a = (char *)malloc(joined_cap);
+    char *b = (char *)malloc(joined_cap);
+    if (a && b) {
+        normalize_ws(a, joined_cap, body);
+        normalize_ws(b, joined_cap, joined);
+        CHECK(strcmp(a, b) == 0, "the wrapped lines must reproduce the body:\n  want %s\n  got  %s",
+              a, b);
+    } else {
+        CHECK(0, "out of memory");
+    }
+    free(a); free(b); free(joined);
+    (void)widest_allowed;
+
+    /* The body must stop above the button row, whatever the line count. */
+    float body_bottom = 0.0f, button_top = 1e9f;
+    for (int32_t i = 0; i < c->cmd_n; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind != VELUM_CMD_TEXT) continue;
+        if (k->y < c->panel_y || k->y > c->panel_y + c->panel_h) continue;
+        if (k->tier == 2 && k->y + k->size * 1.25f > body_bottom) body_bottom = k->y + k->size * 1.25f;
+        if (k->tier == 1 && k->y < button_top) button_top = k->y;
+    }
+    CHECK(button_top > 1e8f || body_bottom <= button_top,
+          "the body (bottom %.1f) must stay above the buttons (top %.1f)", body_bottom, button_top);
+}
+
+static void test_modal_body_wraps(void) {
+    static velum_item_t body_items[1];
+    static velum_page_t body_page[1];
+    static velum_schema_t body_schema;
+
+    memset(body_items, 0, sizeof body_items);
+    body_items[0].struct_size = (uint32_t)sizeof body_items[0];
+    body_items[0].id = "wipe";
+    body_items[0].label = "Reset all settings";
+    body_items[0].kind = VELUM_ITEM_ROW;
+    body_items[0].focusable = 1;
+    body_items[0].confirm_title = "Reset all settings?";
+    body_items[0].confirm_body =
+        "Every graphics, performance and gamepad setting will return to its default value. "
+        "Imported cheat files are kept. This cannot be undone.";
+    body_items[0].confirm_destructive = 1;
+
+    memset(body_page, 0, sizeof body_page);
+    body_page[0].struct_size = (uint32_t)sizeof body_page[0];
+    body_page[0].id = "p";
+    body_page[0].title = "System";
+    body_page[0].items = body_items;
+    body_page[0].item_count = 1;
+
+    memset(&body_schema, 0, sizeof body_schema);
+    body_schema.struct_size = (uint32_t)sizeof body_schema;
+    body_schema.game_title = "G";
+    body_schema.pages = body_page;
+    body_schema.page_count = 1;
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &body_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 400);
+    render_null(c, 1920, 1080);
+
+    pad(c, VELUM_BTN_A);          /* ROW with a confirm opens the modal */
+    advance_ms(c, 400);
+    render_null(c, 1920, 1080);
+
+    check_wrapped_body(c, body_items[0].confirm_body);
+
+    API()->destroy(c);
+}
+
+/* Chinese has no spaces at all: the breaker must fall back to CJK boundaries. */
+static void test_modal_body_wraps_cjk(void) {
+    static velum_item_t it[1];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+
+    memset(it, 0, sizeof it);
+    it[0].struct_size = (uint32_t)sizeof it[0];
+    it[0].id = "wipe";
+    it[0].label = "重置所有设置";
+    it[0].kind = VELUM_ITEM_ROW;
+    it[0].focusable = 1;
+    it[0].confirm_title = "重置所有设置？";
+    it[0].confirm_body =
+        "所有画质、性能与手柄设置都将恢复为默认值，已导入的金手指文件会保留，此操作无法撤销。";
+    it[0].confirm_destructive = 1;
+
+    memset(pg, 0, sizeof pg);
+    pg[0].struct_size = (uint32_t)sizeof pg[0];
+    pg[0].id = "p";
+    pg[0].title = "系统";
+    pg[0].items = it;
+    pg[0].item_count = 1;
+
+    memset(&sc, 0, sizeof sc);
+    sc.struct_size = (uint32_t)sizeof sc;
+    sc.game_title = "G";
+    sc.pages = pg;
+    sc.page_count = 1;
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &sc);
+    API()->open(c, g_now);
+    advance_ms(c, 400);
+    render_null(c, 1920, 1080);
+
+    pad(c, VELUM_BTN_A);
+    advance_ms(c, 400);
+    render_null(c, 1920, 1080);
+
+    check_wrapped_body(c, it[0].confirm_body);
+
+    API()->destroy(c);
+}
+
+/* A theme with a short modal must grow to fit the body rather than let it slide under the
+ * buttons. */
+static void test_modal_grows_for_body(void) {
+    static velum_item_t it[1];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+
+    memset(it, 0, sizeof it);
+    it[0].struct_size = (uint32_t)sizeof it[0];
+    it[0].id = "wipe";
+    it[0].label = "Reset all settings";
+    it[0].kind = VELUM_ITEM_ROW;
+    it[0].focusable = 1;
+    it[0].confirm_title = "Reset all settings?";
+    it[0].confirm_body =
+        "Every graphics, performance and gamepad setting will return to its default value. "
+        "Imported cheat files are kept. This cannot be undone.";
+
+    memset(pg, 0, sizeof pg);
+    pg[0].struct_size = (uint32_t)sizeof pg[0];
+    pg[0].id = "p";
+    pg[0].title = "System";
+    pg[0].items = it;
+    pg[0].item_count = 1;
+
+    memset(&sc, 0, sizeof sc);
+    sc.struct_size = (uint32_t)sizeof sc;
+    sc.game_title = "G";
+    sc.pages = pg;
+    sc.page_count = 1;
+
+    velum_theme_t th;
+    memset(&th, 0, sizeof th);
+    th.struct_size = (uint32_t)sizeof th;
+    th.modal_h = 120.0f;          /* far too short for three caption lines */
+
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.theme_preset = VELUM_THEME_CUSTOM;
+    cfg.custom_theme = &th;
+
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "create with a custom theme must succeed");
+    if (!c) return;
+
+    API()->set_schema(c, &sc);
+    API()->open(c, g_now);
+    advance_ms(c, 400);
+    render_null(c, 1920, 1080);
+    pad(c, VELUM_BTN_A);
+    advance_ms(c, 400);
+    render_null(c, 1920, 1080);
+
+    CHECK(c->overlay == 2, "the confirm modal must be open, overlay=%d", c->overlay);
+    CHECK(c->panel_h > c->theme.modal_h * c->ui_scale + 1.0f,
+          "the modal must grow past modal_h (%.1f) for a wrapped body, got %.1f",
+          c->theme.modal_h * c->ui_scale, c->panel_h);
+    check_wrapped_body(c, it[0].confirm_body);
+
+    API()->destroy(c);
+}
+
+/* A body longer than the 3-line clamp must stop at 3 lines, with the remainder handed over
+ * whole so the backend can ellipsise it instead of spilling under the buttons. */
+static void test_modal_body_clamps(void) {
+    static velum_item_t it[1];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+
+    const char *body =
+        "Every graphics, performance and gamepad setting will return to its default value, "
+        "including the resolution, the frame rate cap, the scaling filter and the menu blur "
+        "strength. Imported cheat files are kept. Custom per-game profiles are kept too. "
+        "This cannot be undone, and there is no way to recover the previous values.";
+
+    memset(it, 0, sizeof it);
+    it[0].struct_size = (uint32_t)sizeof it[0];
+    it[0].id = "wipe";
+    it[0].label = "Reset all settings";
+    it[0].kind = VELUM_ITEM_ROW;
+    it[0].focusable = 1;
+    it[0].confirm_title = "Reset all settings?";
+    it[0].confirm_body = body;
+
+    memset(pg, 0, sizeof pg);
+    pg[0].struct_size = (uint32_t)sizeof pg[0];
+    pg[0].id = "p";
+    pg[0].title = "System";
+    pg[0].items = it;
+    pg[0].item_count = 1;
+
+    memset(&sc, 0, sizeof sc);
+    sc.struct_size = (uint32_t)sizeof sc;
+    sc.game_title = "G";
+    sc.pages = pg;
+    sc.page_count = 1;
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &sc);
+    API()->open(c, g_now);
+    advance_ms(c, 400);
+    render_null(c, 1920, 1080);
+    pad(c, VELUM_BTN_A);
+    advance_ms(c, 400);
+    render_null(c, 1920, 1080);
+
+    body_runs_t r;
+    collect_body_runs(c, &r);
+    CHECK(c->overlay == 2, "the confirm modal must be open, overlay=%d", c->overlay);
+    CHECK(r.n == VELUM_PARAGRAPH_MAX_LINES, "the body must clamp to %d lines, got %d",
+          VELUM_PARAGRAPH_MAX_LINES, r.n);
+    if (r.n == VELUM_PARAGRAPH_MAX_LINES) {
+        const velum_cmd_t *last = &c->cmds[r.idx[r.n - 1]];
+        CHECK(velum_text_estimate(last->text, last->size) > last->max_w,
+              "the clamped last line must overflow so the backend ellipsises it (%.1f <= %.1f)",
+              velum_text_estimate(last->text, last->size), last->max_w);
+        CHECK(strstr(last->text, "\n") == NULL, "a drawn line must not contain a newline");
+    }
+
+    /* Still clear of the buttons. */
+    float bottom = 0.0f, top = 1e9f;
+    for (int32_t i = 0; i < c->cmd_n; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind != VELUM_CMD_TEXT) continue;
+        if (k->y < c->panel_y || k->y > c->panel_y + c->panel_h) continue;
+        if (k->tier == 2 && k->y + k->size * 1.25f > bottom) bottom = k->y + k->size * 1.25f;
+        if (k->tier == 1 && k->y < top) top = k->y;
+    }
+    CHECK(top > 1e8f || bottom <= top, "the clamped body (%.1f) must stay above the buttons (%.1f)",
+          bottom, top);
 
     API()->destroy(c);
 }
@@ -555,6 +925,11 @@ int main(void) {
     test_key_release_drain();
     test_layout_and_hit();
     test_theme_contrast();
+    test_contrast_on_composited_panel();
+    test_modal_body_wraps();
+    test_modal_body_wraps_cjk();
+    test_modal_body_clamps();
+    test_modal_grows_for_body();
     test_user_scale();
     test_language_switch_keeps_values();
     test_theme_completion();

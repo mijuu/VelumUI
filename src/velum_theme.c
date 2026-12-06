@@ -100,6 +100,8 @@ static void theme_common(velum_theme_t *t) {
     t->type_title = 21.0f;
     t->type_body = 15.5f;
     t->type_caption = 12.5f;
+    t->line_title = 27.0f;
+    t->line_caption = 17.0f;
     t->radius_panel = 18.0f;
     t->radius_row = 10.0f;
     t->radius_modal = 20.0f;
@@ -156,14 +158,14 @@ void velum_theme_builtin(velum_theme_t *t, velum_theme_preset_t preset) {
     theme_common(t);
     if (preset == VELUM_THEME_HORIZON_SLATE) {
         t->bg_dim = velum_color_srgb(10, 14, 20, 0.45f);
-        t->surface = velum_color_srgb(42, 51, 64, 0.78f);
+        t->surface = velum_color_srgb(42, 51, 64, 0.92f);
         t->surface_raised = velum_color_srgb(54, 65, 82, 0.94f);
         t->surface_sunken = velum_color_srgb(22, 28, 38, 0.58f);
         t->accent = velum_color_srgb(46, 229, 157, 1.0f);
         t->accent_soft = velum_color_srgb(46, 229, 157, 0.16f);
     } else {
         t->bg_dim = velum_color_srgb(8, 10, 16, 0.56f);
-        t->surface = velum_color_srgb(24, 28, 38, 0.76f);
+        t->surface = velum_color_srgb(24, 28, 38, 0.90f);
         t->surface_raised = velum_color_srgb(34, 39, 54, 0.92f);
         t->surface_sunken = velum_color_srgb(14, 17, 24, 0.55f);
         t->accent = velum_color_srgb(76, 194, 255, 1.0f);
@@ -180,6 +182,8 @@ void velum_theme_complete(velum_theme_t *t) {
     if (!(t->type_title   > 0.0f)) t->type_title   = d.type_title;
     if (!(t->type_body    > 0.0f)) t->type_body    = d.type_body;
     if (!(t->type_caption > 0.0f)) t->type_caption = d.type_caption;
+    if (!(t->line_title   > 0.0f)) t->line_title   = d.line_title;
+    if (!(t->line_caption > 0.0f)) t->line_caption = d.line_caption;
     if (!(t->radius_panel > 0.0f)) t->radius_panel = d.radius_panel;
     if (!(t->radius_row   > 0.0f)) t->radius_row   = d.radius_row;
     if (!(t->radius_modal > 0.0f)) t->radius_modal = d.radius_modal;

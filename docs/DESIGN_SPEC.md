@@ -18,9 +18,13 @@ Type ramp — exactly three sizes:
 
 | Token | Size | Line | Weight | Use |
 |---|---|---|---|---|
-| `type_title` | 21 dp | 27 dp | semibold | page title, modal title |
+| `type_title` | 21 dp | 27 dp (`line_title`) | semibold | page title, modal title |
 | `type_body` | 15.5 dp | 22 dp | regular | row labels, values |
-| `type_caption` | 12.5 dp | 17 dp | regular | subtitles, hints, badges |
+| `type_caption` | 12.5 dp | 17 dp (`line_caption`) | regular | subtitles, hints, badges |
+
+`line_title` and `line_caption` are theme tokens rather than multipliers in the layout, so a theme
+that changes the type ramp can change the leading with it. Body text never needs a leading token:
+it is laid out inside `row_height`.
 
 ## 2. Shape
 
@@ -49,7 +53,7 @@ only the palette. Sizes are in dp and are multiplied by `ui_scale` at layout tim
 | `slider_value_w` | 44 dp | slider numeric readout column |
 | `slider_track_h` | 6 dp | slider track thickness |
 | `slider_knob` | 10 dp | slider knob radius |
-| `modal_w` / `modal_h` | 440 / 240 dp | confirmation dialog |
+| `modal_w` / `modal_h` | 440 / 240 dp | confirmation dialog (grows, see below) |
 | `overlay_w` | 400 dp | list overlay width |
 | `overlay_row_h` | 44 dp | list overlay row |
 | `button_h` / `button_gap` | 44 / 12 dp | modal buttons |
@@ -58,6 +62,10 @@ only the palette. Sizes are in dp and are multiplied by `ui_scale` at layout tim
 
 A custom theme may leave any geometry or spring field at 0; `velum_theme_complete()` then fills it
 from the built-in default. Colors are never defaulted — what the host supplies is used verbatim.
+
+`modal_h` is a *minimum*: the dialog grows when the wrapped confirm body would otherwise reach
+the button row, and is clamped to the safe rect. A theme cannot make a body collide with its own
+buttons.
 
 ## 3c. Localized chrome
 
@@ -78,7 +86,7 @@ theme struct; the renderer premultiplies.
 |---|---|---|
 | `bg_dim` | `#080A10` @ 0.56 | darkening over the frozen frame |
 | `bg_vignette` | `#000000` @ 0.35 | radial vignette at the frame edge |
-| `surface` | `#181C26` @ 0.76 | panel glass |
+| `surface` | `#181C26` @ 0.90 | panel glass |
 | `surface_raised` | `#222736` @ 0.92 | modal, dropdown popup, focused row |
 | `surface_sunken` | `#0E1118` @ 0.55 | slider track, inset wells |
 | `hairline` | `#FFFFFF` @ 0.11 | 1 dp top-lit border |
@@ -92,8 +100,13 @@ theme struct; the renderer premultiplies.
 | `danger` | `#FF5C6C` @ 1.00 | destructive action, error toast |
 | `toast_bg` | `#0B0E14` @ 0.94 | toast surface |
 
-`Horizon Slate` differs only in `surface` `#2A3340`, `accent` `#2EE59D`, `accent_soft` `#2EE59D` @
-0.16, and a lighter `bg_dim` `#0A0E14` @ 0.45.
+`Horizon Slate` differs only in `surface` `#2A3340` @ 0.92, `accent` `#2EE59D`, `accent_soft`
+`#2EE59D` @ 0.16, and a lighter `bg_dim` `#0A0E14` @ 0.45.
+
+Both panel alphas are set by the contrast floor in §10, not by taste: at 0.76 a pure-white game
+frame left too much luminance under the glass and `text_primary` fell to 4.8:1. The 0.90 / 0.92
+values are the smallest alphas that clear 7:1 over a white frame while keeping the panel
+translucent.
 
 ## 4. Elevation
 
@@ -273,8 +286,12 @@ The library never plays audio: it calls `on_sfx` and the host decides.
 
 ## 10. Accessibility and safety floor
 
-- Minimum contrast for `text_primary` on `surface`: ≥ 7:1. Verified by a unit test on the token
-  table, not by eye.
+- Minimum contrast for `text_primary` on the **composited** panel: ≥ 7:1 over any game frame.
+  The shader blurs and dims the frame, then blends the panel's translucent fill over it, then
+  draws text — all in linear space. The floor is therefore asserted on the result, not on the
+  raw tokens: a unit test models that pipeline and checks `text_primary` against the surface over
+  both a pure-black and a pure-white frame. It is also measured on real renders by forcing a flat
+  grey backdrop: at `surface` 0.92 / 0.90 both presets land at 7.8:1 and 9.2:1 over white.
 - Every interactive element is reachable by gamepad alone; touch is a second path, never the only
   one.
 - No layout may place content inside `safe_insets`. A test asserts the drawer/card rect lies
@@ -291,6 +308,16 @@ A single-line run wider than its column is truncated at a codepoint boundary and
 U+2026, so a long German or Russian label stops at the column edge instead of running under the
 widget beside it. Truncation is measured with the same glyph advances the renderer draws with, so
 the ellipsis lands exactly on the boundary.
+
+A `confirm_body` is the only multi-line run. It is broken on spaces, and — because Chinese,
+Japanese and Korean have none — on every CJK codepoint boundary as well, honouring explicit `\n`.
+A body is clamped to 3 lines; the last line is handed to the single-line path, so it fills the
+column and ends in U+2026 when the text continues. The dialog grows to hold the lines it actually
+needs (§3b). A line is measured *before* it is committed, so no glyph ever overflows its column.
+
+Wrapped lines are copied into a per-frame text arena on the context (8 KiB), not into per-command
+storage: a 588 px caption line in Cyrillic is ~290 bytes, and the backend walks the command list
+after layout returns.
 
 Non-goals, deliberately: no shaping or bidi reordering (Arabic and Hebrew read in logical order,
 not visual), no pluralization, no numeric or date localization, and no IME or text input. The menu

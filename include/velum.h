@@ -73,6 +73,7 @@ typedef struct velum_theme_t {
     velum_color_t toast_bg;
 
     float type_title, type_body, type_caption;      /* dp */
+    float line_title, line_caption;                 /* dp: baseline-to-baseline advance */
     float radius_panel, radius_row, radius_modal;
     float shadow_blur, shadow_offset_y, shadow_alpha;
     float glow_width;

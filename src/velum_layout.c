@@ -20,7 +20,12 @@ typedef struct layout_t {
 /* ------------------------------------------------------------------------------------------ */
 /* Draw list primitives                                                                        */
 
-static void cmd_reset(velum_context_t *c) { c->cmd_n = 0; c->row_n = 0; c->tab_n = 0; }
+static void cmd_reset(velum_context_t *c) {
+    c->cmd_n = 0;
+    c->row_n = 0;
+    c->tab_n = 0;
+    c->text_arena_used = 0;
+}
 
 static velum_cmd_t *cmd_push(velum_context_t *c, int32_t kind) {
     if (c->cmd_n >= VELUM_MAX_CMDS) return NULL;
@@ -64,8 +69,20 @@ static void text(velum_context_t *c, float x, float y, float max_w, const char *
     if (n < sizeof k->text_inline) {
         memcpy(k->text_inline, s, n + 1);
         k->text = k->text_inline;
+    } else if (c->text_arena_used + n + 1u <= sizeof c->text_arena) {
+        char *dst = c->text_arena + c->text_arena_used;
+        memcpy(dst, s, n + 1);
+        c->text_arena_used += (uint32_t)(n + 1u);
+        k->text = dst;
     } else {
-        k->text = s;
+        /* The arena is exhausted: truncate into the inline slot instead of keeping a pointer to
+         * a caller's stack buffer that dies before the backend walks the list. A shorter line on
+         * an already-overflowing frame beats a dangling pointer. */
+        size_t keep = sizeof k->text_inline - 1u;
+        while (keep > 0 && ((unsigned char)s[keep] & 0xC0u) == 0x80u) --keep;
+        memcpy(k->text_inline, s, keep);
+        k->text_inline[keep] = 0;
+        k->text = k->text_inline;
     }
     k->tier = tier;
     k->fill = col;
@@ -202,6 +219,108 @@ static void paint_slider(velum_context_t *c, const velum_item_t *it, float x, fl
 
 /* ------------------------------------------------------------------------------------------ */
 /* Chrome                                                                                      */
+
+/* Returns the end of the line that starts at `p`, breaking on a space or a CJK boundary. It
+ * never returns `p`, so the caller always advances. Does not draw. */
+static const char *paragraph_line_end(velum_context_t *c, const char *p, float max_w,
+                                      int32_t tier, float size) {
+    const char *last_break = NULL;
+    const char *q = p;
+
+    while (*q && *q != '\n') {
+        const unsigned char *u = (const unsigned char *)q;
+        uint32_t cp;
+        int n = 1;
+        if (u[0] < 0x80u) cp = u[0];
+        else if ((u[0] & 0xE0u) == 0xC0u) { cp = ((uint32_t)(u[0] & 0x1Fu) << 6) | (u[1] & 0x3Fu); n = 2; }
+        else if ((u[0] & 0xF0u) == 0xE0u) {
+            cp = ((uint32_t)(u[0] & 0x0Fu) << 12) | ((uint32_t)(u[1] & 0x3Fu) << 6) | (u[2] & 0x3Fu); n = 3;
+        } else {
+            cp = ((uint32_t)(u[0] & 0x07u) << 18) | ((uint32_t)(u[1] & 0x3Fu) << 12) |
+                 ((uint32_t)(u[2] & 0x3Fu) << 6) | (u[3] & 0x3Fu); n = 4;
+        }
+
+        /* Measure the candidate line *including* this codepoint before committing to it, so a
+         * break never leaves an overflowing glyph on the line. */
+        char tmp[512];
+        size_t len = (size_t)(q + n - p);
+        if (len >= sizeof tmp) break;
+        memcpy(tmp, p, len);
+        tmp[len] = 0;
+        if (measure(c, tmp, tier, size) > max_w) break;
+
+        q += n;
+        if (cp == ' ') last_break = q;              /* legal break after a space */
+        else if (cp >= 0x2E80u) last_break = q;     /* CJK: every boundary is legal */
+    }
+
+    if (*q && last_break && last_break > p) return last_break;
+    return q;
+}
+
+/* How many lines `s` needs in a column of `max_w`, capped at `max_lines` (0 = no cap). */
+static int32_t paragraph_lines(velum_context_t *c, const char *s, float max_w, int32_t tier,
+                               float size, int32_t max_lines) {
+    if (!s || !*s) return 0;
+    int32_t n = 0;
+    const char *p = s;
+    while (*p && (max_lines <= 0 || n < max_lines)) {
+        const char *end = paragraph_line_end(c, p, max_w, tier, size);
+        if (end == p) break;
+        ++n;
+        p = end;
+        while (*p == ' ') ++p;
+        if (*p == '\n') ++p;
+    }
+    return n;
+}
+
+/* Draws a paragraph into a column of `max_w`, breaking on spaces or CJK boundaries and on
+ * explicit newlines, up to `max_lines`. When the body is longer than that, the last line is
+ * handed to text() whole, which fills the column and marks the cut with an ellipsis. */
+static int32_t draw_paragraph(velum_context_t *c, float x, float y, float max_w, float line_h,
+                              const char *s, int32_t tier, velum_color_t col, int32_t max_lines) {
+    if (!s || !*s || max_lines <= 0) return 0;
+    int32_t drawn = 0;
+    const char *p = s;
+    float size = (tier == 0 ? c->theme.type_title : tier == 1 ? c->theme.type_body
+                                                              : c->theme.type_caption)
+                 * c->ui_scale;
+
+    while (*p && drawn < max_lines) {
+        const char *line_end = paragraph_line_end(c, p, max_w, tier, size);
+        int32_t last = (drawn == max_lines - 1);
+
+        /* The remainder the caller knows about may contain further explicit newlines; a single
+         * line run must not, or the backend would try to draw them as glyphs. */
+        const char *span_end = line_end;
+        if (last) {
+            while (*span_end && *span_end != '\n') ++span_end;
+        }
+
+        char buf[512];
+        size_t len = (size_t)(span_end - p);
+        if (len >= sizeof buf) {
+            len = sizeof buf - 1;
+            /* Never split a codepoint: back off over trailing continuation bytes. */
+            while (len > 0 && ((unsigned char)p[len] & 0xC0u) == 0x80u) --len;
+        }
+        memcpy(buf, p, len);
+        buf[len] = 0;
+        while (len > 0 && buf[len - 1] == ' ') buf[--len] = 0;
+
+        /* The last permitted line is drawn whole: when it overflows the column the backend
+         * truncates it and closes it with an ellipsis, which is the signal that more follows. */
+        text(c, x, y + (float)drawn * line_h, max_w, buf, tier, col, 0);
+        ++drawn;
+        if (last) break;   /* anything left is already truncated by the backend */
+
+        p = line_end;
+        while (*p == ' ') ++p;
+        if (*p == '\n') ++p;
+    }
+    return drawn;
+}
 
 static void paint_panel(velum_context_t *c, const layout_t *L, const velum_theme_t *t,
                         float open_t, int32_t modal_like) {
@@ -649,7 +768,30 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
         float mw = t->modal_w * s;
         float avail = L->W - 2.0f * (L->ins_l + pad);
         if (mw > avail) mw = avail;
+
+        /* The modal is `modal_h` tall unless the wrapped body needs more: the title block, the
+         * body lines and the button row must never overlap, whatever the theme's type ramp. */
+        float body_x = pad;
+        float body_w = mw - pad * 2.0f;
+        float title_block = pad * 0.9f + t->line_title * s;
+        float line_h = t->line_caption * s;
+        float tail = pad * 0.6f + t->button_h * s + pad * 0.8f;
+        int32_t lines = 0;
+        if (it->confirm_body && *it->confirm_body)
+            lines = paragraph_lines(c, it->confirm_body, body_w, 2, t->type_caption * s,
+                                    VELUM_PARAGRAPH_MAX_LINES);
+
         float mh = t->modal_h * s;
+        float need = title_block + (float)lines * line_h + tail;
+        if (need > mh) mh = need;
+        float max_mh = L->H - L->ins_t - L->ins_b - pad * 2.0f;
+        if (mh > max_mh) mh = max_mh;
+        if (lines > 0) {
+            float room = mh - title_block - tail;
+            int32_t fit = room > 0.0f ? (int32_t)(room / line_h) : 0;
+            if (fit < 1) fit = 1;
+            if (fit < lines) lines = fit;
+        }
 
         M.x = L->ins_l + (L->W - L->ins_l - L->ins_r - mw) * 0.5f;
         M.y = L->ins_t + (L->H - L->ins_t - L->ins_b - mh) * 0.5f;
@@ -659,9 +801,9 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
         text(c, M.x + pad, M.y + pad * 0.9f, M.w - pad * 2.0f,
              it->confirm_title ? it->confirm_title : velum_str(c, VELUM_STR_CONFIRM_TITLE),
              0, t->text_primary, 0);
-        if (it->confirm_body && *it->confirm_body)
-            text(c, M.x + pad, M.y + pad * 0.9f + t->type_title * s * 1.75f,
-                 M.w - pad * 2.0f, it->confirm_body, 2, t->text_secondary, 0);
+        if (lines > 0)
+            (void)draw_paragraph(c, M.x + body_x, M.y + title_block, body_w, line_h,
+                                 it->confirm_body, 2, t->text_secondary, lines);
 
         const char *labels[2] = { velum_str(c, VELUM_STR_CANCEL), velum_str(c, VELUM_STR_CONFIRM) };
         float bh = t->button_h * s;

@@ -13,6 +13,8 @@
 #define VELUM_MAX_PTR_EVENTS 64
 #define VELUM_TOAST_MAX 192
 #define VELUM_MAX_ROWS 96
+#define VELUM_PARAGRAPH_MAX_LINES 3   /* a confirm body is clamped to this many lines (§11) */
+#define VELUM_TEXT_ARENA 8192   /* per-frame storage for strings longer than text_inline */
 
 /* ---------------------------------------------------------------------------------------------
  * Spring
@@ -98,7 +100,8 @@ typedef struct velum_cmd_t {
     float glass;             /* 0..1: how much of the cached blurred backdrop to sample */
     const char *text;
     /* Short strings built on the layout's stack (a slider value, a page counter) must outlive
-     * the call that formatted them: the backend walks this list after layout has returned. */
+     * the call that formatted them: the backend walks this list after layout has returned.
+     * Anything longer is copied into the context's text arena instead. */
     char text_inline[32];
     int32_t tier;            /* 0 title, 1 body, 2 caption */
     int32_t align;           /* 0 left, 1 center, 2 right */
@@ -166,6 +169,12 @@ struct velum_context_t {
 
     velum_cmd_t cmds[VELUM_MAX_CMDS];
     int32_t cmd_n;
+    /* A label the host owns can be pointed at directly, but a string the layout formats
+     * (a wrapped paragraph line, a slider value) lives on the layout's stack and must be
+     * copied before layout returns. Short ones fit text_inline; the rest go here, and the
+     * arena is emptied every frame together with the command list. */
+    char text_arena[VELUM_TEXT_ARENA];
+    uint32_t text_arena_used;
 
     struct { float x, y, w, h; int32_t focusable; int32_t first, count, page, vis_index; } rows[VELUM_MAX_ROWS];
     int32_t row_n;

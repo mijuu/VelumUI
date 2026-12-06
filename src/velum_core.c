@@ -15,7 +15,6 @@
  * ------------------------------------------------------------------------------------------- */
 
 void  velum_theme_builtin(velum_theme_t *t, velum_theme_preset_t preset);
-void  velum_theme_scale(velum_theme_t *t, float s);
 
 static char *dup_str(const char *s) {
     if (!s) return NULL;
@@ -608,10 +607,8 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
     else
         velum_theme_builtin(&c->theme, cfg->theme_preset);
 
-    float s = 1.0f;
-    if (cfg->user_scale > 0.0f) s = cfg->user_scale;
-    velum_theme_scale(&c->theme, s);
-
+    /* The theme stays in dp. viewport scale and user_scale are both applied once, in the
+     * layout, so a custom theme's numbers mean the same thing as the spec's tables. */
     velum_spring_init(&c->panel, c->theme.omega_panel, c->theme.zeta_panel, 0.0f);
     velum_spring_init(&c->focus_y, c->theme.omega_focus, c->theme.zeta_focus, 0.0f);
     velum_spring_init(&c->focus_h, c->theme.omega_focus, c->theme.zeta_focus, 0.0f);

@@ -232,7 +232,6 @@ typedef struct velum_config_t {
     velum_theme_preset_t theme_preset;
     const velum_theme_t *custom_theme;    /* when theme_preset == VELUM_THEME_CUSTOM */
     float user_scale;                     /* multiplies ui_scale; 0 = 1.0 */
-    const char *system_cjk_font_path;     /* NULL = platform default lookup */
 
     velum_action_fn on_action;
     velum_sfx_fn on_sfx;

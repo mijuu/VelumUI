@@ -148,12 +148,3 @@ void velum_theme_builtin(velum_theme_t *t, velum_theme_preset_t preset) {
         t->accent_soft = velum_color_srgb(76, 194, 255, 0.18f);
     }
 }
-
-void velum_theme_scale(velum_theme_t *t, float s) {
-    if (s == 1.0f) return;
-    t->type_title *= s; t->type_body *= s; t->type_caption *= s;
-    t->radius_panel *= s; t->radius_row *= s; t->radius_modal *= s;
-    t->shadow_blur *= s; t->shadow_offset_y *= s; t->glow_width *= s;
-    t->pad_x *= s; t->pad_y *= s; t->row_height *= s; t->row_gap *= s; t->rail_width *= s;
-    t->max_card_w *= s; t->max_card_h *= s;
-}

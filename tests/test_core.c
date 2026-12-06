@@ -354,6 +354,50 @@ static void test_theme_contrast(void) {
     CHECK(ratio >= 7.0f, "text_primary on surface must reach 7:1, got %.2f", ratio);
 }
 
+/* user_scale used to be applied twice: once onto the theme in ctx_create and once more in the
+ * layout. The theme must stay in dp, and the layout must apply viewport scale * user_scale once. */
+static void test_user_scale(void) {
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+    cfg.user_scale = 1.5f;
+
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "create with user_scale must succeed");
+    if (!c) return;
+
+    velum_theme_t dp;
+    velum_theme_builtin(&dp, VELUM_THEME_CONSOLE_OBSIDIAN);
+    CHECK(c->theme.type_body == dp.type_body, "the theme must stay in dp, type_body=%.2f", c->theme.type_body);
+    CHECK(c->theme.pad_x == dp.pad_x, "the theme must stay in dp, pad_x=%.2f", c->theme.pad_x);
+    CHECK(c->theme.omega_panel == dp.omega_panel, "springs are not scaled, omega=%.2f", c->theme.omega_panel);
+
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+    render_null(c, 1920, 1080);   /* viewport scale 1.5 */
+
+    /* ui_scale is the one place both factors meet: 1.5 (viewport) * 1.5 (user). */
+    CHECK(fabsf(c->ui_scale - 2.25f) < 0.01f, "ui_scale must be 2.25, got %.3f", c->ui_scale);
+
+    float expected = dp.type_body * 1.5f * 1.5f;   /* 34.875 px */
+    CHECK(fabsf(dp.type_body * c->ui_scale - expected) < 0.01f, "body px must be %.2f, got %.2f",
+          expected, dp.type_body * c->ui_scale);
+
+    /* Find a body-tier text command and check its size was derived from the dp token. */
+    int32_t seen = 0;
+    for (int32_t i = 0; i < c->cmd_n; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind != VELUM_CMD_TEXT || k->tier != 1) continue;
+        ++seen;
+        CHECK(fabsf(k->size - expected) < 0.05f, "a body-tier label must be %.2f px, got %.2f", expected, k->size);
+    }
+    CHECK(seen > 0, "the layout must have emitted body text");
+
+    API()->destroy(c);
+}
+
 static void test_dlopen(void) {
     void *h = dlopen("build/libvelum.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!h) {
@@ -388,6 +432,7 @@ int main(void) {
     test_key_release_drain();
     test_layout_and_hit();
     test_theme_contrast();
+    test_user_scale();
     test_dlopen();
 
     printf("%d checks, %d failed\n", g_checks, g_fail);

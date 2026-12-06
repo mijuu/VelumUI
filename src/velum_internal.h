@@ -174,7 +174,6 @@ uint32_t velum_total_visible_focusable(const velum_context_t *c);
 
 /* theme.c */
 void velum_theme_builtin(velum_theme_t *t, velum_theme_preset_t preset);
-void velum_theme_scale(velum_theme_t *t, float s);
 
 /* layout.c */
 void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi);

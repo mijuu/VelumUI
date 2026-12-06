@@ -33,7 +33,7 @@ FRAMEWORKS := $(METAL_FW) -lpthread
 
 SNAPDIR := $(BUILD)/snapshots
 
-.PHONY: all test snapshot preview clean run-snapshot
+.PHONY: all test snapshot preview preview-edge preview-case clean run-snapshot
 all: $(DYLIB) $(STLIB) $(PREVIEW)
 
 $(BUILD):
@@ -97,9 +97,41 @@ snapshot: $(PREVIEW)
 		--preset drawer --theme obsidian --lang zh --stepper-last --srgb 1 --size 2400x1080
 	$(PREVIEW) --headless --out $(SNAPDIR)/12_select_stepper_card.png \
 		--preset card --theme slate --lang en --stepper --srgb 1 --size 2560x1600
+	$(PREVIEW) --headless --out $(SNAPDIR)/13_paged_mid_phone_zh.png \
+		--preset drawer --theme obsidian --lang zh --case paged-mid --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/14_paged_last_phone_zh.png \
+		--preset drawer --theme obsidian --lang zh --case paged-last --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/15_autopage_first_card_en.png \
+		--preset card --theme slate --lang en --case autopage-first --srgb 1 --size 2560x1600
+	$(PREVIEW) --headless --out $(SNAPDIR)/16_autopage_last_card_en.png \
+		--preset card --theme slate --lang en --case autopage-last --srgb 1 --size 2560x1600
+	$(PREVIEW) --headless --out $(SNAPDIR)/17_long_value_stepper_phone_zh.png \
+		--preset drawer --theme obsidian --lang zh --case long-value --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/18_long_option_overlay_phone_zh.png \
+		--preset drawer --theme obsidian --lang zh --case long-overlay --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/19_long_label_card_de.png \
+		--preset card --theme slate --lang en --long --srgb 1 --size 2560x1600
+	$(PREVIEW) --headless --out $(SNAPDIR)/20_long_confirm_modal_phone_en.png \
+		--preset drawer --theme obsidian --lang en --long --modal --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/21_single_option_phone_zh.png \
+		--preset drawer --theme obsidian --lang zh --case single --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/22_disabled_rows_card_en.png \
+		--preset card --theme slate --lang en --case disabled --srgb 1 --size 2560x1600
+	$(PREVIEW) --headless --out $(SNAPDIR)/23_long_subtitle_badge_phone_zh.png \
+		--preset drawer --theme obsidian --lang zh --case long-label --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/24_long_segmented_card_en.png \
+		--preset card --theme slate --lang en --long-segmented --srgb 1 --size 2560x1600
 
 preview: $(PREVIEW)
 	$(PREVIEW)
+
+# The interactive Edge page, and a shortcut into one named scenario.
+preview-edge: $(PREVIEW)
+	$(PREVIEW) --edge
+
+preview-case: $(PREVIEW)
+	@test -n "$(CASE)" || { echo "usage: make preview-case CASE=paged-mid"; exit 1; }
+	$(PREVIEW) --case $(CASE)
 
 clean:
 	rm -rf $(BUILD)

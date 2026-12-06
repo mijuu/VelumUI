@@ -113,6 +113,48 @@ static const char *const k_fps[]    = { "30", "40", "60", "Unlocked" };
 static const char *const k_cheats[] = { "Infinite health", "Infinite stamina", "Max rupees",
                                         "No clip", "60 fps patch" };
 
+/* Edge-case page: long values, paging, single option, disabled, long chrome. */
+static const char *const k_edge_paged_en[] = {
+    "Adaptive vertical sync", "High precision sampling", "Temporal upscaling",
+    "Low latency mode", "Frame pacing assist", "Shader cache warmup",
+    "Background streaming", "Input prediction", "Legacy renderer"
+};
+static const char *const k_edge_paged_zh[] = {
+    "自适应垂直同步", "高精度采样", "时域超分", "低延迟模式", "帧节奏辅助",
+    "着色器缓存预热", "后台流式加载", "输入预测", "兼容渲染器"
+};
+static const char *const k_edge_auto_en[] = {
+    "Auto (recommended)", "Performance", "Balanced", "Quality", "Native",
+    "Cinematic 24", "High frame rate", "Battery saver", "Custom profile A", "Custom profile B"
+};
+static const char *const k_edge_auto_zh[] = {
+    "自动（推荐）", "性能", "均衡", "画质", "原生",
+    "电影 24 帧", "高帧率", "省电", "自定义方案 A", "自定义方案 B"
+};
+static const char *const k_edge_long_en[] = {
+    "Ultra Performance (Unlocked, experimental)",
+    "Cinematic Quality (Native resolution, 24 fps)",
+    "Balanced (Dynamic resolution, 40-60 fps)",
+    "Low Power (Battery saver, 30 fps)"
+};
+static const char *const k_edge_long_zh[] = {
+    "极致性能（解锁帧率，实验性）",
+    "电影画质（原生分辨率，24 帧）",
+    "均衡（动态分辨率，40–60 帧）",
+    "省电（电池模式，30 帧）"
+};
+static const char *const k_edge_seg_en[] = {
+    "Performance+ (30 fps)", "Balanced (40-60 fps)", "Cinematic (24 fps)", "Unlocked (uncapped)"
+};
+static const char *const k_edge_seg_zh[] = {
+    "性能增强（30 帧）", "均衡（40–60 帧）", "电影（24 帧）", "解锁（不限帧率）"
+};
+static const char *const k_edge_single_en[] = { "Only choice" };
+static const char *const k_edge_single_zh[] = { "唯一选项" };
+static const char *const k_edge_filter_en[] = { "Nearest", "Bilinear", "Bicubic (FSR)",
+                                                "Lanczos" };
+static const char *const k_edge_filter_zh[] = { "最近邻", "双线性", "双三次（FSR）", "Lanczos" };
+
 typedef struct { const char *en, *zh; } str2;
 
 static str2 S(const char *en, const char *zh) { str2 s = { en, zh }; return s; }
@@ -120,13 +162,14 @@ static str2 S(const char *en, const char *zh) { str2 s = { en, zh }; return s; }
 static int g_zh = 0;
 static const char *g_long_labels = NULL;
 static int g_long_segmented = 0;    /* demo long SEGMENTED options that must collapse */
+static int g_edge = 0;              /* append the edge-case page (page index 5) */
 static int g_flat_background = -1;   /* -1 = procedural frame, 0..255 = flat grey */
 static const char *T(str2 s) { return g_zh ? s.zh : s.en; }
 
-static velum_item_t g_items[5][8];
-static velum_page_t g_pages[5];
+static velum_item_t g_items[6][8];
+static velum_page_t g_pages[6];
 static velum_schema_t g_schema;
-static int g_item_n[5];
+static int g_item_n[6];
 
 static velum_item_t *add_item(int page, const char *id, str2 label, velum_item_kind_t kind) {
     velum_item_t *it = &g_items[page][g_item_n[page]++];
@@ -255,12 +298,66 @@ static void build_schema(void) {
         it->right_badge = "v0.1";
     }
 
-    static str2 titles[5] = { { "Graphics", "画面" }, { "Performance", "性能" },
-                              { "Gamepad", "手柄" }, { "Cheats", "金手指" },
-                              { "System", "系统" } };
-    static const char *const glyphs[5] = { "◈", "◐", "⊕", "✦", "≡" };
+    /* Page 5: Edge cases — only when the caller opts in. */
+    if (g_edge) {
+        velum_item_t *it;
+        it = add_item(5, "edge_paged", S("Paged List", "分页列表"), VELUM_ITEM_PAGED_LIST);
+        it->options = g_zh ? k_edge_paged_zh : k_edge_paged_en;
+        it->option_count = 9; it->page_size = 4; it->value.i = 8;
+        it->default_value.i = 8; it->has_default = 1;
 
-    for (int p = 0; p < 5; ++p) {
+        it = add_item(5, "edge_auto", S("Auto-paged List", "自动分页列表"),
+                      VELUM_ITEM_DROPDOWN);
+        it->options = g_zh ? k_edge_auto_zh : k_edge_auto_en;
+        it->option_count = 10; it->value.i = 9;
+        it->default_value.i = 9; it->has_default = 1;
+
+        it = add_item(5, "edge_long", S("Long Values", "长选项"), VELUM_ITEM_DROPDOWN);
+        it->options = g_zh ? k_edge_long_zh : k_edge_long_en;
+        it->option_count = 4; it->value.i = 0;
+        it->default_value.i = 0; it->has_default = 1;
+
+        it = add_item(5, "edge_seg", S("Long Segmented", "长分段"), VELUM_ITEM_SEGMENTED);
+        it->options = g_zh ? k_edge_seg_zh : k_edge_seg_en;
+        it->option_count = 4; it->value.i = 1;
+        it->default_value.i = 1; it->has_default = 1;
+
+        it = add_item(5, "edge_single", S("Single Option", "单一选项"), VELUM_ITEM_DROPDOWN);
+        it->options = g_zh ? k_edge_single_zh : k_edge_single_en;
+        it->option_count = 1; it->value.i = 0;
+        it->default_value.i = 0; it->has_default = 1;
+
+        it = add_item(5, "edge_disabled", S("Disabled Row", "禁用行"), VELUM_ITEM_DROPDOWN);
+        it->options = g_zh ? k_edge_filter_zh : k_edge_filter_en;
+        it->option_count = 4; it->value.i = 1; it->disabled = 1;
+
+        it = add_item(5, "edge_label", S("Experimental async compute pipeline",
+                                         "实验性异步计算管线"), VELUM_ITEM_SWITCH);
+        it->subtitle = T(S("Requires a full game restart; may increase power draw on handhelds.",
+                           "需要完全重启游戏；在掌机模式下可能增加功耗。"));
+        it->apply_mode = VELUM_APPLY_RESTART_REQUIRED;
+        it->value.i = 0; it->default_value.i = 0; it->has_default = 1;
+
+        it = add_item(5, "edge_confirm", S("Reset experimental settings", "重置实验性设置"),
+                      VELUM_ITEM_ROW);
+        it->confirm_title = T(S("Reset every experimental and performance setting?",
+                                "重置所有实验性与性能设置？"));
+        it->confirm_body = T(S(
+            "Graphics, performance and gamepad options will return to their defaults. "
+            "Imported cheat files are kept, and no save data is touched. "
+            "This cannot be undone.",
+            "画质、性能与手柄选项都将恢复默认值。已导入的金手指文件会保留，存档不会受到影响。"
+            "此操作无法撤销。"));
+        it->confirm_destructive = 1;
+    }
+
+    static str2 titles[6] = { { "Graphics", "画面" }, { "Performance", "性能" },
+                              { "Gamepad", "手柄" }, { "Cheats", "金手指" },
+                              { "System", "系统" }, { "Edge cases", "边界" } };
+    static const char *const glyphs[6] = { "◈", "◐", "⊕", "✦", "≡", "◇" };
+
+    int pages = g_edge ? 6 : 5;
+    for (int p = 0; p < pages; ++p) {
         g_pages[p].struct_size = (uint32_t)sizeof g_pages[p];
         g_pages[p].id = titles[p].en;
         g_pages[p].title = g_zh ? titles[p].zh : titles[p].en;
@@ -274,7 +371,7 @@ static void build_schema(void) {
     g_schema.game_title = g_zh ? "塞尔达传说 王国之泪" : "Tears of the Kingdom";
     g_schema.subtitle = g_zh ? "1080p · 60 fps · 构建 2026.12" : "1080p · 60 fps · build 2026.12";
     g_schema.pages = g_pages;
-    g_schema.page_count = 5;
+    g_schema.page_count = (uint32_t)pages;
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -360,6 +457,8 @@ typedef struct {
     int stepper;
     int stepper_last;
     int long_segmented;
+    int edge;
+    const char *case_name;
     int toast;
     int long_labels;
     int w, h;
@@ -377,6 +476,80 @@ static void press_btn(const velum_api_t *api, velum_context_t *ui, int64_t *now,
     }
 }
 
+static void press_n(const velum_api_t *api, velum_context_t *ui, int64_t *now, uint32_t btn,
+                    int n) {
+    for (int i = 0; i < n; ++i) press_btn(api, ui, now, btn);
+}
+
+static void settle_frames(const velum_api_t *api, velum_context_t *ui, int64_t *now, int n) {
+    for (int i = 0; i < n; ++i) {
+        *now += 8000000ll;
+        (void)api->want_frame(ui, *now);
+    }
+}
+
+static void set_value_i(const velum_api_t *api, velum_context_t *ui, const char *id, int32_t v) {
+    velum_value_t val;
+    memset(&val, 0, sizeof val);
+    val.i = v;
+    api->set_value(ui, id, &val);
+}
+
+/* Headless edge cases. Each navigates to the Edge page (index 5), focuses a row, optionally
+ * changes a value and/or opens its overlay, then settles. */
+static const char *const k_cases[] = {
+    "paged-mid", "paged-last", "autopage-first", "autopage-last",
+    "long-value", "long-overlay", "long-seg", "single",
+    "disabled", "long-label", "long-confirm"
+};
+
+static int case_known(const char *name) {
+    if (!name) return 1;
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; ++i)
+        if (strcmp(name, k_cases[i]) == 0) return 1;
+    return 0;
+}
+
+/* Puts an existing context into one of the named edge scenarios. Shared by the headless
+ * snapshotter and the interactive window, so both show the same state. */
+static void run_case(const velum_api_t *api, velum_context_t *ui, int64_t *now,
+                     const char *case_name) {
+    const char *cn = case_name;
+    const char *id = NULL;
+    int32_t val = 0;
+    int row = 0;
+    int open = 0;
+    if (!strcmp(cn, "paged-mid")) {
+        id = "edge_paged"; val = 4; row = 0; open = 1;
+    } else if (!strcmp(cn, "paged-last")) {
+        id = "edge_paged"; val = 8; row = 0; open = 1;
+    } else if (!strcmp(cn, "autopage-first")) {
+        id = "edge_auto"; val = 0; row = 1; open = 1;
+    } else if (!strcmp(cn, "autopage-last")) {
+        id = "edge_auto"; val = 9; row = 1; open = 1;
+    } else if (!strcmp(cn, "long-value")) {
+        id = "edge_long"; val = 0; row = 2;
+    } else if (!strcmp(cn, "long-overlay")) {
+        id = "edge_long"; val = 0; row = 2; open = 1;
+    } else if (!strcmp(cn, "long-seg")) {
+        row = 3;
+    } else if (!strcmp(cn, "single")) {
+        row = 4;
+    } else if (!strcmp(cn, "disabled")) {
+        row = 5;
+    } else if (!strcmp(cn, "long-label")) {
+        id = "edge_label"; val = 1; row = 6;
+    } else if (!strcmp(cn, "long-confirm")) {
+        row = 7; open = 1;
+    }
+
+    press_n(api, ui, now, VELUM_BTN_R1, 5);   /* page index 5: Edge cases */
+    if (id) set_value_i(api, ui, id, val);
+    press_n(api, ui, now, VELUM_BTN_DOWN, row);
+    if (open) press_btn(api, ui, now, VELUM_BTN_A);
+    settle_frames(api, ui, now, 30);
+}
+
 static int run_headless(const opts_t *o) {
     @autoreleasepool {
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
@@ -385,6 +558,7 @@ static int run_headless(const opts_t *o) {
         g_zh = o->zh;
         if (o->long_labels) g_long_labels = "Bildwiederholungsrate und vertikale Synchronisation";
         g_long_segmented = o->long_segmented;
+        g_edge = (o->edge || o->case_name != NULL) ? 1 : 0;
         build_schema();
 
         velum_config_t cfg;
@@ -486,6 +660,8 @@ static int run_headless(const opts_t *o) {
             for (int i = 0; i < 30; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
         }
 
+        if (o->case_name) run_case(api, ui, &now, o->case_name);
+
         if (o->toast)
             api->post_toast(ui, g_zh ? "已导入金手指文件：5 项"
                                         : "Cheat file imported: 5 cheats", 0, 4000);
@@ -554,6 +730,7 @@ static NSWindow *g_win;
 static CAMetalLayer *g_metal_layer;
 static NSTimer *g_timer;
 static int g_quit_after_close = 0;
+static const char *g_case = NULL;   /* interactive: scenario to apply after open */
 
 static void push_buttons(uint32_t b) {
     velum_gamepad_t p; VELUM_INIT_STRUCT(&p);
@@ -621,6 +798,8 @@ static void tick(void) {
         case 'r': bit = VELUM_BTN_X; break;
         case 'q': bit = VELUM_BTN_L1; break;
         case 'e': bit = VELUM_BTN_R1; break;
+        case '[': bit = VELUM_BTN_L2; break;
+        case ']': bit = VELUM_BTN_R2; break;
         case 'm': bit = VELUM_BTN_MENU; break;
         case '\t': {
             /* Runtime theme swap: page, focus, overlay and toast all survive. */
@@ -667,6 +846,8 @@ static void tick(void) {
         case 'r': bit = VELUM_BTN_X; break;
         case 'q': bit = VELUM_BTN_L1; break;
         case 'e': bit = VELUM_BTN_R1; break;
+        case '[': bit = VELUM_BTN_L2; break;
+        case ']': bit = VELUM_BTN_R2; break;
         case 'm': bit = VELUM_BTN_MENU; break;
         default: return;
     }
@@ -698,7 +879,7 @@ static void tick(void) {
                                                  NSWindowStyleMaskResizable
                                          backing:NSBackingStoreBuffered
                                            defer:NO];
-    [g_win setTitle:@"VelumUI — preview"];
+    [g_win setTitle:@"VelumUI — preview · WASD/Enter · [ ] page"];
     /* The timer keeps a raw pointer to the window, so it must outlive every tick. */
     [g_win setReleasedWhenClosed:NO];
     g_win.delegate = self;
@@ -727,6 +908,11 @@ static void tick(void) {
 
     g_now = 1000000000ll;
     g_api->open(g_ui, g_now);
+
+    /* Let the open spring settle so the first painted frame already shows the target state,
+     * then apply the requested edge scenario (same code path as headless snapshots). */
+    settle_frames(g_api, g_ui, &g_now, 120);
+    if (g_case) run_case(g_api, g_ui, &g_now, g_case);
 
     g_timer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60.0 repeats:YES block:^(NSTimer *t) {
         (void)t;
@@ -790,6 +976,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--stepper")) o.stepper = 1;
         else if (!strcmp(argv[i], "--stepper-last")) o.stepper_last = 1;
         else if (!strcmp(argv[i], "--long-segmented")) o.long_segmented = 1;
+        else if (!strcmp(argv[i], "--edge")) o.edge = 1;
+        else if (!strcmp(argv[i], "--case") && i + 1 < argc) {
+            o.case_name = argv[++i];
+            o.edge = 1;
+        }
         else if (!strcmp(argv[i], "--toast")) o.toast = 1;
         else if (!strcmp(argv[i], "--long")) o.long_labels = 1;
         else if (!strcmp(argv[i], "--flat") && i + 1 < argc) g_flat_background = atoi(argv[++i]);
@@ -798,18 +989,42 @@ int main(int argc, char **argv) {
             char *x = strchr(s, 'x');
             if (x) { o.w = atoi(s); o.h = atoi(x + 1); }
         } else if (!strcmp(argv[i], "--help")) {
-            printf("usage: %s [--headless --out p.png] [--preset drawer|card] "
-                   "[--theme obsidian|slate] [--lang en|zh] [--srgb 0|1] "
-                   "[--modal] [--dropdown] [--paged] [--changed] [--stepper] [--stepper-last] "
-                   "[--long-segmented] [--toast] [--size WxH]\n", argv[0]);
+            printf("usage:\n"
+                   "  interactive: %s [--edge] [--case CASE] [window options]\n"
+                   "  headless:    %s --headless --out p.png [--case CASE] [options]\n"
+                   "options: --preset drawer|card --theme obsidian|slate --lang en|zh "
+                   "--srgb 0|1 --modal --dropdown --paged --changed --stepper "
+                   "--stepper-last --long-segmented --toast --long --size WxH\n"
+                   "  --edge      append the Edge cases page (index 5)\n"
+                   "  --case NAME imply --edge and jump straight to that scenario "
+                   "(interactive window and headless snapshot alike)\n"
+                   "cases:", argv[0], argv[0]);
+            for (size_t ci = 0; ci < sizeof k_cases / sizeof k_cases[0]; ++ci)
+                printf(" %s", k_cases[ci]);
+            printf("\n"
+                   "keys: WASD/arrows move, Enter select, Esc back, R reset, Q/E category, "
+                   "[ ] page (L2/R2), M close, Tab theme, T layout\n");
             return 0;
         }
+    }
+
+    if (o.case_name && !case_known(o.case_name)) {
+        fprintf(stderr, "velum preview: unknown case '%s'\navailable cases:\n", o.case_name);
+        for (size_t ci = 0; ci < sizeof k_cases / sizeof k_cases[0]; ++ci)
+            fprintf(stderr, "  %s\n", k_cases[ci]);
+        return 2;
     }
 
     if (headless) return run_headless(&o);
 
     @autoreleasepool {
+        g_case = o.case_name;
+        g_edge = (o.edge || o.case_name != NULL) ? 1 : 0;
         build_schema();
+        printf("velum preview: keys  WASD/arrows move, Enter select, Esc back, R reset, "
+               "Q/E category, [ ] page, M close, Tab theme, T layout%s%s\n",
+               g_case ? " · case " : "", g_case ? g_case : "");
+        fflush(stdout);
         NSApplication *app = [NSApplication sharedApplication];
         [app setActivationPolicy:NSApplicationActivationPolicyRegular];
         VelumApp *delegate = [[VelumApp alloc] init];

@@ -333,6 +333,39 @@ static void test_layout_and_hit(void) {
     API()->destroy(c);
 }
 
+static void test_focus_pill_not_clipped(velum_layout_preset_t preset) {
+    velum_context_t *c = make_ctx(preset);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+    render_null(c, 1920, 1080);
+
+    int32_t clip_i = -1;
+    for (int32_t i = 0; i < c->cmd_n; ++i) {
+        if (c->cmds[i].kind == VELUM_CMD_CLIP && c->cmds[i].h >= 0.0f) { clip_i = i; break; }
+    }
+    CHECK(clip_i >= 0, "the rows must be emitted inside a viewport clip");
+    if (clip_i >= 0) {
+        const velum_cmd_t *clip = &c->cmds[clip_i];
+        const velum_cmd_t *pill = NULL;
+        for (int32_t i = clip_i + 1; i < c->cmd_n; ++i) {
+            const velum_cmd_t *k = &c->cmds[i];
+            if (k->kind == VELUM_CMD_CLIP && k->h < 0.0f) break;
+            if (k->kind == VELUM_CMD_RECT && k->border_w > 0.0f) { pill = k; break; }
+        }
+        CHECK(pill != NULL, "the focused row must draw a bordered focus pill");
+        if (pill) {
+            CHECK(pill->y >= clip->y - 0.01f,
+                  "the focus pill top %.1f must not be cut by the viewport top %.1f",
+                  pill->y, clip->y);
+            CHECK(pill->y + pill->h <= clip->y + clip->h + 0.01f,
+                  "the focus pill bottom %.1f must not be cut by the viewport bottom %.1f",
+                  pill->y + pill->h, clip->y + clip->h);
+        }
+    }
+    API()->destroy(c);
+}
+
 static void test_theme_contrast(void) {
     velum_theme_t t;
     velum_theme_builtin(&t, VELUM_THEME_CONSOLE_OBSIDIAN);
@@ -924,6 +957,8 @@ int main(void) {
     test_overlays();
     test_key_release_drain();
     test_layout_and_hit();
+    test_focus_pill_not_clipped(VELUM_LAYOUT_DRAWER_LEFT);
+    test_focus_pill_not_clipped(VELUM_LAYOUT_CARD_CENTER);
     test_theme_contrast();
     test_contrast_on_composited_panel();
     test_modal_body_wraps();

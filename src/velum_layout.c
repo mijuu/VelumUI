@@ -663,8 +663,11 @@ static void layout_drawer(velum_context_t *c, layout_t *L, const velum_theme_t *
     scroll_to_focus(c, total_h, L->content_h, focus_y, focus_h, t->row_gap * s);
     L->scroll = c->scroll.x;
 
-    clip_push(c, L->content_x - 10.0f * s, L->content_y - 2.0f * s,
-              L->content_w + 20.0f * s, L->content_h + 4.0f * s);
+    /* The viewport must clear the focus pill's own pad and ring, or the first and last row
+     * lose their top/bottom edge to the scissor. */
+    float clip_pad = (t->focus_pad_y + t->glow_width) * s;
+    clip_push(c, L->content_x - 10.0f * s, L->content_y - clip_pad,
+              L->content_w + 20.0f * s, L->content_h + clip_pad * 2.0f);
     draw_rows(c, L, t, rows, n);
     clip_pop(c);
 
@@ -743,8 +746,9 @@ static void layout_card(velum_context_t *c, layout_t *L, const velum_theme_t *t,
     scroll_to_focus(c, total_h, L->content_h, focus_y, focus_h, t->row_gap * s);
     L->scroll = c->scroll.x;
 
-    clip_push(c, L->content_x - 10.0f * s, L->content_y - 2.0f * s,
-              L->content_w + 20.0f * s, L->content_h + 4.0f * s);
+    float clip_pad = (t->focus_pad_y + t->glow_width) * s;
+    clip_push(c, L->content_x - 10.0f * s, L->content_y - clip_pad,
+              L->content_w + 20.0f * s, L->content_h + clip_pad * 2.0f);
     draw_rows(c, L, t, rows, n);
     clip_pop(c);
 

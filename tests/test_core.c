@@ -128,6 +128,15 @@ static void test_spring(void) {
     for (int i = 0; i < 600; ++i) { velum_spring_step(&s, 1.0f / 60.0f); if (s.x > peak) peak = s.x; }
     CHECK(peak < 1.12f, "underdamped spring overshot to %.3f", peak);
     CHECK(velum_spring_rest(&s), "widget spring did not settle");
+
+    /* One 60 Hz step must not leap most of the way to the target: that is the signature of
+     * the dt*omega^2 integrator bug, and it hides every omega change from the eye. */
+    velum_spring_t one;
+    velum_spring_init(&one, 14.0f, 0.9f, 0.0f);
+    velum_spring_set(&one, 1.0f);
+    velum_spring_step(&one, 1.0f / 60.0f);
+    CHECK(one.x > 0.0f && one.x < 0.1f,
+          "one 60 Hz step must stay near the start, got x=%.3f", one.x);
 }
 
 static void test_lifecycle(void) {
@@ -308,6 +317,7 @@ static void test_key_release_drain(void) {
     }
 
     pad(c, 0);
+    advance_ms(c, 600);
     CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSED, "releasing B must finish the close, state=%d",
           (int)API()->lifecycle(c));
     CHECK(!API()->is_capturing_input(c), "a closed menu must not capture input");

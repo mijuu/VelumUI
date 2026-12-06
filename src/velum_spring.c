@@ -25,12 +25,14 @@ void velum_spring_step(velum_spring_t *s, float dt) {
     if (dt > 0.1f) dt = 0.1f;                 /* a stall is not a reason to explode */
     if (velum_spring_rest(s)) { velum_spring_snap(s, s->target); return; }
 
-    const float w = s->omega, ww = w * w, dtww = dt * ww;
+    const float w = s->omega, ww = w * w;
+    const float hoo = dt * ww;               /* dt * omega^2 */
+    const float hhoo = dt * hoo;             /* dt^2 * omega^2 */
     const float f = 1.0f + 2.0f * dt * s->zeta * w;
-    const float inv = 1.0f / (f + dtww);
+    const float inv = 1.0f / (f + hhoo);
 
-    const float x = (f * s->x + dt * s->v + dtww * s->target) * inv;
-    const float v = (s->v + dtww * (s->target - s->x)) * inv;
+    const float x = (f * s->x + dt * s->v + hhoo * s->target) * inv;
+    const float v = (s->v + hoo * (s->target - s->x)) * inv;
 
     s->x = x; s->v = v;
     if (fabsf(s->x - s->target) < VELUM_REST_POS && fabsf(s->v) < VELUM_REST_VEL) {

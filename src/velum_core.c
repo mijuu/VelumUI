@@ -296,7 +296,7 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
     if (x) {
         if (it->has_default && !it->disabled) {
             value_set(c, it, it->default_value);
-            velum_post_toast(c, "Reset to default", 0, 1200);
+            velum_post_toast(c, velum_str(c, VELUM_STR_RESET_TOAST), 0, 1200);
             sfx(c, VELUM_SFX_TICK);
         }
         return;
@@ -606,6 +606,7 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
         c->theme = *cfg->custom_theme;
     else
         velum_theme_builtin(&c->theme, cfg->theme_preset);
+    velum_theme_complete(&c->theme);
 
     /* The theme stays in dp. viewport scale and user_scale are both applied once, in the
      * layout, so a custom theme's numbers mean the same thing as the spec's tables. */
@@ -669,8 +670,31 @@ static void schema_free(velum_context_t *c) {
 }
 
 static void schema_replace(velum_context_t *c, const velum_schema_t *s) {
+    /* Switching the schema is also how a host changes language. Values the user already changed
+     * must survive that, so capture them by id before the old items are released. */
+    typedef struct { char *id; velum_value_t v; } keep_t;
+    keep_t *keep = NULL;
+    uint32_t keep_n = 0;
+    if (c->item_total && s) {
+        keep = (keep_t *)calloc(c->item_total, sizeof *keep);
+        if (keep) {
+            for (uint32_t i = 0; i < c->item_total; ++i) {
+                if (!c->items[i].id || !c->items[i].has_default) continue;
+                if (memcmp(&c->items[i].value, &c->items[i].default_value,
+                           sizeof(velum_value_t)) == 0) continue;
+                keep[keep_n].id = dup_str(c->items[i].id);
+                if (!keep[keep_n].id) continue;
+                keep[keep_n].v = c->items[i].value;
+                ++keep_n;
+            }
+        }
+    }
+
     schema_free(c);
-    if (!s) return;
+    if (!s) {
+        if (keep) { for (uint32_t i = 0; i < keep_n; ++i) free(keep[i].id); free(keep); }
+        return;
+    }
 
     free(c->title); free(c->subtitle);
     c->title = dup_str(s->game_title);
@@ -683,7 +707,11 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s) {
 
     c->pages = (velum_page_t *)calloc(s->page_count ? s->page_count : 1, sizeof *c->pages);
     c->items = (velum_item_t *)calloc(total ? total : 1, sizeof *c->items);
-    if (!c->pages || !c->items) { schema_free(c); return; }
+    if (!c->pages || !c->items) {
+        schema_free(c);
+        if (keep) { for (uint32_t i = 0; i < keep_n; ++i) free(keep[i].id); free(keep); }
+        return;
+    }
 
     uint32_t k = 0;
     for (uint32_t p = 0; p < s->page_count; ++p) {
@@ -720,6 +748,19 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s) {
     }
     clamp_focus(c);
     if (c->state != VELUM_STATE_CLOSED) snapshot_take(c);
+
+    /* Re-apply every edited value onto the freshly built schema, matched by id. */
+    for (uint32_t i = 0; i < keep_n && keep; ++i) {
+        velum_item_t *dst = NULL;
+        for (uint32_t j = 0; j < c->item_total; ++j) {
+            if (c->items[j].id && strcmp(c->items[j].id, keep[i].id) == 0) { dst = &c->items[j]; break; }
+        }
+        if (dst && dst->has_default) dst->value = keep[i].v;
+    }
+    if (keep) {
+        for (uint32_t i = 0; i < keep_n; ++i) free(keep[i].id);
+        free(keep);
+    }
 }
 
 void velum_set_schema(velum_context_t *c, const velum_schema_t *schema) {
@@ -730,6 +771,25 @@ void velum_set_schema(velum_context_t *c, const velum_schema_t *schema) {
 /* ---------------------------------------------------------------------------------------------
  * The exported table
  * ------------------------------------------------------------------------------------------- */
+
+void velum_set_theme(velum_context_t *c, const velum_theme_t *theme) {
+    if (!c) return;
+    if (theme) {
+        c->theme = *theme;
+    } else if (c->cfg.theme_preset == VELUM_THEME_CUSTOM && c->cfg.custom_theme) {
+        c->theme = *c->cfg.custom_theme;
+    } else {
+        velum_theme_builtin(&c->theme, c->cfg.theme_preset);
+    }
+    velum_theme_complete(&c->theme);
+
+    /* Springs keep their current position but adopt the new constants, so a theme swap does not
+     * teleport the panel or the focus ring. */
+    c->panel.omega = c->theme.omega_panel;   c->panel.zeta = c->theme.zeta_panel;
+    c->focus_y.omega = c->theme.omega_focus; c->focus_y.zeta = c->theme.zeta_focus;
+    c->focus_h.omega = c->theme.omega_focus; c->focus_h.zeta = c->theme.zeta_focus;
+    c->scroll.omega = c->theme.omega_scroll; c->scroll.zeta = c->theme.zeta_scroll;
+}
 
 static const velum_api_t g_api = {
     (uint32_t)sizeof(velum_api_t),
@@ -749,7 +809,9 @@ static const velum_api_t g_api = {
     velum_get_value,
     velum_is_modified,
     velum_needs_restart,
-    velum_post_toast
+    velum_post_toast,
+    velum_set_theme,
+    velum_theme_builtin
 };
 
 VELUM_EXPORT const velum_api_t *velum_get_api(uint32_t version) {

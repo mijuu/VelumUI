@@ -398,6 +398,129 @@ static void test_user_scale(void) {
     API()->destroy(c);
 }
 
+/* Switching the schema is how a host changes language; values the user already edited must
+ * survive it, matched by item id. */
+static void test_language_switch_keeps_values(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 400);
+
+    velum_value_t v = { .i = 0, .f = 0.0f };
+    v.i = 0;                                   /* fps default is 2 */
+    API()->set_value(c, "fps", &v);
+    v.i = 0;
+    CHECK(API()->get_value(c, "fps", &v) && v.i == 0, "the value must be applied before the switch");
+    CHECK(API()->is_modified(c, "fps"), "the edited value must read as modified");
+
+    /* Same ids, different strings: a translation, not a different schema. */
+    static velum_item_t tr[4];
+    static velum_page_t tpage[2];
+    static velum_schema_t sch;
+    memcpy(tr, &g_items[0], sizeof tr);
+    tr[2].label = "Bildwiederholungsrate";
+    memcpy(tpage, g_pages, sizeof tpage);
+    tpage[0].items = tr;
+    memset(&sch, 0, sizeof sch);
+    sch.struct_size = (uint32_t)sizeof sch;
+    sch.game_title = "Testspiel";
+    sch.pages = tpage;
+    sch.page_count = 2;
+
+    API()->set_schema(c, &sch);
+    v.i = -1;
+    CHECK(API()->get_value(c, "fps", &v) && v.i == 0,
+          "the edited value must survive a language switch, got %d", v.i);
+    CHECK(API()->is_modified(c, "fps"), "the row must still read as modified after the switch");
+
+    API()->destroy(c);
+}
+
+/* A custom theme that leaves geometry at 0 must be completed, not rendered at size 0. */
+static void test_theme_completion(void) {
+    velum_theme_t zero;
+    memset(&zero, 0, sizeof zero);
+    zero.accent = velum_color_srgb(255, 120, 0, 1.0f);
+
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.theme_preset = VELUM_THEME_CUSTOM;
+    cfg.custom_theme = &zero;
+
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "create with a zero-valued custom theme must succeed");
+    if (!c) return;
+
+    velum_theme_t d;
+    velum_theme_builtin(&d, VELUM_THEME_CONSOLE_OBSIDIAN);
+    CHECK(c->theme.type_body > 0.0f, "type_body must be filled in, got %.2f", c->theme.type_body);
+    CHECK(c->theme.pad_x > 0.0f, "pad_x must be filled in, got %.2f", c->theme.pad_x);
+    CHECK(c->theme.switch_h > 0.0f, "switch_h must be filled in");
+    CHECK(c->theme.modal_w > 0.0f, "modal_w must be filled in");
+    CHECK(c->theme.drawer_w == d.drawer_w, "geometry falls back to the default preset");
+    CHECK(c->theme.omega_panel > 0.0f, "springs must be filled in");
+    /* Colors are never invented: what the host supplied is used verbatim. */
+    CHECK(c->theme.accent.r == zero.accent.r && c->theme.accent.g == zero.accent.g,
+          "a supplied color must be kept as-is");
+
+    API()->destroy(c);
+}
+
+/* set_theme swaps the palette live without resetting the session. */
+static void test_set_theme_preserves_state(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+
+    c->item = 2;
+    c->page = 0;
+
+    velum_theme_t slate;
+    velum_theme_builtin(&slate, VELUM_THEME_HORIZON_SLATE);
+    API()->set_theme(c, &slate);
+
+    CHECK(c->theme.accent.g > c->theme.accent.r, "the slate accent is mint, so green must dominate");
+    CHECK(c->item == 2, "focus must survive a theme swap, item=%d", c->item);
+    CHECK(c->page == 0, "the page must survive a theme swap, page=%d", c->page);
+    CHECK(c->panel.omega == slate.omega_panel, "springs adopt the new constants");
+
+    /* NULL restores the configured preset, not an empty theme. */
+    API()->set_theme(c, NULL);
+    velum_theme_t obs;
+    velum_theme_builtin(&obs, VELUM_THEME_CONSOLE_OBSIDIAN);
+    CHECK(c->theme.accent.b > c->theme.accent.g, "NULL must restore the cyan obsidian preset");
+
+    API()->destroy(c);
+}
+
+/* Chrome strings: defaults when unset, per-field override when set. */
+static void test_chrome_strings(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Cancel") == 0, "default cancel string");
+    CHECK(strcmp(velum_str(c, VELUM_STR_COUNTER_FMT), "%d / %d") == 0, "default counter format");
+    API()->destroy(c);
+
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    VELUM_INIT_STRUCT(&cfg.strings);
+    cfg.strings.cancel = "取消";
+    cfg.strings.settings_title = "设置";
+    /* Everything else left NULL must fall back individually, not wholesale. */
+
+    velum_context_t *z = API()->create(&cfg);
+    CHECK(z != NULL, "create with partial strings must succeed");
+    if (!z) return;
+    CHECK(strcmp(velum_str(z, VELUM_STR_CANCEL), "取消") == 0, "an overridden string is used");
+    CHECK(strcmp(velum_str(z, VELUM_STR_SETTINGS), "设置") == 0, "a second override is used");
+    CHECK(strcmp(velum_str(z, VELUM_STR_CONFIRM), "Confirm") == 0,
+          "an unset string keeps its default, got %s", velum_str(z, VELUM_STR_CONFIRM));
+    API()->destroy(z);
+}
+
 static void test_dlopen(void) {
     void *h = dlopen("build/libvelum.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!h) {
@@ -433,6 +556,10 @@ int main(void) {
     test_layout_and_hit();
     test_theme_contrast();
     test_user_scale();
+    test_language_switch_keeps_values();
+    test_theme_completion();
+    test_set_theme_preserves_state();
+    test_chrome_strings();
     test_dlopen();
 
     printf("%d checks, %d failed\n", g_checks, g_fail);

@@ -243,6 +243,7 @@ typedef struct {
 
     float W, H;
     int32_t encode_srgb;
+    char locale[16];        /* BCP 47 tag for glyph fallback; empty = platform default */
 } metal_impl;
 
 static inline MTLScissorRect make_scissor(NSUInteger x, NSUInteger y, NSUInteger w, NSUInteger h) {
@@ -292,7 +293,11 @@ static int glyph_build(metal_impl *m, glyph_t *g, uint32_t cp, float size) {
         n = 2;
     }
 
-    CTFontRef base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, NULL);
+    CFStringRef lang = NULL;
+    if (m->locale[0])
+        lang = CFStringCreateWithCString(NULL, m->locale, kCFStringEncodingUTF8);
+    CTFontRef base = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, lang);
+    if (lang) CFRelease(lang);
     if (!base) return 0;
     CFStringRef str = CFStringCreateWithCharacters(NULL, ch, (CFIndex)n);
     CTFontRef font = str ? CTFontCreateForString(base, str, CFRangeMake(0, n)) : NULL;
@@ -377,7 +382,9 @@ static const glyph_t *glyph_get(metal_impl *m, uint32_t cp, float size, float *a
  * ------------------------------------------------------------------------------------------- */
 
 /* Measurement: per-codepoint advances from the same glyph cache the renderer draws with, so
- * layout and drawing never disagree by a subpixel. */
+ * layout and drawing never disagree by a subpixel. `utf8_next` is declared below it. */
+static uint32_t utf8_next(const unsigned char **pp);
+
 static float mtl_measure(void *impl, const char *s, int32_t tier, float size_px) {
     (void)tier;
     if (!s || !*s) return 0.0f;
@@ -540,24 +547,30 @@ static void push_glyph_quad(metal_impl *m, float x0, float y0, float x1, float y
     m->n_tv += 6;
 }
 
-static void emit_text(metal_impl *m, const velum_cmd_t *k) {
-    float size = k->size > 0.0f ? k->size : 16.0f;
-    float w = mtl_measure(m, k->text, k->tier, size);
-    float x = k->x;
-    if (k->align == 1) x = k->x + (k->max_w - w) * 0.5f;
-    else if (k->align == 2) x = k->x + k->max_w - w;
+/* Decodes one UTF-8 codepoint and advances *pp. */
+static uint32_t utf8_next(const unsigned char **pp) {
+    const unsigned char *p = *pp;
+    uint32_t cp;
+    if (p[0] < 0x80u) { cp = p[0]; *pp = p + 1; }
+    else if ((p[0] & 0xE0u) == 0xC0u) { cp = ((uint32_t)(p[0] & 0x1Fu) << 6) | (p[1] & 0x3Fu); *pp = p + 2; }
+    else if ((p[0] & 0xF0u) == 0xE0u) {
+        cp = ((uint32_t)(p[0] & 0x0Fu) << 12) | ((uint32_t)(p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu);
+        *pp = p + 3;
+    } else {
+        cp = ((uint32_t)(p[0] & 0x07u) << 18) | ((uint32_t)(p[1] & 0x3Fu) << 12) |
+             ((uint32_t)(p[2] & 0x3Fu) << 6) | (p[3] & 0x3Fu);
+        *pp = p + 4;
+    }
+    return cp;
+}
 
-    velum_color_t col = premul(k->fill);
-    float pen = x;
-    float base_y = k->y + size * 0.86f;   /* k->y is the line's top in layout units */
-
-    for (const unsigned char *p = (const unsigned char *)k->text; *p; ) {
-        uint32_t cp;
-        if (*p < 0x80u) { cp = *p; p += 1; }
-        else if ((*p & 0xE0u) == 0xC0u) { cp = ((uint32_t)(p[0] & 0x1Fu) << 6) | (uint32_t)(p[1] & 0x3Fu); p += 2; }
-        else if ((*p & 0xF0u) == 0xE0u) { cp = ((uint32_t)(p[0] & 0x0Fu) << 12) | ((uint32_t)(p[1] & 0x3Fu) << 6) | (uint32_t)(p[2] & 0x3Fu); p += 3; }
-        else { cp = ((uint32_t)(p[0] & 0x07u) << 18) | ((uint32_t)(p[1] & 0x3Fu) << 12) | ((uint32_t)(p[2] & 0x3Fu) << 6) | (uint32_t)(p[3] & 0x3Fu); p += 4; }
-
+/* Draws the run [s, end) and returns the pen position after it. */
+static float emit_run(metal_impl *m, const char *s, const char *end, float pen, float base_y,
+                      float size, velum_color_t col) {
+    const unsigned char *p = (const unsigned char *)s;
+    const unsigned char *stop = (const unsigned char *)end;
+    while (*p && p < stop) {
+        uint32_t cp = utf8_next(&p);
         float adv = 0.0f;
         const glyph_t *g = glyph_get(m, cp, size, &adv);
         if (g && g->u1 > g->u0)
@@ -566,6 +579,47 @@ static void emit_text(metal_impl *m, const velum_cmd_t *k) {
                             g->u0, g->v0, g->u1, g->v1, col);
         pen += adv;
     }
+    return pen;
+}
+
+static void emit_text(metal_impl *m, const velum_cmd_t *k) {
+    float size = k->size > 0.0f ? k->size : 16.0f;
+    const char *text = k->text;
+    const char *end = text + strlen(text);
+    const char *ell = "\u2026";
+    float ell_w = 0.0f;
+    float w = mtl_measure(m, text, k->tier, size);
+
+    /* A label wider than its column is cut at a codepoint boundary and closed with an ellipsis,
+     * so a long German or Russian string never bleeds into the widget column beside it. */
+    if (k->max_w > 0.0f && w > k->max_w) {
+        ell_w = mtl_measure(m, ell, k->tier, size);
+        float budget = k->max_w - ell_w;
+        if (budget < 0.0f) budget = 0.0f;
+        const unsigned char *p = (const unsigned char *)text;
+        const unsigned char *cut = p;
+        float acc = 0.0f;
+        while (*p) {
+            uint32_t cp = utf8_next(&p);
+            float adv = 0.0f;
+            (void)glyph_get(m, cp, size, &adv);
+            if (acc + adv > budget) break;
+            acc += adv;
+            cut = p;
+        }
+        end = (const char *)cut;
+        w = acc + ell_w;
+    }
+
+    float x = k->x;
+    if (k->align == 1) x = k->x + (k->max_w - w) * 0.5f;
+    else if (k->align == 2) x = k->x + k->max_w - w;
+
+    velum_color_t col = premul(k->fill);
+    float base_y = k->y + size * 0.86f;   /* k->y is the line's top in layout units */
+    float pen = emit_run(m, text, end, x, base_y, size, col);
+    if (ell_w > 0.0f)
+        (void)emit_run(m, ell, ell + strlen(ell), pen, base_y, size, col);
 }
 
 static int mtl_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *f) {
@@ -743,6 +797,13 @@ int velum_metal_attach(velum_context_t *c) {
     if (!m->dev) m->dev = MTLCreateSystemDefaultDevice();
     if (!m->dev) { free(m); return -1; }
     [m->dev retain];
+
+    if (c->cfg.locale) {
+        size_t ln = strlen(c->cfg.locale);
+        if (ln >= sizeof m->locale) ln = sizeof m->locale - 1;
+        memcpy(m->locale, c->cfg.locale, ln);
+        m->locale[ln] = 0;
+    }
 
     m->q = [m->dev newCommandQueue];
     NSError *err = nil;

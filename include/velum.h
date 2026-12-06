@@ -79,6 +79,27 @@ typedef struct velum_theme_t {
     float pad_x, pad_y, row_height, row_gap, rail_width;
     float max_card_w, max_card_h;
 
+    /* Widget geometry. Every widget dimension is a token, so a theme can change the shape of
+     * the controls and not only the palette. A custom theme may leave any of these 0, in which
+     * case the built-in default applies (see docs/DESIGN_SPEC.md, section 3b). */
+    float drawer_w;                                 /* drawer body width */
+    float drawer_max_h;
+    float rail_row_h;                               /* drawer category rail row */
+    float card_side_w;                              /* card preset left column */
+    float card_side_row_h;
+    float switch_h;                                 /* switch pill height cap */
+    float switch_aspect;                            /* switch pill width / height */
+    float segmented_h;                              /* segmented control height cap */
+    float slider_value_w;                           /* slider numeric readout */
+    float slider_track_h;
+    float slider_knob;
+    float modal_w, modal_h;
+    float overlay_w;
+    float overlay_row_h;
+    float button_h, button_gap;                     /* modal buttons */
+    float focus_pad_x, focus_pad_y;                 /* focus pill inset around a row */
+    float badge_pad_x;                              /* restart badge horizontal padding */
+
     float omega_panel, zeta_panel;                  /* springs */
     float omega_focus, zeta_focus;
     float omega_scroll, zeta_scroll;
@@ -222,6 +243,28 @@ typedef void (*velum_sfx_fn)(void *user, velum_sfx_t cue);
 typedef void (*velum_close_fn)(void *user);   /* the menu finished closing; unfreeze the game */
 
 /* ---------------------------------------------------------------------------------------------
+ * Localized chrome
+ * ------------------------------------------------------------------------------------------- */
+
+/* Every string the library draws that is not game content. Leave a field NULL for the built-in
+ * English default. `page_counter_format` is a printf-style format with two ints (page, pages).
+ * Content strings (labels, options, badges) are never here: they come from the schema. */
+typedef struct velum_strings_t {
+    uint32_t struct_size;
+    const char *hint_select;      /* "A  Select" */
+    const char *hint_back;        /* "B  Back" */
+    const char *hint_reset;       /* "X  Reset" */
+    const char *hint_category;    /* "L1 / R1  Category" */
+    const char *cancel;           /* "Cancel" */
+    const char *confirm;          /* "Confirm" */
+    const char *restart_badge;    /* "RESTART" */
+    const char *settings_title;   /* fallback when the schema has no game title */
+    const char *confirm_title;    /* fallback when an item has no confirm_title */
+    const char *reset_to_default; /* toast after X resets a row */
+    const char *page_counter_format;  /* "%d / %d" */
+} velum_strings_t;
+
+/* ---------------------------------------------------------------------------------------------
  * Configuration
  * ------------------------------------------------------------------------------------------- */
 
@@ -232,6 +275,9 @@ typedef struct velum_config_t {
     velum_theme_preset_t theme_preset;
     const velum_theme_t *custom_theme;    /* when theme_preset == VELUM_THEME_CUSTOM */
     float user_scale;                     /* multiplies ui_scale; 0 = 1.0 */
+    const char *locale;                   /* BCP 47 hint for glyph fallback, e.g. "zh-Hans";
+                                           * NULL = the platform default */
+    velum_strings_t strings;              /* NULL fields fall back to English */
 
     velum_action_fn on_action;
     velum_sfx_fn on_sfx;
@@ -325,6 +371,14 @@ typedef struct velum_api_t {
     int32_t (*is_modified)(velum_context_t *ctx, const char *item_id);
     int32_t (*needs_restart)(velum_context_t *ctx);
     void (*post_toast)(velum_context_t *ctx, const char *message, int32_t is_error, uint32_t duration_ms);
+
+    /* Replace the theme at runtime. Colors apply on the next frame with no spring; the current
+     * page, focus, overlay and toast are preserved. Pass NULL to restore the configured preset. */
+    void (*set_theme)(velum_context_t *ctx, const velum_theme_t *theme);
+
+    /* Fill `out` with a built-in preset in dp units. A host that wants to build its own theme
+     * should start from a preset and override fields, rather than zeroing the struct. */
+    void (*theme_preset)(velum_theme_t *out, velum_theme_preset_t preset);
 } velum_api_t;
 
 /* The only exported symbol needed for dlopen use. Returns NULL for an unknown version. */

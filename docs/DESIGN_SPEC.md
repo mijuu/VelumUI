@@ -31,6 +31,44 @@ Type ramp — exactly three sizes:
 | `radius_modal` | 20 dp | confirmation dialog |
 | `radius_full` | half of height | switches, segmented cells, badges |
 
+## 3b. Widget geometry
+
+Every widget dimension is a theme token, so a theme can change the shape of the controls and not
+only the palette. Sizes are in dp and are multiplied by `ui_scale` at layout time.
+
+| Token | Value | Use |
+|---|---|---|
+| `drawer_w` | 400 dp | drawer body width (rail excluded) |
+| `drawer_max_h` | 640 dp | drawer height cap |
+| `rail_row_h` | 44 dp | drawer category rail row |
+| `card_side_w` | 190 dp | card preset left column |
+| `card_side_row_h` | 42 dp | card preset category row |
+| `switch_h` | 32 dp | switch pill height cap |
+| `switch_aspect` | 1.82 | switch pill width / height |
+| `segmented_h` | 36 dp | segmented control height cap |
+| `slider_value_w` | 44 dp | slider numeric readout column |
+| `slider_track_h` | 6 dp | slider track thickness |
+| `slider_knob` | 10 dp | slider knob radius |
+| `modal_w` / `modal_h` | 440 / 240 dp | confirmation dialog |
+| `overlay_w` | 400 dp | list overlay width |
+| `overlay_row_h` | 44 dp | list overlay row |
+| `button_h` / `button_gap` | 44 / 12 dp | modal buttons |
+| `focus_pad_x` / `focus_pad_y` | 8 / 3 dp | focus pill inset around a row |
+| `badge_pad_x` | 14 dp | restart badge horizontal padding |
+
+A custom theme may leave any geometry or spring field at 0; `velum_theme_complete()` then fills it
+from the built-in default. Colors are never defaulted — what the host supplies is used verbatim.
+
+## 3c. Localized chrome
+
+Strings the library draws itself (not game content) come from `velum_strings_t` in the config.
+Each field is independent: a NULL field falls back to its English default, so a locale may translate
+only the hint bar or only the modal buttons. The full set is: the four hint-bar slots, `cancel`,
+`confirm`, `restart_badge`, `settings_title`, `confirm_title`, `reset_to_default`, and
+`page_counter_format` (a two-int printf format). Content strings — labels, subtitles, badges, option
+names — are never in this table; they are the host's schema.
+
+
 ## 3. Color (Console Obsidian — default)
 
 Authored as sRGB hex; converted to linear at load. Alpha is straight (non-premultiplied) in the
@@ -241,3 +279,19 @@ The library never plays audio: it calls `on_sfx` and the host decides.
   one.
 - No layout may place content inside `safe_insets`. A test asserts the drawer/card rect lies
   within the safe rect for a set of aspect ratios and insets.
+
+## 11. Text and localization
+
+Content and chrome strings are UTF-8 and owned by the host; the core stores no locale. Glyphs are
+rasterized on demand through the platform font cascade, so the library ships no font and no
+pre-baked atlas. A `locale` hint (BCP 47) in the config selects the right CJK variant for shared
+Han characters; leaving it NULL uses the platform default.
+
+A single-line run wider than its column is truncated at a codepoint boundary and closed with
+U+2026, so a long German or Russian label stops at the column edge instead of running under the
+widget beside it. Truncation is measured with the same glyph advances the renderer draws with, so
+the ellipsis lands exactly on the boundary.
+
+Non-goals, deliberately: no shaping or bidi reordering (Arabic and Hebrew read in logical order,
+not visual), no pluralization, no numeric or date localization, and no IME or text input. The menu
+is controller-driven by design.

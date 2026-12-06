@@ -114,6 +114,28 @@ static void theme_common(velum_theme_t *t) {
     t->rail_width = 56.0f;
     t->max_card_w = 760.0f;
     t->max_card_h = 480.0f;
+
+    /* Widget geometry defaults. A custom theme that leaves these 0 gets these values. */
+    t->drawer_w = 400.0f;
+    t->drawer_max_h = 640.0f;
+    t->rail_row_h = 44.0f;
+    t->card_side_w = 190.0f;
+    t->card_side_row_h = 42.0f;
+    t->switch_h = 32.0f;
+    t->switch_aspect = 1.82f;
+    t->segmented_h = 36.0f;
+    t->slider_value_w = 44.0f;
+    t->slider_track_h = 6.0f;
+    t->slider_knob = 10.0f;
+    t->modal_w = 440.0f;
+    t->modal_h = 240.0f;
+    t->overlay_w = 400.0f;
+    t->overlay_row_h = 44.0f;
+    t->button_h = 44.0f;
+    t->button_gap = 12.0f;
+    t->focus_pad_x = 8.0f;
+    t->focus_pad_y = 3.0f;
+    t->badge_pad_x = 14.0f;
     t->omega_panel = 24.0f;  t->zeta_panel = 1.00f;
     t->omega_focus = 28.0f;  t->zeta_focus = 1.00f;
     t->omega_scroll = 26.0f; t->zeta_scroll = 1.00f;
@@ -147,4 +169,98 @@ void velum_theme_builtin(velum_theme_t *t, velum_theme_preset_t preset) {
         t->accent = velum_color_srgb(76, 194, 255, 1.0f);
         t->accent_soft = velum_color_srgb(76, 194, 255, 0.18f);
     }
+}
+
+/* A host may fill in only the fields it cares about. Any geometry field left at 0, and any
+ * spring left at 0, takes the built-in default; colors are used exactly as given. */
+void velum_theme_complete(velum_theme_t *t) {
+    velum_theme_t d;
+    theme_common(&d);
+
+    if (!(t->type_title   > 0.0f)) t->type_title   = d.type_title;
+    if (!(t->type_body    > 0.0f)) t->type_body    = d.type_body;
+    if (!(t->type_caption > 0.0f)) t->type_caption = d.type_caption;
+    if (!(t->radius_panel > 0.0f)) t->radius_panel = d.radius_panel;
+    if (!(t->radius_row   > 0.0f)) t->radius_row   = d.radius_row;
+    if (!(t->radius_modal > 0.0f)) t->radius_modal = d.radius_modal;
+    if (!(t->shadow_blur  > 0.0f)) t->shadow_blur  = d.shadow_blur;
+    if (!(t->glow_width   > 0.0f)) t->glow_width   = d.glow_width;
+    if (!(t->pad_x > 0.0f)) t->pad_x = d.pad_x;
+    if (!(t->pad_y > 0.0f)) t->pad_y = d.pad_y;
+    if (!(t->row_height > 0.0f)) t->row_height = d.row_height;
+    if (!(t->rail_width > 0.0f)) t->rail_width = d.rail_width;
+    if (!(t->max_card_w > 0.0f)) t->max_card_w = d.max_card_w;
+    if (!(t->max_card_h > 0.0f)) t->max_card_h = d.max_card_h;
+
+    if (!(t->drawer_w        > 0.0f)) t->drawer_w        = d.drawer_w;
+    if (!(t->drawer_max_h    > 0.0f)) t->drawer_max_h    = d.drawer_max_h;
+    if (!(t->rail_row_h      > 0.0f)) t->rail_row_h      = d.rail_row_h;
+    if (!(t->card_side_w     > 0.0f)) t->card_side_w     = d.card_side_w;
+    if (!(t->card_side_row_h > 0.0f)) t->card_side_row_h = d.card_side_row_h;
+    if (!(t->switch_h        > 0.0f)) t->switch_h        = d.switch_h;
+    if (!(t->switch_aspect   > 0.0f)) t->switch_aspect   = d.switch_aspect;
+    if (!(t->segmented_h     > 0.0f)) t->segmented_h     = d.segmented_h;
+    if (!(t->slider_value_w  > 0.0f)) t->slider_value_w  = d.slider_value_w;
+    if (!(t->slider_track_h  > 0.0f)) t->slider_track_h  = d.slider_track_h;
+    if (!(t->slider_knob     > 0.0f)) t->slider_knob     = d.slider_knob;
+    if (!(t->modal_w         > 0.0f)) t->modal_w         = d.modal_w;
+    if (!(t->modal_h         > 0.0f)) t->modal_h         = d.modal_h;
+    if (!(t->overlay_w       > 0.0f)) t->overlay_w       = d.overlay_w;
+    if (!(t->overlay_row_h   > 0.0f)) t->overlay_row_h   = d.overlay_row_h;
+    if (!(t->button_h        > 0.0f)) t->button_h        = d.button_h;
+    if (!(t->badge_pad_x     > 0.0f)) t->badge_pad_x     = d.badge_pad_x;
+
+    if (!(t->omega_panel  > 0.0f)) t->omega_panel  = d.omega_panel;
+    if (!(t->zeta_panel   > 0.0f)) t->zeta_panel   = d.zeta_panel;
+    if (!(t->omega_focus  > 0.0f)) t->omega_focus  = d.omega_focus;
+    if (!(t->zeta_focus   > 0.0f)) t->zeta_focus   = d.zeta_focus;
+    if (!(t->omega_scroll > 0.0f)) t->omega_scroll = d.omega_scroll;
+    if (!(t->zeta_scroll  > 0.0f)) t->zeta_scroll  = d.zeta_scroll;
+    if (!(t->omega_widget > 0.0f)) t->omega_widget = d.omega_widget;
+    if (!(t->zeta_widget  > 0.0f)) t->zeta_widget  = d.zeta_widget;
+
+    t->struct_size = (uint32_t)sizeof *t;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Chrome strings: a NULL field means the built-in English default.                            */
+
+const velum_strings_t *velum_strings(const velum_context_t *c) {
+    static const velum_strings_t k_default = {
+        (uint32_t)sizeof(velum_strings_t),
+        "A  Select", "B  Back", "X  Reset", "L1 / R1  Category",
+        "Cancel", "Confirm", "RESTART", "Settings", "Confirm",
+        "Reset to default", "%d / %d"
+    };
+    return (c && c->cfg.strings.struct_size >= (uint32_t)sizeof(velum_strings_t))
+               ? &c->cfg.strings : &k_default;
+}
+
+const char *velum_str(const velum_context_t *c, velum_string_kind_t kind) {
+    const velum_strings_t *s = velum_strings(c);
+    const char *v = NULL;
+    switch (kind) {
+        case VELUM_STR_HINT_SELECT:   v = s->hint_select; break;
+        case VELUM_STR_HINT_BACK:     v = s->hint_back; break;
+        case VELUM_STR_HINT_RESET:    v = s->hint_reset; break;
+        case VELUM_STR_HINT_CATEGORY: v = s->hint_category; break;
+        case VELUM_STR_CANCEL:        v = s->cancel; break;
+        case VELUM_STR_CONFIRM:       v = s->confirm; break;
+        case VELUM_STR_RESTART_BADGE: v = s->restart_badge; break;
+        case VELUM_STR_SETTINGS:      v = s->settings_title; break;
+        case VELUM_STR_CONFIRM_TITLE: v = s->confirm_title; break;
+        case VELUM_STR_RESET_TOAST:   v = s->reset_to_default; break;
+        case VELUM_STR_COUNTER_FMT:   v = s->page_counter_format; break;
+        case VELUM_STR_COUNT:         break;
+    }
+    return (v && *v) ? v : velum_default_string(kind);
+}
+
+const char *velum_default_string(velum_string_kind_t kind) {
+    static const char *const k_defaults[] = {
+        "A  Select", "B  Back", "X  Reset", "L1 / R1  Category",
+        "Cancel", "Confirm", "RESTART", "Settings", "Confirm",
+        "Reset to default", "%d / %d"
+    };
+    return k_defaults[kind];
 }

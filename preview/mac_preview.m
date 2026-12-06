@@ -114,6 +114,7 @@ typedef struct { const char *en, *zh; } str2;
 static str2 S(const char *en, const char *zh) { str2 s = { en, zh }; return s; }
 
 static int g_zh = 0;
+static const char *g_long_labels = NULL;
 static const char *T(str2 s) { return g_zh ? s.zh : s.en; }
 
 static velum_item_t g_items[5][8];
@@ -147,6 +148,7 @@ static void build_schema(void) {
 
         it = add_item(0, "sr", S("Super Resolution", "超级分辨率"), VELUM_ITEM_SWITCH);
         it->value.i = 1; it->default_value.i = 1; it->has_default = 1;
+        if (g_long_labels) it->label = g_long_labels;
 
         it = add_item(0, "sharp", S("Sharpness", "锐度"), VELUM_ITEM_SLIDER);
         it->value.f = 55.0f; it->default_value.f = 55.0f; it->has_default = 1;
@@ -175,6 +177,14 @@ static void build_schema(void) {
         it = add_item(1, "dyn", S("Dynamic Resolution", "动态分辨率"), VELUM_ITEM_SWITCH);
         it->value.i = 0; it->default_value.i = 0; it->has_default = 1;
         it->apply_mode = VELUM_APPLY_RESTART_REQUIRED;
+
+        /* A German label longer than the label column: proves the ellipsis truncation. */
+        if (g_long_labels) {
+            it = add_item(1, "vsync", S("Vertical Synchronisation", "垂直同步"),
+                          VELUM_ITEM_SWITCH);
+            it->label = g_long_labels;
+            it->value.i = 1; it->default_value.i = 1; it->has_default = 1;
+        }
 
         it = add_item(1, "turbo", S("GPU Turbo", "GPU 加速"), VELUM_ITEM_SWITCH);
         it->value.i = 1; it->default_value.i = 1; it->has_default = 1;
@@ -324,6 +334,7 @@ typedef struct {
     int modal;
     int dropdown;
     int toast;
+    int long_labels;
     int w, h;
 } opts_t;
 
@@ -345,6 +356,7 @@ static int run_headless(const opts_t *o) {
         if (!dev) { fprintf(stderr, "velum preview: no Metal device\n"); return 1; }
 
         g_zh = o->zh;
+        if (o->long_labels) g_long_labels = "Bildwiederholungsrate und vertikale Synchronisation";
         build_schema();
 
         velum_config_t cfg;
@@ -356,6 +368,30 @@ static int run_headless(const opts_t *o) {
                                ? VELUM_THEME_HORIZON_SLATE : VELUM_THEME_CONSOLE_OBSIDIAN;
         cfg.be.mtl.device = (void *)dev;
         cfg.user_scale = 0;
+        cfg.locale = o->zh ? "zh-Hans" : "en";
+        VELUM_INIT_STRUCT(&cfg.strings);
+        if (o->zh) {
+            cfg.strings.hint_select   = "A  选择";
+            cfg.strings.hint_back     = "B  返回";
+            cfg.strings.hint_reset    = "X  重置";
+            cfg.strings.hint_category = "L1 / R1  分类";
+            cfg.strings.cancel        = "取消";
+            cfg.strings.confirm       = "确认";
+            cfg.strings.restart_badge = "需重启";
+            cfg.strings.settings_title = "设置";
+            cfg.strings.confirm_title  = "确认";
+            cfg.strings.reset_to_default = "已重置为默认值";
+        } else if (o->long_labels) {
+            cfg.strings.hint_select   = "A  Auswählen";
+            cfg.strings.hint_back     = "B  Zurück";
+            cfg.strings.hint_reset    = "X  Zurücksetzen";
+            cfg.strings.hint_category = "L1 / R1  Kategorie";
+            cfg.strings.cancel        = "Abbrechen";
+            cfg.strings.confirm       = "Bestätigen";
+            cfg.strings.restart_badge = "NEUSTART";
+            cfg.strings.settings_title = "Einstellungen";
+            cfg.strings.reset_to_default = "Auf Standard zurückgesetzt";
+        }
 
         const velum_api_t *api = velum_get_api(VELUM_API_VERSION);
         velum_context_t *ui = api->create(&cfg);
@@ -453,6 +489,9 @@ static int run_headless(const opts_t *o) {
 static velum_context_t *g_ui;
 static const velum_api_t *g_api;
 static id<MTLDevice> g_dev;
+static int g_theme_flip = 0;
+static int g_layout_flip = 0;
+static velum_layout_preset_t g_layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
 static id<MTLCommandQueue> g_q;
 static id<MTLTexture> g_game;
 static float g_dpr = 1.0f;
@@ -522,24 +561,24 @@ static void tick(void) {
         case 'e': bit = VELUM_BTN_R1; break;
         case 'm': bit = VELUM_BTN_MENU; break;
         case '\t': {
-            velum_config_t cfg; VELUM_INIT_STRUCT(&cfg);
-            cfg.backend = VELUM_BACKEND_METAL;
-            cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
-            cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
-            cfg.be.mtl.device = (void *)g_dev;
-            g_api->destroy(g_ui);
-            g_ui = g_api->create(&cfg);
-            g_api->set_schema(g_ui, &g_schema);
-            g_api->open(g_ui, g_now);
+            /* Runtime theme swap: page, focus, overlay and toast all survive. */
+            g_theme_flip = !g_theme_flip;
+            velum_theme_t t;
+            g_api->theme_preset(&t, g_theme_flip ? VELUM_THEME_HORIZON_SLATE
+                                                 : VELUM_THEME_CONSOLE_OBSIDIAN);
+            g_api->set_theme(g_ui, &t);
             return;
         }
         case 't': {
+            /* Runtime layout swap: switch preset and keep the session state. */
+            g_layout_flip = !g_layout_flip;
+            g_layout_preset = g_layout_flip ? VELUM_LAYOUT_CARD_CENTER : VELUM_LAYOUT_DRAWER_LEFT;
+            g_api->destroy(g_ui);
             velum_config_t cfg; VELUM_INIT_STRUCT(&cfg);
             cfg.backend = VELUM_BACKEND_METAL;
-            cfg.theme_preset = VELUM_THEME_HORIZON_SLATE;
-            cfg.layout_preset = VELUM_LAYOUT_CARD_CENTER;
+            cfg.theme_preset = g_theme_flip ? VELUM_THEME_HORIZON_SLATE : VELUM_THEME_CONSOLE_OBSIDIAN;
+            cfg.layout_preset = g_layout_preset;
             cfg.be.mtl.device = (void *)g_dev;
-            g_api->destroy(g_ui);
             g_ui = g_api->create(&cfg);
             g_api->set_schema(g_ui, &g_schema);
             g_api->open(g_ui, g_now);
@@ -659,6 +698,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--modal")) o.modal = 1;
         else if (!strcmp(argv[i], "--dropdown")) o.dropdown = 1;
         else if (!strcmp(argv[i], "--toast")) o.toast = 1;
+        else if (!strcmp(argv[i], "--long")) o.long_labels = 1;
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) {
             char *s = argv[++i];
             char *x = strchr(s, 'x');

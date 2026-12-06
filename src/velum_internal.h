@@ -50,6 +50,29 @@ uint64_t velum_hash_str(uint64_t h, const char *s);
 int64_t velum_now_ns(void);
 
 /* ---------------------------------------------------------------------------------------------
+ * Localized chrome
+ * ------------------------------------------------------------------------------------------- */
+
+typedef enum velum_string_kind_t {
+    VELUM_STR_HINT_SELECT = 0,
+    VELUM_STR_HINT_BACK,
+    VELUM_STR_HINT_RESET,
+    VELUM_STR_HINT_CATEGORY,
+    VELUM_STR_CANCEL,
+    VELUM_STR_CONFIRM,
+    VELUM_STR_RESTART_BADGE,
+    VELUM_STR_SETTINGS,
+    VELUM_STR_CONFIRM_TITLE,
+    VELUM_STR_RESET_TOAST,
+    VELUM_STR_COUNTER_FMT,
+    VELUM_STR_COUNT
+} velum_string_kind_t;
+
+const velum_strings_t *velum_strings(const velum_context_t *c);   /* never NULL */
+const char *velum_str(const velum_context_t *c, velum_string_kind_t kind);
+const char *velum_default_string(velum_string_kind_t kind);
+
+/* ---------------------------------------------------------------------------------------------
  * Draw list
  * ------------------------------------------------------------------------------------------- */
 
@@ -174,6 +197,7 @@ uint32_t velum_total_visible_focusable(const velum_context_t *c);
 
 /* theme.c */
 void velum_theme_builtin(velum_theme_t *t, velum_theme_preset_t preset);
+void velum_theme_complete(velum_theme_t *t);   /* fill 0-valued fields with defaults */
 
 /* layout.c */
 void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi);

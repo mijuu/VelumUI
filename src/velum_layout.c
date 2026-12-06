@@ -131,8 +131,8 @@ static float measure(velum_context_t *c, const char *s, int32_t tier, float size
 static void paint_switch(velum_context_t *c, float x, float y, float w, float h,
                          float on_t, velum_color_t off_col, velum_color_t accent, float s) {
     float pill_h = h * 0.50f;
-    if (pill_h > 32.0f * s) pill_h = 32.0f * s;
-    float pill_w = pill_h * 1.82f;
+    if (pill_h > c->theme.switch_h * s) pill_h = c->theme.switch_h * s;
+    float pill_w = pill_h * c->theme.switch_aspect;
     float px = x + w - pill_w, py = y + (h - pill_h) * 0.5f;
     velum_color_t bg = velum_color_mix(&off_col, &accent, on_t);
     rect_fill(c, px, py, pill_w, pill_h, pill_h * 0.5f, bg);
@@ -148,7 +148,7 @@ static void paint_segmented(velum_context_t *c, const velum_item_t *it, float x,
     uint32_t n = it->option_count;
     if (!n) return;
     float ph = h * 0.58f;
-    if (ph > 36.0f * s) ph = 36.0f * s;
+    if (ph > t->segmented_h * s) ph = t->segmented_h * s;
     float py = y + (h - ph) * 0.5f;
     float inset = 3.0f * s;
     rect_fill(c, x, py, w, ph, ph * 0.5f, t->surface_sunken);
@@ -176,10 +176,10 @@ static void paint_segmented(velum_context_t *c, const velum_item_t *it, float x,
 
 static void paint_slider(velum_context_t *c, const velum_item_t *it, float x, float y, float w,
                          float h, const velum_theme_t *t, float s) {
-    float value_w = 44.0f * s;
-    float track_w = w - value_w - 12.0f * s;
+    float value_w = t->slider_value_w * s;
+    float track_w = w - value_w - t->button_gap * s;
     if (track_w < 40.0f * s) track_w = 40.0f * s;
-    float th = 6.0f * s;
+    float th = t->slider_track_h * s;
     float tx = x, ty = y + (h - th) * 0.5f;
     rect_fill(c, tx, ty, track_w, th, th * 0.5f, t->surface_sunken);
 
@@ -189,14 +189,14 @@ static void paint_slider(velum_context_t *c, const velum_item_t *it, float x, fl
     if (f > 1.0f) f = 1.0f;
     if (f > 0.0f) rect_fill(c, tx, ty, track_w * f, th, th * 0.5f, t->accent);
 
-    float kr = 10.0f * s;
+    float kr = t->slider_knob * s;
     if (kr > h * 0.19f) kr = h * 0.19f;
     rect_fill(c, tx + track_w * f - kr, ty + th * 0.5f - kr, kr * 2.0f, kr * 2.0f, kr,
               t->text_primary);
 
     char buf[32];
     snprintf(buf, sizeof buf, "%d", (int)(it->value.f + 0.5f));
-    text(c, tx + track_w + 12.0f * s, y + h * 0.5f - t->type_caption * s * 0.52f,
+    text(c, tx + track_w + t->button_gap * s, y + h * 0.5f - t->type_caption * s * 0.52f,
          value_w, buf, 2, t->text_secondary, 2);
 }
 
@@ -218,7 +218,10 @@ static void paint_panel(velum_context_t *c, const layout_t *L, const velum_theme
 
 static void paint_hint_bar(velum_context_t *c, const layout_t *L, const velum_theme_t *t) {
     float s = dp(L);
-    static const char *const hints[4] = { "A  Select", "B  Back", "X  Reset", "L1 / R1  Category" };
+    const char *hints[4] = {
+        velum_str(c, VELUM_STR_HINT_SELECT), velum_str(c, VELUM_STR_HINT_BACK),
+        velum_str(c, VELUM_STR_HINT_RESET),  velum_str(c, VELUM_STR_HINT_CATEGORY)
+    };
     float size = t->type_caption * s;
     float gap = t->pad_x * s * 0.55f;
 
@@ -345,10 +348,10 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
         if (p->vis_index == c->item && c->overlay == 0) {
             velum_cmd_t *pill = cmd_push(c, VELUM_CMD_RECT);
             if (pill) {
-                pill->x = cx - 8.0f * s;
-                pill->y = y - 3.0f * s;
-                pill->w = cw + 16.0f * s;
-                pill->h = rh + 6.0f * s;
+                pill->x = cx - t->focus_pad_x * s;
+                pill->y = y - t->focus_pad_y * s;
+                pill->w = cw + t->focus_pad_x * 2.0f * s;
+                pill->h = rh + t->focus_pad_y * 2.0f * s;
                 pill->radius = t->radius_row * s;
                 pill->fill = t->accent_soft;
                 pill->fill2 = t->accent_soft;
@@ -385,15 +388,17 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
 
         /* A restart badge belongs to the row, not to its widget: any kind can need one. */
         if (it->apply_mode == VELUM_APPLY_RESTART_REQUIRED) {
+            const char *badge = velum_str(c, VELUM_STR_RESTART_BADGE);
             float bs = t->type_caption * s * 0.82f;
-            float bw = measure(c, "RESTART", 2, bs) + 14.0f * s;
+            float bw = measure(c, badge, 2, bs) + t->badge_pad_x * s;
             float bh = bs * 1.9f;
             float lx = measure(c, it->label, 1, body);
             float bx = cx + lx + 10.0f * s;
             float by = ly + body * 0.52f - bh * 0.5f;
+            if (lx > label_w) bx = cx + label_w + 10.0f * s;
             if (bx + bw <= wx - 8.0f * s) {
                 rect_fill(c, bx, by, bw, bh, bh * 0.5f, velum_color_mul_a(&t->warn, 0.22f));
-                text(c, bx, by + bh * 0.5f - bs * 0.52f, bw, "RESTART", 2, t->warn, 1);
+                text(c, bx, by + bh * 0.5f - bs * 0.52f, bw, badge, 2, t->warn, 1);
             }
         }
 
@@ -465,7 +470,7 @@ static void layout_drawer(velum_context_t *c, layout_t *L, const velum_theme_t *
     float s = dp(L);
     float rail = t->rail_width * s;
     float pad = t->pad_x * s;
-    float body_w = 400.0f * s;
+    float body_w = t->drawer_w * s;
     float total_w = rail + body_w;
     float avail = L->W - L->ins_l - L->ins_r - pad * 1.2f;
     if (total_w > avail) {
@@ -476,7 +481,7 @@ static void layout_drawer(velum_context_t *c, layout_t *L, const velum_theme_t *
 
     L->w = total_w;
     L->h = L->H - L->ins_t - L->ins_b - pad * 1.2f;
-    if (L->h > 640.0f * s) L->h = 640.0f * s;
+    if (L->h > t->drawer_max_h * s) L->h = t->drawer_max_h * s;
     L->x = L->ins_l + pad * 0.6f - (1.0f - open_t) * (total_w * 0.45f);
     L->y = L->ins_t + pad * 0.6f;
 
@@ -486,7 +491,7 @@ static void layout_drawer(velum_context_t *c, layout_t *L, const velum_theme_t *
 
     /* Category rail along the panel's left edge. */
     float ry = L->y + pad * 2.0f;
-    float rh = 44.0f * s;
+    float rh = t->rail_row_h * s;
     float rstep = rh + t->row_gap * s * 0.6f;
 
     if (c->page_count > 0) {
@@ -514,7 +519,8 @@ static void layout_drawer(velum_context_t *c, layout_t *L, const velum_theme_t *
 
     /* Header. */
     float hy = L->y + pad * 0.85f;
-    text(c, L->content_x, hy, L->content_w, c->title ? c->title : "Settings", 0, t->text_primary, 0);
+    text(c, L->content_x, hy, L->content_w,
+         c->title ? c->title : velum_str(c, VELUM_STR_SETTINGS), 0, t->text_primary, 0);
     float head_h = t->type_title * s * 1.45f;
     if (c->subtitle && *c->subtitle) {
         text(c, L->content_x, hy + head_h, L->content_w, c->subtitle, 2, t->text_secondary, 0);
@@ -566,16 +572,17 @@ static void layout_card(velum_context_t *c, layout_t *L, const velum_theme_t *t,
 
     paint_panel(c, L, t, open_t, 0);
 
-    float side_w = 190.0f * s;
+    float side_w = t->card_side_w * s;
     if (side_w > cw * 0.40f) side_w = cw * 0.40f;
 
     float sx = L->x + pad * 0.8f;
     float sy = L->y + pad * 0.8f;
-    text(c, sx, sy, side_w - pad * 0.4f, c->title ? c->title : "Settings", 2,
+    text(c, sx, sy, side_w - pad * 0.4f,
+         c->title ? c->title : velum_str(c, VELUM_STR_SETTINGS), 2,
          t->text_secondary, 0);
 
     float ry0 = sy + t->type_caption * s * 2.1f;
-    float rh = 42.0f * s;
+    float rh = t->card_side_row_h * s;
     float rstep = rh + t->row_gap * s * 0.5f;
 
     for (uint32_t p = 0; p < c->page_count && p < 16; ++p) {
@@ -639,10 +646,10 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
     layout_t M = *L;
 
     if (c->overlay == 2) {
-        float mw = 440.0f * s;
+        float mw = t->modal_w * s;
         float avail = L->W - 2.0f * (L->ins_l + pad);
         if (mw > avail) mw = avail;
-        float mh = 240.0f * s;
+        float mh = t->modal_h * s;
 
         M.x = L->ins_l + (L->W - L->ins_l - L->ins_r - mw) * 0.5f;
         M.y = L->ins_t + (L->H - L->ins_t - L->ins_b - mh) * 0.5f;
@@ -650,14 +657,15 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
         paint_panel(c, &M, t, 1.0f, 1);
 
         text(c, M.x + pad, M.y + pad * 0.9f, M.w - pad * 2.0f,
-             it->confirm_title ? it->confirm_title : "Confirm", 0, t->text_primary, 0);
+             it->confirm_title ? it->confirm_title : velum_str(c, VELUM_STR_CONFIRM_TITLE),
+             0, t->text_primary, 0);
         if (it->confirm_body && *it->confirm_body)
             text(c, M.x + pad, M.y + pad * 0.9f + t->type_title * s * 1.75f,
                  M.w - pad * 2.0f, it->confirm_body, 2, t->text_secondary, 0);
 
-        static const char *const labels[2] = { "Cancel", "Confirm" };
-        float bh = 44.0f * s;
-        float gap = 12.0f * s;
+        const char *labels[2] = { velum_str(c, VELUM_STR_CANCEL), velum_str(c, VELUM_STR_CONFIRM) };
+        float bh = t->button_h * s;
+        float gap = t->button_gap * s;
         float bw = (M.w - pad * 1.6f - gap) * 0.5f;
         float by = M.y + M.h - pad * 0.8f - bh;
         velum_color_t dark_ink = t->toast_bg;
@@ -701,13 +709,13 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
     uint32_t ps = it->page_size ? it->page_size : (n > 8u ? 8u : n);
     if (ps == 0) ps = 1;
 
-    float row_h = 44.0f * s;
+    float row_h = t->overlay_row_h * s;
     uint32_t shown = ps < n ? ps : n;
     float lh = (float)shown * row_h + pad * 1.5f;
     float max_h = L->H - L->ins_t - L->ins_b - pad * 2.0f;
     if (lh > max_h) lh = max_h;
 
-    float lw = 400.0f * s;
+    float lw = t->overlay_w * s;
     float avail_w = L->W - 2.0f * (L->ins_l + pad);
     if (lw > avail_w) lw = avail_w;
 
@@ -740,7 +748,8 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
         int32_t pages = (int32_t)((n + ps - 1) / ps);
         if (pages > 1) {
             char buf[32];
-            snprintf(buf, sizeof buf, "%d / %d", c->overlay_page + 1, pages);
+            snprintf(buf, sizeof buf, velum_str(c, VELUM_STR_COUNTER_FMT),
+                     c->overlay_page + 1, pages);
             text(c, M.x + M.w - pad * 2.6f, M.y + M.h - pad * 0.85f, pad * 2.4f, buf, 2,
                  t->text_disabled, 2);
         }

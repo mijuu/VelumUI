@@ -499,7 +499,7 @@ static int run_headless(const opts_t *o) {
 @interface VelumView : NSView
 @end
 
-@interface VelumApp : NSObject <NSApplicationDelegate>
+@interface VelumApp : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @end
 
 static velum_context_t *g_ui;
@@ -517,6 +517,8 @@ static int64_t g_next_frame = 0;
 static uint32_t g_rev = 1;
 static NSWindow *g_win;
 static CAMetalLayer *g_metal_layer;
+static NSTimer *g_timer;
+static int g_quit_after_close = 0;
 
 static void push_buttons(uint32_t b) {
     velum_gamepad_t p; VELUM_INIT_STRUCT(&p);
@@ -548,10 +550,19 @@ static void draw_once(void) {
 }
 
 static void tick(void) {
+    if (!g_win || !g_metal_layer || !g_ui) return;
     g_now += 8333333ll;
-    if (g_api->want_frame(g_ui, g_now) || g_api->lifecycle(g_ui) != VELUM_STATE_CLOSED) {
+
+    int32_t want = g_api->want_frame(g_ui, g_now);
+    if (g_quit_after_close && g_api->lifecycle(g_ui) == VELUM_STATE_CLOSED) {
+        /* The close spring has finished and the menu is gone: shut down through AppKit so the
+         * previewer exits with a normal status instead of dying inside this timer. */
+        [NSApp terminate:nil];
+        return;
+    }
+    if (want || g_api->lifecycle(g_ui) != VELUM_STATE_CLOSED) {
         /* One correction frame after the last wanted frame keeps the close transition visible. */
-        if (g_api->want_frame(g_ui, g_now) || g_now >= g_next_frame) {
+        if (want || g_now >= g_next_frame) {
             draw_once();
             g_next_frame = g_now + 16666666ll;
         }
@@ -653,8 +664,11 @@ static void tick(void) {
                                          backing:NSBackingStoreBuffered
                                            defer:NO];
     [g_win setTitle:@"VelumUI — preview"];
+    /* The timer keeps a raw pointer to the window, so it must outlive every tick. */
+    [g_win setReleasedWhenClosed:NO];
+    g_win.delegate = self;
     VelumView *v = [[VelumView alloc] initWithFrame:frame];
-    g_metal_layer = [CAMetalLayer layer];
+    g_metal_layer = [[CAMetalLayer layer] retain];   /* +[CALayer layer] is autoreleased */
     g_metal_layer.device = g_dev;
     g_metal_layer.pixelFormat = MTLPixelFormatBGRA8Unorm_sRGB;
     g_metal_layer.framebufferOnly = NO;
@@ -663,6 +677,7 @@ static void tick(void) {
     g_win.contentView = v;
     [g_win makeKeyAndOrderFront:nil];
     [g_win makeFirstResponder:v];
+    [v release];   /* the window retains its content view */
     [NSApp activateIgnoringOtherApps:YES];
     g_dpr = g_win.backingScaleFactor;
 
@@ -678,7 +693,7 @@ static void tick(void) {
     g_now = 1000000000ll;
     g_api->open(g_ui, g_now);
 
-    [NSTimer scheduledTimerWithTimeInterval:1.0 / 60.0 repeats:YES block:^(NSTimer *t) {
+    g_timer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60.0 repeats:YES block:^(NSTimer *t) {
         (void)t;
         CGSize ds = g_win.contentView.bounds.size;
         float sc = g_win.backingScaleFactor;
@@ -687,6 +702,28 @@ static void tick(void) {
         g_metal_layer.contentsScale = sc;
         tick();
     }];
+}
+- (BOOL)windowShouldClose:(NSWindow *)w {
+    (void)w;
+    if (!g_ui) return YES;
+    if (!g_quit_after_close) {
+        /* Let the menu play its close spring and quit from tick() once it is gone. */
+        g_quit_after_close = 1;
+        g_api->request_close(g_ui, g_now);
+        return NO;
+    }
+    return YES;
+}
+- (void)applicationWillTerminate:(NSNotification *)n {
+    (void)n;
+    [g_timer invalidate];
+    g_timer = nil;
+    if (g_ui) { g_api->destroy(g_ui); g_ui = NULL; }
+    [g_q release]; g_q = nil;
+    [g_game release]; g_game = nil;
+    [g_metal_layer release]; g_metal_layer = nil;
+    [g_win release]; g_win = nil;
+    [g_dev release]; g_dev = nil;
 }
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)a { (void)a; return YES; }
 @end

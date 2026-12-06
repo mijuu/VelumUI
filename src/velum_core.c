@@ -127,6 +127,21 @@ static void snapshot_take(velum_context_t *c) {
     c->snapshot_valid = 1;
 }
 
+int32_t velum_item_pending_restart(const velum_context_t *c, const velum_item_t *it) {
+    if (!c || !it || !c->snapshot_valid) return 0;
+    if (it->apply_mode != VELUM_APPLY_RESTART_REQUIRED) return 0;
+    if (it < c->items || it >= c->items + c->item_total) return 0;
+    size_t i = (size_t)(it - c->items);
+    return memcmp(&it->value, &c->snapshot[i], sizeof(velum_value_t)) != 0;
+}
+
+uint32_t velum_option_page_size(const velum_item_t *it) {
+    uint32_t n = it ? it->option_count : 0;
+    if (it && it->page_size) return it->page_size;
+    if (n > 8u) return 8u;
+    return n ? n : 1u;
+}
+
 static void value_set(velum_context_t *c, velum_item_t *it, velum_value_t v) {
     it->value = v;
     /* A dependency may have flipped: a now-hidden item must not keep focus. */
@@ -192,6 +207,38 @@ static void confirm_fire(velum_context_t *c, const velum_item_t *it, int32_t con
     overlay_close(c, 0);
 }
 
+/* The layout decides whether a SEGMENTED row shows pills or a select; input must act on the
+ * form the user actually sees, so read it back from the row table instead of re-deriving the
+ * measurement. Returns 0 before the first frame, which safely means "still pills". */
+static int32_t row_select_form(const velum_context_t *c, const velum_item_t *it) {
+    if (!it) return 0;
+    int32_t idx = (int32_t)(it - c->items);
+    for (int32_t i = 0; i < c->row_n; ++i)
+        if (c->rows[i].first == idx) return c->rows[i].select_form;
+    return 0;
+}
+
+/* Opens the option overlay for any list-backed widget, positioned on the current value's page
+ * so the selected row is on screen immediately. */
+static void open_option_overlay(velum_context_t *c, const velum_item_t *it) {
+    int32_t n = (int32_t)it->option_count;
+    if (n <= 0) return;
+    uint32_t ps = velum_option_page_size(it);
+    int32_t pages = (n + (int32_t)ps - 1) / (int32_t)ps;
+    if (pages < 1) pages = 1;
+
+    int32_t sel = it->value.i;
+    if (sel < 0) sel = 0;
+    if (sel >= n) sel = n - 1;
+
+    c->overlay = 1;
+    c->overlay_sel = sel;
+    c->overlay_page = sel / (int32_t)ps;
+    if (c->overlay_page >= pages) c->overlay_page = pages - 1;
+    if (c->overlay_page < 0) c->overlay_page = 0;
+    sfx(c, VELUM_SFX_CONFIRM);
+}
+
 static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed, int64_t now) {
     const int32_t up = (pressed & VELUM_BTN_UP) != 0;
     const int32_t down = (pressed & VELUM_BTN_DOWN) != 0;
@@ -228,20 +275,27 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
         const velum_item_t *fit = focused_item(c);
         if (!fit) { overlay_close(c, 0); return; }
         int32_t n = (int32_t)fit->option_count;
+        uint32_t ps = velum_option_page_size(fit);
+        int32_t pages = (n + (int32_t)ps - 1) / (int32_t)ps;
+        if (pages < 1) pages = 1;
         if (up || down) {
             int32_t d = down ? 1 : -1;
             int32_t v = c->overlay_sel + d;
             if (v < 0) v = 0;
             if (v >= n) v = n - 1;
-            if (v != c->overlay_sel) { c->overlay_sel = v; sfx(c, VELUM_SFX_MOVE); }
+            if (v != c->overlay_sel) {
+                c->overlay_sel = v;
+                /* The selection must never leave the page being drawn. */
+                c->overlay_page = v / (int32_t)ps;
+                sfx(c, VELUM_SFX_MOVE);
+            }
         } else if (l2 || r2) {
-            uint32_t ps = fit->page_size ? fit->page_size : 8u;
-            int32_t pages = (n + (int32_t)ps - 1) / (int32_t)ps;
             if (pages > 1) {
                 c->overlay_page += r2 ? 1 : -1;
                 if (c->overlay_page < 0) c->overlay_page = 0;
                 if (c->overlay_page >= pages) c->overlay_page = pages - 1;
                 c->overlay_sel = c->overlay_page * (int32_t)ps;
+                if (c->overlay_sel >= n) c->overlay_sel = n - 1;
                 sfx(c, VELUM_SFX_MOVE);
             }
         } else if (a) {
@@ -311,11 +365,11 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
     if (a) {
         if (it->disabled) return;
         if (it->kind == VELUM_ITEM_DROPDOWN || it->kind == VELUM_ITEM_PAGED_LIST) {
-            c->overlay = 1;
-            c->overlay_sel = it->value.i;
-            if (it->kind == VELUM_ITEM_PAGED_LIST && it->page_size) c->overlay_page = it->value.i / (int32_t)it->page_size;
-            else c->overlay_page = 0;
-            sfx(c, VELUM_SFX_CONFIRM);
+            open_option_overlay(c, it);
+        } else if (it->kind == VELUM_ITEM_SEGMENTED) {
+            /* Only the collapsed form has something to open; a full pill strip is edited with
+             * Left/Right per the truth table. */
+            if (row_select_form(c, it)) open_option_overlay(c, it);
         } else if (it->kind == VELUM_ITEM_ROW) {
             if (it->confirm_title) { c->overlay = 2; c->overlay_sel = it->confirm_destructive ? 0 : 1; sfx(c, VELUM_SFX_CONFIRM); }
             else if (c->cfg.on_action && it->id) { sfx(c, VELUM_SFX_CONFIRM); c->cfg.on_action(c->cfg.user, it->id); }
@@ -368,7 +422,9 @@ void velum_open(velum_context_t *c, int64_t now_ns) {
     c->now_ns = now_ns;
     c->last_advance_ns = now_ns;
     c->have_advanced = 0;
-    snapshot_take(c);
+    /* The baseline belongs to the schema, not to this menu session: closing and reopening the
+     * menu must not silently clear "restart required". A real game restart is a new context. */
+    if (!c->snapshot_valid) snapshot_take(c);
 }
 
 void velum_request_close(velum_context_t *c, int64_t now_ns) {
@@ -538,11 +594,8 @@ int32_t velum_is_modified(velum_context_t *c, const char *item_id) {
 
 int32_t velum_needs_restart(velum_context_t *c) {
     if (!c || !c->snapshot_valid) return 0;
-    for (uint32_t i = 0; i < c->item_total; ++i) {
-        const velum_item_t *it = &c->items[i];
-        if (it->apply_mode != VELUM_APPLY_RESTART_REQUIRED) continue;
-        if (memcmp(&it->value, &c->snapshot[i], sizeof(velum_value_t)) != 0) return 1;
-    }
+    for (uint32_t i = 0; i < c->item_total; ++i)
+        if (velum_item_pending_restart(c, &c->items[i])) return 1;
     return 0;
 }
 

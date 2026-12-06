@@ -4,6 +4,31 @@ Normative. Code that disagrees with this file is a bug — or this file must cha
 commit. Values here are in **dp** (density-independent pixels) unless stated otherwise; multiply by
 `ui_scale` at layout time.
 
+## 0. Design invariants
+
+These are normative and each one is backed by a test or a snapshot. A visual change that breaks
+one is a bug, not a style opinion.
+
+1. **State before decoration.** A badge, a check or a page counter exists only while its state is
+   true: the row is changed and waiting for a restart, the option is the current value, the
+   surface has more than one page. No always-on chips, no decorative ticks.
+2. **Fixed state slots.** A state marker keeps a slot that is reserved from the measured text of
+   the current language: the right edge of the label column for a badge, the right border gutter
+   for a check. Content may truncate; the marker may not move with its content and may not
+   disappear for lack of space. Rows with the same control width share one marker column.
+3. **Options are never truncated.** A `SEGMENTED` control whose options do not fit their equal
+   cells degrades to a select row (current value + chevron). Only labels and single values may
+   ellipsise.
+4. **Paging is explicit.** Any surface with more than one page shows its position and the input
+   that changes it: `‹ n / m ›` in the footer plus `L2 / R2` in the hint bar. No bare numbers.
+5. **One visual grammar.** Pills mean every option is visible; a chevron means "opens a list"; a
+   check means "this is the current value"; arrows plus a counter mean paging.
+6. **Token and grid discipline.** Three type sizes, a `4, 8, 12, 16, 24, 32 dp` grid, no
+   half-step font sizes (no `0.82 × caption`) and no ad-hoc alphas. Derived chrome may combine
+   tokens (a border is `warn` at 60% opacity); it may not invent a new ramp.
+7. **Every invariant is enforced.** Each rule above has a unit test or a snapshot in
+   `build/snapshots`; a visual change updates the matching one in the same change.
+
 ## 1. Scale and grid
 
 ```
@@ -63,6 +88,15 @@ only the palette. Sizes are in dp and are multiplied by `ui_scale` at layout tim
 A custom theme may leave any geometry or spring field at 0; `velum_theme_complete()` then fills it
 from the built-in default. Colors are never defaulted — what the host supplies is used verbatim.
 
+Derived chrome composes the tokens above; it adds no geometry fields:
+
+| Element | Composition |
+|---|---|
+| restart badge | height `line_caption + 8 dp`; width `measure(badge) + badge_pad_x`; right edge at the label column's right edge; label capped at `slot - button_gap`; transparent fill, 1 dp `warn` border at 60% opacity, `warn` caption text |
+| overlay check | size `type_body`; right edge `pad_x` inside the overlay border; option text stops `8 dp` before the check |
+| overlay pager | height `line_caption + 16 dp`; `‹`, counter, `›` separated by `8 dp`, centred; the first/last arrow is `text_disabled`, the rest `accent` |
+| collapsed select | same `38%` column as `DROPDOWN`; the current value and a `>` chevron |
+
 `modal_h` is a *minimum*: the dialog grows when the wrapped confirm body would otherwise reach
 the button row, and is clamped to the safe rect. A theme cannot make a body collide with its own
 buttons.
@@ -72,9 +106,12 @@ buttons.
 Strings the library draws itself (not game content) come from `velum_strings_t` in the config.
 Each field is independent: a NULL field falls back to its English default, so a locale may translate
 only the hint bar or only the modal buttons. The full set is: the four hint-bar slots, `cancel`,
-`confirm`, `restart_badge`, `settings_title`, `confirm_title`, `reset_to_default`, and
-`page_counter_format` (a two-int printf format). Content strings — labels, subtitles, badges, option
-names — are never in this table; they are the host's schema.
+`confirm`, `restart_badge`, `settings_title`, `confirm_title`, `reset_to_default`,
+`page_counter_format` (a two-int printf format), and `hint_page` (the `L2 / R2` paging slot shown
+only inside a multi-page overlay). Content strings — labels, subtitles, badges, option names —
+are never in this table; they are the host's schema. `hint_page` was appended to
+`velum_strings_t`, so a host must recompile against the new header; a config built from the old
+struct falls back to English chrome rather than reading past its end.
 
 
 ## 3. Color (Console Obsidian — default)
@@ -160,6 +197,17 @@ Shadows are analytic: a Gaussian of `shadow_blur` evaluated from the SDF, not a 
 - Sidebar `200 dp`; selected entry gets `surface_raised` + `accent` left bar `3 dp`.
 - Content scrolls under a `24 dp` fade mask at top and bottom.
 
+### Row chrome (both presets)
+
+- A row is `label column | control column`. The label column's right edge is fixed by the
+  control's width, not by the label's length; labels that do not fit are ellipsised.
+- A restart badge sits in a fixed slot at the right edge of the label column, on the first
+  line's centre, for any widget kind. It is drawn only while the item's value differs from the
+  baseline captured at first open (§7 lifecycle), and never hidden for lack of room.
+- A `SEGMENTED` row uses pills only when every option fits its cell. Otherwise it renders as a
+  select (`current value + >`) in the same `38%` control column as `DROPDOWN`, and `A` opens the
+  option overlay. `Left`/`Right` step the value in both forms.
+
 ## 6. Motion
 
 All motion is a damped spring, integrated with the implicit step:
@@ -213,6 +261,9 @@ CLOSED ──open()──▶ OPENING ──spring settled──▶ OPEN
   being delivered to the game as a cancel/dodge on the first unfrozen frame.
 - `velum_want_frame()` returns true while any spring is moving or any timer (toast, repeat) is
   pending. At rest it returns false and the host may stop presenting entirely (0 fps idle).
+- The baseline used by the restart badge and `needs_restart()` is captured on the **first** open
+  of a schema and re-captured when the host swaps the schema while the menu is open. Closing and
+  reopening the menu keeps it; a game restart is a new context and a new baseline.
 
 ## 8. Gamepad truth table
 
@@ -225,7 +276,7 @@ CLOSED ──open()──▶ OPENING ──spring settled──▶ OPEN
 |---|---|
 | `Up` / `Down`, left stick Y | move focus to previous/next **visible** item, with repeat |
 | `Left` / `Right` | adjust the focused item (`SWITCH` toggles, `SEGMENTED`/`DROPDOWN` step, `SLIDER` steps by `step_f`, `PAGED_LIST` pages) |
-| `A` | `ROW` with confirm → push modal; `ROW` without → fire action; `DROPDOWN`/`PAGED_LIST` → push overlay; others no-op |
+| `A` | `ROW` with confirm → push modal; `ROW` without → fire action; `DROPDOWN`/`PAGED_LIST` → push overlay; a `SEGMENTED` row drawn as a select → push overlay; a full pill strip → no-op |
 | `B` | at root → request close; with a non-root page → no-op (there is no page stack in v1) |
 | `X` | focused item back to `default_val` if `has_default`; toast "Reset to default" |
 | `Y` | reserved (no-op in v1, must not steal focus) |
@@ -239,19 +290,26 @@ CLOSED ──open()──▶ OPENING ──spring settled──▶ OPEN
 |---|---|---|---|
 | `ROW` | no-op | action / push modal | `right_badge` shows state text, never editable |
 | `SWITCH` | toggle (spring animates thumb) | toggle | `Left`/`Right` both toggle, never depend on order |
-| `SEGMENTED` | previous / next option, clamped at ends (no wraparound) | no-op | emits `VELUM_SFX_TICK` per step |
+| `SEGMENTED` | previous / next option, clamped at ends (no wraparound) | no-op as pills; push overlay when collapsed | emits `VELUM_SFX_TICK` per step |
 | `SLIDER` | −/+ `step_f`, clamped, `VELUM_SFX_TICK` on change | no-op | holding accelerates after 8 steps |
 | `DROPDOWN` | previous / next option while closed | push overlay | overlay captures all input |
 | `PAGED_LIST` | previous / next option while closed | push overlay | `L2`/`R2` page in place |
 
-### `DROPDOWN` / `PAGED_LIST` overlay (pushed)
+A `SEGMENTED` row falls back to the select form when its options do not fit; that decision is
+made by the layout and reused by input, so the row never behaves differently from how it looks.
+
+### `DROPDOWN` / `PAGED_LIST` / collapsed `SEGMENTED` overlay (pushed)
 
 | Input | Effect |
 |---|---|
-| `Up` / `Down` | move selection inside the overlay; list scrolls to keep it visible |
+| `Up` / `Down` | move selection inside the overlay; the page follows the selection, so it is always visible |
+| `L2` / `R2` | page a multi-page overlay; selection moves to that page's first row |
 | `A` | commit selection, pop overlay |
 | `B` | pop overlay, **keep the menu open**, value unchanged |
 | anything else | no-op — the overlay must not leak input to the root list |
+
+An overlay opens on the page of its current value. Every overlay with more than one page (a
+`DROPDOWN` over eight options auto-pages) draws `‹ n / m ›` and adds `hint_page` to the hint bar.
 
 ### `CONFIRM_MODAL` (pushed)
 
@@ -261,6 +319,9 @@ CLOSED ──open()──▶ OPENING ──spring settled──▶ OPEN
 | `A` | fire the focused button, pop modal (`on_action` for confirm) |
 | `B` | pop modal, keep menu open, **no action** |
 | open focus | **Cancel** when `confirm_destructive`, otherwise **Confirm** |
+
+The hint bar advertises only actions that work on the current surface: four slots at the root,
+select/back (plus `hint_page` when paged) in a list overlay, and select/back in a modal.
 
 ### `TOAST`
 
@@ -308,6 +369,20 @@ A single-line run wider than its column is truncated at a codepoint boundary and
 U+2026, so a long German or Russian label stops at the column edge instead of running under the
 widget beside it. Truncation is measured with the same glyph advances the renderer draws with, so
 the ellipsis lands exactly on the boundary.
+
+Chrome is measured in the current language, and only content is truncated:
+
+- A restart badge is measured from its localized text; its right edge is anchored to the label
+  column and the label's width is reduced by the slot plus one `button_gap`. A longer
+  translation widens the slot leftwards and shortens the label; it never moves the slot right or
+  pushes it into the control column.
+- A check is measured with the body face and reserved as a gutter before the option text, so a
+  long option ellipsises instead of running under the check.
+- `SEGMENTED` options are never truncated. The layout measures every option against its cell;
+  if any one overflows, the whole row becomes a select and the options live in the overlay,
+  where they have the full panel width.
+- A collapsed select draws its current value in the select column; only a value wider than that
+  column on its own ellipsises.
 
 A `confirm_body` is the only multi-line run. It is broken on spaces, and — because Chinese,
 Japanese and Korean have none — on every CJK codepoint boundary as well, honouring explicit `\n`.

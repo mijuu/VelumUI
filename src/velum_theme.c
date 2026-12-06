@@ -234,7 +234,7 @@ const velum_strings_t *velum_strings(const velum_context_t *c) {
         (uint32_t)sizeof(velum_strings_t),
         "A  Select", "B  Back", "X  Reset", "L1 / R1  Category",
         "Cancel", "Confirm", "RESTART", "Settings", "Confirm",
-        "Reset to default", "%d / %d"
+        "Reset to default", "%d / %d", "L2 / R2  Page"
     };
     return (c && c->cfg.strings.struct_size >= (uint32_t)sizeof(velum_strings_t))
                ? &c->cfg.strings : &k_default;
@@ -255,6 +255,7 @@ const char *velum_str(const velum_context_t *c, velum_string_kind_t kind) {
         case VELUM_STR_CONFIRM_TITLE: v = s->confirm_title; break;
         case VELUM_STR_RESET_TOAST:   v = s->reset_to_default; break;
         case VELUM_STR_COUNTER_FMT:   v = s->page_counter_format; break;
+        case VELUM_STR_HINT_PAGE:     v = s->hint_page; break;
         case VELUM_STR_COUNT:         break;
     }
     return (v && *v) ? v : velum_default_string(kind);
@@ -264,7 +265,7 @@ const char *velum_default_string(velum_string_kind_t kind) {
     static const char *const k_defaults[] = {
         "A  Select", "B  Back", "X  Reset", "L1 / R1  Category",
         "Cancel", "Confirm", "RESTART", "Settings", "Confirm",
-        "Reset to default", "%d / %d"
+        "Reset to default", "%d / %d", "L2 / R2  Page"
     };
     return k_defaults[kind];
 }

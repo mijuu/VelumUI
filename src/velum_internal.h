@@ -67,6 +67,7 @@ typedef enum velum_string_kind_t {
     VELUM_STR_CONFIRM_TITLE,
     VELUM_STR_RESET_TOAST,
     VELUM_STR_COUNTER_FMT,
+    VELUM_STR_HINT_PAGE,
     VELUM_STR_COUNT
 } velum_string_kind_t;
 
@@ -176,7 +177,11 @@ struct velum_context_t {
     char text_arena[VELUM_TEXT_ARENA];
     uint32_t text_arena_used;
 
-    struct { float x, y, w, h; int32_t focusable; int32_t first, count, page, vis_index; } rows[VELUM_MAX_ROWS];
+    /* `select_form` is decided once per row by the layout (a SEGMENTED row whose options do not
+     * fit as pills renders as a select) and reused by input, so drawing and acting never
+     * disagree about which form the user is looking at. */
+    struct { float x, y, w, h; int32_t focusable; int32_t first, count, page, vis_index;
+             int32_t select_form; } rows[VELUM_MAX_ROWS];
     int32_t row_n;
     struct { float x, y, w, h; int32_t index; } tabs[16];
     int32_t tab_n;
@@ -203,6 +208,11 @@ const velum_item_t *velum_find_item(const velum_context_t *c, const char *id, ui
 void    velum_advance(velum_context_t *c, int64_t now_ns);
 void    velum_server_set_value(velum_context_t *c, const velum_item_t *it, velum_value_t v);
 uint32_t velum_total_visible_focusable(const velum_context_t *c);
+/* 1 when the item's value differs from the baseline taken at open, so it is waiting for a
+ * restart. Uses the item's index inside the context's flat item array. */
+int32_t velum_item_pending_restart(const velum_context_t *c, const velum_item_t *it);
+/* The single source of truth for how many options one overlay page holds. */
+uint32_t velum_option_page_size(const velum_item_t *it);
 
 /* theme.c */
 void velum_theme_builtin(velum_theme_t *t, velum_theme_preset_t preset);

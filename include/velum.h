@@ -263,6 +263,7 @@ typedef struct velum_strings_t {
     const char *confirm_title;    /* fallback when an item has no confirm_title */
     const char *reset_to_default; /* toast after X resets a row */
     const char *page_counter_format;  /* "%d / %d" */
+    const char *hint_page;        /* "L2 / R2  Page" — paging hint inside a >1 page overlay */
 } velum_strings_t;
 
 /* ---------------------------------------------------------------------------------------------

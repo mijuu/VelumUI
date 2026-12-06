@@ -304,6 +304,70 @@ static void render_null(velum_context_t *c, uint32_t w, uint32_t h) {
     API()->render(c, g_now, &f);
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* Layout probes                                                                               */
+
+static const velum_cmd_t *find_text_cmd(velum_context_t *c, const char *s, int32_t tier) {
+    for (int32_t i = 0; i < c->cmd_n; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind == VELUM_CMD_TEXT && k->tier == tier && k->text && strcmp(k->text, s) == 0)
+            return k;
+    }
+    return NULL;
+}
+
+/* The overlay is emitted after the panel, so its copy of a repeated string is the later one. */
+static const velum_cmd_t *find_last_text_cmd(velum_context_t *c, const char *s, int32_t tier) {
+    for (int32_t i = c->cmd_n - 1; i >= 0; --i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind == VELUM_CMD_TEXT && k->tier == tier && k->text && strcmp(k->text, s) == 0)
+            return k;
+    }
+    return NULL;
+}
+
+/* Restart chips are the only rects with a zero-alpha fill and a border. */
+static int32_t collect_badges(velum_context_t *c, const velum_cmd_t *out[], int32_t cap) {
+    int32_t n = 0;
+    for (int32_t i = 0; i < c->cmd_n && n < cap; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind == VELUM_CMD_RECT && k->border_w > 0.0f && k->fill.a == 0.0f)
+            out[n++] = k;
+    }
+    return n;
+}
+
+static int32_t row_of_item(const velum_context_t *c, int32_t item_index) {
+    for (int32_t i = 0; i < c->row_n; ++i)
+        if (c->rows[i].first == item_index) return i;
+    return -1;
+}
+
+static int32_t color_is(velum_color_t a, velum_color_t b) {
+    return fabsf(a.r - b.r) < 1e-4f && fabsf(a.g - b.g) < 1e-4f &&
+           fabsf(a.b - b.b) < 1e-4f && fabsf(a.a - b.a) < 1e-4f;
+}
+
+static velum_context_t *make_single_item_ctx(velum_item_t *items, uint32_t n, velum_page_t *page,
+                                             velum_schema_t *schema, velum_layout_preset_t layout) {
+    memset(page, 0, sizeof *page);
+    page->struct_size = (uint32_t)sizeof *page;
+    page->id = "p";
+    page->title = "Page";
+    page->items = items;
+    page->item_count = n;
+    memset(schema, 0, sizeof *schema);
+    schema->struct_size = (uint32_t)sizeof *schema;
+    schema->game_title = "G";
+    schema->pages = page;
+    schema->page_count = 1;
+    velum_context_t *c = make_ctx(layout);
+    API()->set_schema(c, schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    return c;
+}
+
 static void test_layout_and_hit(void) {
     velum_context_t *c = make_ctx(VELUM_LAYOUT_CARD_CENTER);
     API()->set_schema(c, &g_schema);
@@ -363,6 +427,377 @@ static void test_focus_pill_not_clipped(velum_layout_preset_t preset) {
                   pill->y + pill->h, clip->y + clip->h);
         }
     }
+    API()->destroy(c);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Restart badge: state-driven, fixed slot, aligned, never hidden.                            */
+
+static velum_item_t badge_items[4];
+static velum_page_t badge_page[1];
+static velum_schema_t badge_schema;
+
+static void set_i(velum_context_t *c, const char *id, int32_t v) {
+    velum_value_t val;
+    memset(&val, 0, sizeof val);
+    val.i = v;
+    API()->set_value(c, id, &val);
+}
+
+static void test_restart_badge(void) {
+    memset(badge_items, 0, sizeof badge_items);
+    item(&badge_items[0], "short", "A", VELUM_ITEM_SWITCH);
+    badge_items[0].apply_mode = VELUM_APPLY_RESTART_REQUIRED;
+    item(&badge_items[1], "long", "A considerably longer label", VELUM_ITEM_SWITCH);
+    badge_items[1].apply_mode = VELUM_APPLY_RESTART_REQUIRED;
+    item(&badge_items[2], "live", "Live", VELUM_ITEM_SWITCH);
+    badge_items[2].apply_mode = VELUM_APPLY_LIVE;
+    item(&badge_items[3], "sub", "Sub", VELUM_ITEM_SWITCH);
+    badge_items[3].subtitle = "second line";
+    badge_items[3].apply_mode = VELUM_APPLY_RESTART_REQUIRED;
+
+    memset(badge_page, 0, sizeof badge_page);
+    badge_page[0].struct_size = (uint32_t)sizeof badge_page[0];
+    badge_page[0].id = "p";
+    badge_page[0].title = "Page";
+    badge_page[0].items = badge_items;
+    badge_page[0].item_count = 4;
+    memset(&badge_schema, 0, sizeof badge_schema);
+    badge_schema.struct_size = (uint32_t)sizeof badge_schema;
+    badge_schema.game_title = "G";
+    badge_schema.pages = badge_page;
+    badge_schema.page_count = 1;
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &badge_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 2400, 1080);
+
+    const velum_cmd_t *b[8];
+    CHECK(collect_badges(c, b, 8) == 0, "an unmodified row must not show a badge");
+
+    set_i(c, "short", 1);
+    set_i(c, "long", 1);
+    set_i(c, "live", 1);
+    set_i(c, "sub", 1);
+    render_null(c, 2400, 1080);
+    CHECK(collect_badges(c, b, 8) == 3, "three restart rows must show three badges, got %d",
+          collect_badges(c, b, 8));
+    CHECK(API()->needs_restart(c), "the edited restart rows must report a pending restart");
+
+    /* Fixed slot: the badge x depends on the label column, not on the label length. */
+    CHECK(fabsf(b[0]->x - b[1]->x) < 0.01f,
+          "badges must not drift with label length (%.2f vs %.2f)", b[0]->x, b[1]->x);
+    CHECK(fabsf(b[0]->x - b[2]->x) < 0.01f,
+          "a two-line row must share the same badge column (%.2f vs %.2f)", b[0]->x, b[2]->x);
+
+    int32_t r0 = row_of_item(c, 0);
+    CHECK(r0 >= 0, "the row table must contain the badge row");
+    if (r0 >= 0) {
+        float s = c->ui_scale;
+        float cx = c->rows[r0].x + 8.0f * s;
+        float cw = c->rows[r0].w - 16.0f * s;
+        float right_w = 60.0f * s;
+        if (right_w > cw * 0.58f) right_w = cw * 0.58f;
+        if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
+        float label_w = cw - right_w - c->theme.pad_x * s * 0.7f;
+        if (label_w < 20.0f * s) label_w = 20.0f * s;
+        float bs = c->theme.type_caption * s;
+        float bw = velum_text_estimate("RESTART", bs) + c->theme.badge_pad_x * s;
+        float bh = c->theme.line_caption * s + 8.0f * s;
+        float wx = cx + cw - right_w;
+
+        CHECK(fabsf(b[0]->x - (cx + label_w - bw)) < 0.5f,
+              "the badge must right-align to the label column (%.2f, want %.2f)",
+              b[0]->x, cx + label_w - bw);
+        CHECK(b[0]->x + b[0]->w <= wx + 0.01f,
+              "the badge (right %.2f) must stay left of the control column (%.2f)",
+              b[0]->x + b[0]->w, wx);
+        CHECK(fabsf(b[0]->h - bh) < 0.01f, "badge height must be line_caption + 8dp (%.2f)",
+              b[0]->h);
+        CHECK(b[0]->fill.a == 0.0f, "the badge must be an outline, not a filled chip");
+        CHECK(fabsf(b[0]->border.a - 0.6f) < 0.01f, "the badge border is warn at 60%%");
+
+        const velum_cmd_t *lab = find_text_cmd(c, "A", 1);
+        CHECK(lab != NULL, "the label must be drawn");
+        if (lab) {
+            float gap = c->theme.button_gap * s;
+            CHECK(fabsf(lab->x + lab->max_w + gap - b[0]->x) < 0.5f,
+                  "the label column must stop one gap before the badge (%.2f vs %.2f)",
+                  lab->x + lab->max_w + gap, b[0]->x);
+        }
+
+        /* Vertical: centred on the first line, single-line and two-line rows alike. */
+        float body = c->theme.type_body * s;
+        CHECK(fabsf((b[0]->y + b[0]->h * 0.5f) - (c->rows[r0].y + c->rows[r0].h * 0.5f)) < 0.5f,
+              "a single-line badge must centre on the row");
+        const velum_cmd_t *sub_label = find_text_cmd(c, "Sub", 1);
+        CHECK(sub_label != NULL, "the two-line label must be drawn");
+        if (sub_label)
+            CHECK(fabsf((b[2]->y + b[2]->h * 0.5f) - (sub_label->y + body * 0.52f)) < 0.5f,
+                  "a two-line badge must centre on the first line");
+    }
+
+    /* Clearing one value removes only that badge; a live row never grows one. */
+    set_i(c, "short", 0);
+    set_i(c, "live", 0);
+    render_null(c, 2400, 1080);
+    CHECK(collect_badges(c, b, 8) == 2, "only the two still-changed rows keep a badge, got %d",
+          collect_badges(c, b, 8));
+
+    /* Closing and reopening the menu is not a game restart: the badge must survive. */
+    API()->request_close(c, g_now);
+    pad(c, 0);
+    advance_ms(c, 800);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSED, "the menu must close");
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN, "the menu must reopen");
+    render_null(c, 2400, 1080);
+    CHECK(collect_badges(c, b, 8) == 2,
+          "a pending restart must survive a close/reopen, got %d badges",
+          collect_badges(c, b, 8));
+    CHECK(API()->needs_restart(c), "needs_restart must still be true after a reopen");
+
+    API()->destroy(c);
+}
+
+/* The baseline is taken at first open, not on every open, and re-based on a schema swap. */
+static void test_restart_baseline(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+
+    set_i(c, "fps", 0);   /* default is 2, apply_mode is restart-required */
+    CHECK(API()->needs_restart(c), "a changed restart row must be pending");
+
+    API()->request_close(c, g_now);
+    pad(c, 0);
+    advance_ms(c, 800);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSED, "the menu must close");
+
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    CHECK(API()->needs_restart(c),
+          "reopening the menu must not re-baseline and clear the pending restart");
+
+    /* A schema swap while open rebuilds the baseline; the edited value survives, so the row
+     * still reads as pending. */
+    API()->set_schema(c, &g_schema);
+    CHECK(API()->needs_restart(c), "a schema swap must keep the edited value pending");
+
+    API()->destroy(c);
+}
+
+/* A SEGMENTED control whose options do not fit as pills degrades to a select. */
+static const char *const k_seg_short[] = { "30", "40", "60", "90", "120" };
+static const char *const k_seg_long[] = { "Balanced (40 fps)", "Performance (unlocked)",
+                                          "Battery saver" };
+static const char *const k_seg_long_zh[] = { "均衡（40 帧）", "性能优先（解锁帧率）", "省电" };
+
+static void test_segmented_collapse(void) {
+    static velum_item_t it[3];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+    memset(it, 0, sizeof it);
+    item(&it[0], "short", "Short", VELUM_ITEM_SEGMENTED);
+    it[0].options = k_seg_short; it[0].option_count = 5; it[0].value.i = 2;
+    item(&it[1], "long", "Long", VELUM_ITEM_SEGMENTED);
+    it[1].options = k_seg_long; it[1].option_count = 3; it[1].value.i = 0;
+    item(&it[2], "cjk", "CJK", VELUM_ITEM_SEGMENTED);
+    it[2].options = k_seg_long_zh; it[2].option_count = 3; it[2].value.i = 1;
+
+    velum_context_t *c = make_single_item_ctx(it, 3, pg, &sc, VELUM_LAYOUT_DRAWER_LEFT);
+    render_null(c, 2400, 1080);
+
+    int32_t rs = row_of_item(c, 0), rl = row_of_item(c, 1), rc = row_of_item(c, 2);
+    CHECK(rs >= 0 && rl >= 0 && rc >= 0, "all three segmented rows must be laid out");
+    if (rs >= 0 && rl >= 0 && rc >= 0) {
+        CHECK(c->rows[rs].select_form == 0, "short options must stay pills");
+        CHECK(c->rows[rl].select_form == 1, "long latin options must collapse to a select");
+        CHECK(c->rows[rc].select_form == 1, "long CJK options must collapse to a select");
+
+        const velum_cmd_t *short_label = find_text_cmd(c, "Short", 1);
+        const velum_cmd_t *long_label = find_text_cmd(c, "Long", 1);
+        CHECK(short_label && long_label, "the labels must be drawn");
+        if (short_label && long_label)
+            CHECK(long_label->max_w > short_label->max_w + 0.10f * (c->rows[rs].w - 16.0f * c->ui_scale),
+                  "a collapsed row must give the freed control width back to the label (%.1f vs %.1f)",
+                  long_label->max_w, short_label->max_w);
+    }
+
+    /* A on a pill strip is a no-op; A on the collapsed form opens its list. */
+    c->item = 0;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 0, "A on a full pill strip must not open anything");
+    CHECK(c->items[0].value.i == 2, "A on a full pill strip must not change the value");
+
+    c->item = 1;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 1, "A on a collapsed segmented row must open the option overlay");
+    CHECK(c->overlay_sel == 0 && c->overlay_page == 0, "the overlay must open on the current value");
+
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->overlay_sel == 1, "down must move inside the overlay, sel=%d", c->overlay_sel);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 0, "A must commit and pop the overlay");
+    CHECK(c->items[1].value.i == 1, "the selected segmented option must be written back, got %d",
+          c->items[1].value.i);
+
+    /* Left/Right still step in both forms. */
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->items[1].value.i == 2, "right must step a collapsed segmented row");
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->items[1].value.i == 2, "a segmented value must clamp at the last option");
+    pad(c, VELUM_BTN_LEFT); pad(c, 0);
+    CHECK(c->items[1].value.i == 1, "left must step back");
+
+    c->item = 0;
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->items[0].value.i == 3, "right must step a pill strip");
+
+    API()->destroy(c);
+}
+
+/* Overlay check gutter + explicit paging footer + mode-aware hints. */
+static const char *const k_ov_five[] = { "One", "Two", "Three", "Four", "Five" };
+static const char *const k_ov_nine[] = { "1", "2", "3", "4", "5", "6", "7", "8", "9" };
+
+static void test_overlay_gutter_and_pager(void) {
+    static velum_item_t it[1];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+
+    /* A PAGED_LIST opened on a non-first page. */
+    memset(it, 0, sizeof it);
+    item(&it[0], "cheat", "Cheat", VELUM_ITEM_PAGED_LIST);
+    it[0].options = k_ov_five; it[0].option_count = 5; it[0].page_size = 3; it[0].value.i = 4;
+
+    velum_context_t *c = make_single_item_ctx(it, 1, pg, &sc, VELUM_LAYOUT_CARD_CENTER);
+    render_null(c, 2400, 1080);
+    c->item = 0;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 1, "A must open the paged list overlay");
+    CHECK(c->overlay_page == 1, "the overlay must open on the current value's page, page=%d",
+          c->overlay_page);
+    render_null(c, 2400, 1080);
+
+    const velum_cmd_t *counter = find_text_cmd(c, "2 / 2", 2);
+    const velum_cmd_t *larr = find_text_cmd(c, "\xE2\x80\xB9", 2);
+    const velum_cmd_t *rarr = find_text_cmd(c, "\xE2\x80\xBA", 2);
+    const velum_cmd_t *check = find_text_cmd(c, "\xE2\x9C\x93", 1);
+    CHECK(counter != NULL, "a multi-page overlay must show ‹ page / pages ›");
+    CHECK(larr != NULL && rarr != NULL, "the pager must have both arrows");
+    CHECK(check != NULL, "the current option must carry a check");
+    CHECK(find_text_cmd(c, "L2 / R2  Page", 2) != NULL,
+          "a multi-page overlay must name the paging input");
+    CHECK(find_text_cmd(c, "X  Reset", 2) == NULL,
+          "an overlay must not advertise actions that do nothing");
+    CHECK(find_text_cmd(c, "A  Select", 2) != NULL, "an overlay still advertises select");
+
+    if (counter && larr && rarr && check) {
+        float s = c->ui_scale;
+        float padx = c->theme.pad_x * s;
+        float check_size = c->theme.type_body * s;
+        float check_w = velum_text_estimate("\xE2\x9C\x93", check_size);
+        CHECK(fabsf(check->x - (c->panel_x + c->panel_w - padx - check_w)) < 0.5f,
+              "the check must sit one pad inside the border (x=%.2f)", check->x);
+        float distance = (c->panel_x + c->panel_w) - (check->x + check->max_w);
+        CHECK(distance >= padx - 0.01f,
+              "the check must keep at least pad_x from the border, got %.2f", distance);
+
+        const velum_cmd_t *five = find_last_text_cmd(c, "Five", 1);
+        CHECK(five != NULL, "the current option text must be drawn");
+        if (five)
+            CHECK(fabsf((five->x + five->max_w) - (check->x - 8.0f * s)) < 0.5f,
+                  "the option column must stop short of the check gutter (% .2f vs %.2f)",
+                  five->x + five->max_w, check->x - 8.0f * s);
+
+        CHECK(color_is(larr->fill, c->theme.accent),
+              "a non-first page must light the previous arrow");
+        CHECK(color_is(rarr->fill, c->theme.text_disabled),
+              "the last page must dim the next arrow");
+    }
+
+    /* L2/R2 page; the selection follows the page. */
+    pad(c, VELUM_BTN_L2); pad(c, 0);
+    CHECK(c->overlay_page == 0 && c->overlay_sel == 0, "L2 must page back to the first page");
+    render_null(c, 2400, 1080);
+    larr = find_text_cmd(c, "\xE2\x80\xB9", 2);
+    rarr = find_text_cmd(c, "\xE2\x80\xBA", 2);
+    CHECK(find_text_cmd(c, "1 / 2", 2) != NULL, "the footer must follow the page");
+    CHECK(larr && color_is(larr->fill, c->theme.text_disabled),
+          "the first page must dim the previous arrow");
+    CHECK(rarr && color_is(rarr->fill, c->theme.accent),
+          "a non-last page must light the next arrow");
+
+    /* Down past the page's last row moves the page with it. */
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->overlay_sel == 2 && c->overlay_page == 0, "the selection must stay on page 0");
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->overlay_sel == 3 && c->overlay_page == 1,
+          "down past the page edge must page forward (sel=%d page=%d)",
+          c->overlay_sel, c->overlay_page);
+    render_null(c, 2400, 1080);
+    CHECK(find_text_cmd(c, "2 / 2", 2) != NULL, "the footer must show the new page");
+    API()->destroy(c);
+
+    /* A five-option DROPDOWN is one page: no footer, no paging hint, check gutter still there. */
+    memset(it, 0, sizeof it);
+    item(&it[0], "filter", "Filter", VELUM_ITEM_DROPDOWN);
+    it[0].options = k_ov_five; it[0].option_count = 5; it[0].value.i = 2;
+    c = make_single_item_ctx(it, 1, pg, &sc, VELUM_LAYOUT_CARD_CENTER);
+    render_null(c, 2400, 1080);
+    c->item = 0;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    render_null(c, 2400, 1080);
+    CHECK(c->overlay == 1, "A must open the dropdown overlay");
+    CHECK(find_text_cmd(c, "1 / 1", 2) == NULL, "a single-page overlay must not show a counter");
+    CHECK(find_text_cmd(c, "\xE2\x80\xB9", 2) == NULL, "a single-page overlay must not show arrows");
+    CHECK(find_text_cmd(c, "L2 / R2  Page", 2) == NULL,
+          "a single-page overlay must not advertise paging");
+    CHECK(find_text_cmd(c, "\xE2\x9C\x93", 1) != NULL, "the check must still be drawn");
+    API()->destroy(c);
+
+    /* Nine DROPDOWN options auto-page and therefore get the same explicit footer. */
+    memset(it, 0, sizeof it);
+    item(&it[0], "lang", "Language", VELUM_ITEM_DROPDOWN);
+    it[0].options = k_ov_nine; it[0].option_count = 9; it[0].value.i = 7;
+    c = make_single_item_ctx(it, 1, pg, &sc, VELUM_LAYOUT_CARD_CENTER);
+    render_null(c, 2400, 1080);
+    c->item = 0;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay_page == 0, "an auto-paged dropdown must open on page 0");
+    render_null(c, 2400, 1080);
+    CHECK(find_text_cmd(c, "1 / 2", 2) != NULL,
+          "an auto-paged dropdown must show the same footer as a PAGED_LIST");
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->overlay_sel == 8 && c->overlay_page == 1,
+          "down must page the auto-paged dropdown (sel=%d page=%d)", c->overlay_sel,
+          c->overlay_page);
+    render_null(c, 2400, 1080);
+    CHECK(find_text_cmd(c, "2 / 2", 2) != NULL, "the dropdown footer must advance");
+    API()->destroy(c);
+
+    /* The modal advertises only select/back. */
+    memset(it, 0, sizeof it);
+    item(&it[0], "wipe", "Wipe", VELUM_ITEM_ROW);
+    it[0].confirm_title = "Wipe?";
+    it[0].confirm_destructive = 1;
+    c = make_single_item_ctx(it, 1, pg, &sc, VELUM_LAYOUT_CARD_CENTER);
+    render_null(c, 2400, 1080);
+    c->item = 0;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 2, "A must push the confirm modal");
+    render_null(c, 2400, 1080);
+    CHECK(find_text_cmd(c, "A  Select", 2) != NULL, "the modal advertises select");
+    CHECK(find_text_cmd(c, "B  Back", 2) != NULL, "the modal advertises back");
+    CHECK(find_text_cmd(c, "X  Reset", 2) == NULL, "the modal must not advertise reset");
+    CHECK(find_text_cmd(c, "L1 / R1  Category", 2) == NULL,
+          "the modal must not advertise category");
     API()->destroy(c);
 }
 
@@ -904,6 +1339,7 @@ static void test_chrome_strings(void) {
     velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
     CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Cancel") == 0, "default cancel string");
     CHECK(strcmp(velum_str(c, VELUM_STR_COUNTER_FMT), "%d / %d") == 0, "default counter format");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_PAGE), "L2 / R2  Page") == 0, "default page hint");
     API()->destroy(c);
 
     velum_config_t cfg;
@@ -912,6 +1348,7 @@ static void test_chrome_strings(void) {
     VELUM_INIT_STRUCT(&cfg.strings);
     cfg.strings.cancel = "取消";
     cfg.strings.settings_title = "设置";
+    cfg.strings.hint_page = "翻页";
     /* Everything else left NULL must fall back individually, not wholesale. */
 
     velum_context_t *z = API()->create(&cfg);
@@ -921,6 +1358,8 @@ static void test_chrome_strings(void) {
     CHECK(strcmp(velum_str(z, VELUM_STR_SETTINGS), "设置") == 0, "a second override is used");
     CHECK(strcmp(velum_str(z, VELUM_STR_CONFIRM), "Confirm") == 0,
           "an unset string keeps its default, got %s", velum_str(z, VELUM_STR_CONFIRM));
+    CHECK(strcmp(velum_str(z, VELUM_STR_HINT_PAGE), "翻页") == 0,
+          "a per-field hint_page override must be used");
     API()->destroy(z);
 }
 
@@ -959,6 +1398,10 @@ int main(void) {
     test_layout_and_hit();
     test_focus_pill_not_clipped(VELUM_LAYOUT_DRAWER_LEFT);
     test_focus_pill_not_clipped(VELUM_LAYOUT_CARD_CENTER);
+    test_restart_badge();
+    test_restart_baseline();
+    test_segmented_collapse();
+    test_overlay_gutter_and_pager();
     test_theme_contrast();
     test_contrast_on_composited_panel();
     test_modal_body_wraps();

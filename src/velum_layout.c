@@ -191,6 +191,34 @@ static void paint_segmented(velum_context_t *c, const velum_item_t *it, float x,
     }
 }
 
+/* True when every option of a segmented control fits its equal cell with an inner pad. When it
+ * is false the row renders as a select instead: options are never truncated. The 8 dp clearance
+ * is a grid step; the cell math mirrors paint_segmented exactly. */
+static int32_t segmented_fits_pills(velum_context_t *c, const velum_item_t *it, float control_w,
+                                    const velum_theme_t *t, float s) {
+    uint32_t n = it->option_count;
+    if (!n || !it->options) return 1;
+    float inset = 3.0f * s;   /* the same inset paint_segmented uses */
+    float cell = (control_w - inset * 2.0f) / (float)n;
+    if (cell <= 0.0f) return 0;
+    float size = t->type_caption * s;
+    for (uint32_t i = 0; i < n; ++i)
+        if (measure(c, it->options[i], 2, size) + 8.0f * s > cell) return 0;
+    return 1;
+}
+
+/* The right column of a select-style row: the current value, then a chevron that means "this
+ * opens a list". Shared by DROPDOWN, PAGED_LIST and a collapsed SEGMENTED row so the three read
+ * as one control. */
+static void paint_select_value(velum_context_t *c, const velum_item_t *it, float x, float y,
+                               float w, float h, float body, const velum_theme_t *t, float s) {
+    const char *cur = (it->value.i >= 0 && (uint32_t)it->value.i < it->option_count)
+                          ? it->options[it->value.i] : "";
+    text(c, x, y + h * 0.5f - body * 0.52f, w - 16.0f * s, cur, 1, t->text_secondary, 2);
+    text(c, x + w - 12.0f * s, y + h * 0.5f - t->type_caption * s * 0.52f,
+         12.0f * s, ">", 2, t->accent, 2);
+}
+
 static void paint_slider(velum_context_t *c, const velum_item_t *it, float x, float y, float w,
                          float h, const velum_theme_t *t, float s) {
     float value_w = t->slider_value_w * s;
@@ -335,18 +363,39 @@ static void paint_panel(velum_context_t *c, const layout_t *L, const velum_theme
     border(k, modal_like ? t->hairline_strong : t->hairline, 1.0f * L->s);
 }
 
+/* Only actions that currently do something are advertised: the root shows the four navigation
+ * hints, an option overlay shows select/back (plus paging when it has more than one page), and a
+ * modal shows select/back. */
 static void paint_hint_bar(velum_context_t *c, const layout_t *L, const velum_theme_t *t) {
     float s = dp(L);
-    const char *hints[4] = {
-        velum_str(c, VELUM_STR_HINT_SELECT), velum_str(c, VELUM_STR_HINT_BACK),
-        velum_str(c, VELUM_STR_HINT_RESET),  velum_str(c, VELUM_STR_HINT_CATEGORY)
-    };
+    const char *hints[4];
+    int32_t hn = 0;
+
+    if (c->overlay == 1) {
+        const velum_item_t *it = visible_item(c, c->page, c->item);
+        hints[hn++] = velum_str(c, VELUM_STR_HINT_SELECT);
+        hints[hn++] = velum_str(c, VELUM_STR_HINT_BACK);
+        if (it && it->option_count) {
+            uint32_t ps = velum_option_page_size(it);
+            uint32_t pages = (it->option_count + ps - 1u) / ps;
+            if (pages > 1u) hints[hn++] = velum_str(c, VELUM_STR_HINT_PAGE);
+        }
+    } else if (c->overlay == 2) {
+        hints[hn++] = velum_str(c, VELUM_STR_HINT_SELECT);
+        hints[hn++] = velum_str(c, VELUM_STR_HINT_BACK);
+    } else {
+        hints[hn++] = velum_str(c, VELUM_STR_HINT_SELECT);
+        hints[hn++] = velum_str(c, VELUM_STR_HINT_BACK);
+        hints[hn++] = velum_str(c, VELUM_STR_HINT_RESET);
+        hints[hn++] = velum_str(c, VELUM_STR_HINT_CATEGORY);
+    }
+
     float size = t->type_caption * s;
     float gap = t->pad_x * s * 0.55f;
 
     float widths[4];
     float total = 0.0f;
-    for (int32_t i = 0; i < 4; ++i) {
+    for (int32_t i = 0; i < hn; ++i) {
         widths[i] = measure(c, hints[i], 2, size);
         total += widths[i] + (i ? gap : 0.0f);
     }
@@ -369,7 +418,7 @@ static void paint_hint_bar(velum_context_t *c, const layout_t *L, const velum_th
 
     float x = bx + inner;
     float ty = by + bar_h * 0.5f - size * 0.52f;
-    for (int32_t i = 0; i < 4; ++i) {
+    for (int32_t i = 0; i < hn; ++i) {
         text(c, x, ty, widths[i], hints[i], 2, t->text_secondary, 0);
         x += widths[i] + gap;
     }
@@ -496,29 +545,60 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
         if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
         if (right_w < 0.0f) right_w = 0.0f;
 
+        /* A segmented row whose options do not fit as pills becomes a select and hands the space
+         * back to the label. The decision is stored on the row so input acts on the same form. */
+        int32_t select_form = 0;
+        if (it->kind == VELUM_ITEM_SEGMENTED &&
+            !segmented_fits_pills(c, it, right_w, t, s)) {
+            select_form = 1;
+            right_w = cw * 0.38f;
+            if (right_w > cw * 0.58f) right_w = cw * 0.58f;
+            if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
+            if (right_w < 0.0f) right_w = 0.0f;
+        }
+
         float label_w = cw - right_w - t->pad_x * s * 0.7f;
         if (label_w < 20.0f * s) label_w = 20.0f * s;
+
+        /* The restart badge owns a fixed slot at the right edge of the label column. Only its
+         * presence follows state: it never drifts with the label and never disappears. */
+        int32_t show_badge = velum_item_pending_restart(c, it);
+        const char *badge = NULL;
+        float bs = 0.0f, bw = 0.0f, bh = 0.0f, badge_x = 0.0f;
+        float gap = t->button_gap * s;
+        if (show_badge) {
+            badge = velum_str(c, VELUM_STR_RESTART_BADGE);
+            bs = t->type_caption * s;
+            bw = measure(c, badge, 2, bs) + t->badge_pad_x * s;
+            bh = t->line_caption * s + 8.0f * s;
+            badge_x = cx + label_w - bw;
+        }
+
+        float label_max = label_w;
+        if (show_badge) {
+            label_max = label_w - bw - gap;
+            if (label_max < 12.0f * s) label_max = 12.0f * s;
+        }
+
         float wx = cx + cw - right_w;
 
-        text(c, cx, ly, label_w, it->label, 1, label_col, 0);
+        text(c, cx, ly, label_max, it->label, 1, label_col, 0);
         if (two_line)
             text(c, cx, ly + body * 1.14f, label_w, it->subtitle, 2,
                  it->disabled ? t->text_disabled : t->text_secondary, 0);
 
         /* A restart badge belongs to the row, not to its widget: any kind can need one. */
-        if (it->apply_mode == VELUM_APPLY_RESTART_REQUIRED) {
-            const char *badge = velum_str(c, VELUM_STR_RESTART_BADGE);
-            float bs = t->type_caption * s * 0.82f;
-            float bw = measure(c, badge, 2, bs) + t->badge_pad_x * s;
-            float bh = bs * 1.9f;
-            float lx = measure(c, it->label, 1, body);
-            float bx = cx + lx + 10.0f * s;
+        if (show_badge) {
             float by = ly + body * 0.52f - bh * 0.5f;
-            if (lx > label_w) bx = cx + label_w + 10.0f * s;
-            if (bx + bw <= wx - 8.0f * s) {
-                rect_fill(c, bx, by, bw, bh, bh * 0.5f, velum_color_mul_a(&t->warn, 0.22f));
-                text(c, bx, by + bh * 0.5f - bs * 0.52f, bw, badge, 2, t->warn, 1);
+            velum_cmd_t *chip = cmd_push(c, VELUM_CMD_RECT);
+            if (chip) {
+                chip->x = badge_x; chip->y = by; chip->w = bw; chip->h = bh;
+                chip->radius = bh * 0.5f;
+                chip->fill = velum_color_mul_a(&t->warn, 0.0f);   /* outline only */
+                chip->fill2 = chip->fill;
+                border(chip, velum_color_mul_a(&t->warn, 0.6f), 1.0f * s);
             }
+            text(c, badge_x, by + bh * 0.5f - bs * 0.52f, bw, badge, 2, t->warn, 1);
         }
 
         switch (it->kind) {
@@ -527,21 +607,18 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
                              t->surface_sunken, it->disabled ? t->text_disabled : t->accent, s);
                 break;
             case VELUM_ITEM_SEGMENTED:
-                paint_segmented(c, it, wx, y, right_w, rh, t, s);
+                if (select_form)
+                    paint_select_value(c, it, wx, y, right_w, rh, body, t, s);
+                else
+                    paint_segmented(c, it, wx, y, right_w, rh, t, s);
                 break;
             case VELUM_ITEM_SLIDER:
                 paint_slider(c, it, wx, y, right_w, rh, t, s);
                 break;
             case VELUM_ITEM_DROPDOWN:
-            case VELUM_ITEM_PAGED_LIST: {
-                const char *cur = (it->value.i >= 0 && (uint32_t)it->value.i < it->option_count)
-                                      ? it->options[it->value.i] : "";
-                text(c, wx, y + rh * 0.5f - body * 0.52f, right_w - 16.0f * s, cur, 1,
-                     t->text_secondary, 2);
-                text(c, wx + right_w - 12.0f * s, y + rh * 0.5f - t->type_caption * s * 0.52f,
-                     12.0f * s, ">", 2, t->accent, 2);
+            case VELUM_ITEM_PAGED_LIST:
+                paint_select_value(c, it, wx, y, right_w, rh, body, t, s);
                 break;
-            }
             case VELUM_ITEM_ROW:
             default: {
                 if (it->right_badge && *it->right_badge) {
@@ -562,6 +639,7 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
             c->rows[c->row_n].count = 1;
             c->rows[c->row_n].page = c->page;
             c->rows[c->row_n].vis_index = p->vis_index;
+            c->rows[c->row_n].select_form = select_form;
             c->row_n++;
         }
     }
@@ -852,53 +930,78 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
 
     uint32_t n = it->option_count;
     if (n == 0) return;
-    uint32_t ps = it->page_size ? it->page_size : (n > 8u ? 8u : n);
-    if (ps == 0) ps = 1;
+    uint32_t page_size = velum_option_page_size(it);
+    uint32_t pages = (n + page_size - 1u) / page_size;
+    int32_t show_pager = pages > 1u;
 
     float row_h = t->overlay_row_h * s;
-    uint32_t shown = ps < n ? ps : n;
+    uint32_t shown = page_size < n ? page_size : n;
     float lh = (float)shown * row_h + pad * 1.5f;
+    float pager_h = show_pager ? t->line_caption * s + 16.0f * s : 0.0f;
     float max_h = L->H - L->ins_t - L->ins_b - pad * 2.0f;
-    if (lh > max_h) lh = max_h;
+    float panel_h = lh + pager_h;
+    if (panel_h > max_h) panel_h = max_h;
 
     float lw = t->overlay_w * s;
     float avail_w = L->W - 2.0f * (L->ins_l + pad);
     if (lw > avail_w) lw = avail_w;
 
-    M.w = lw; M.h = lh;
+    M.w = lw; M.h = panel_h;
     M.x = L->ins_l + (L->W - L->ins_l - L->ins_r - lw) * 0.5f;
-    M.y = L->ins_t + (L->H - L->ins_t - L->ins_b - lh) * 0.5f;
+    M.y = L->ins_t + (L->H - L->ins_t - L->ins_b - panel_h) * 0.5f;
     paint_panel(c, &M, t, 1.0f, 1);
 
-    uint32_t first = (uint32_t)c->overlay_page * ps;
+    uint32_t first = (uint32_t)c->overlay_page * page_size;
     if (first >= n) first = 0;
 
-    for (uint32_t i = 0; i < ps && first + i < n; ++i) {
+    /* The check owns a gutter inside the right border; the label column stops short of it. */
+    float check_size = t->type_body * s;
+    float check_w = measure(c, "\xE2\x9C\x93", 1, check_size);
+    float gutter = t->pad_x * s;
+    float check_x = M.x + M.w - gutter - check_w;
+    float text_x = M.x + pad * 0.7f;
+    float text_w = check_x - text_x - 8.0f * s;
+    if (text_w < 20.0f * s) text_w = 20.0f * s;
+
+    for (uint32_t i = 0; i < page_size && first + i < n; ++i) {
         uint32_t idx = first + i;
         float ry = M.y + pad * 0.75f + (float)i * row_h;
         int32_t sel = ((int32_t)idx == c->overlay_sel);
         int32_t current = (it->value.i == (int32_t)idx);
 
-        if (sel) rect_fill(c, M.x + pad * 0.35f, ry, M.w - pad * 0.7f, row_h, t->radius_row * s,
+        if (sel) rect_fill(c, M.x + pad * 0.5f, ry, M.w - pad, row_h, t->radius_row * s,
                            t->accent_soft);
         float size = t->type_body * s;
         velum_color_t col = current ? t->text_primary : t->text_secondary;
-        text(c, M.x + pad * 0.7f, ry + row_h * 0.5f - size * 0.52f, M.w - pad * 2.4f,
+        text(c, text_x, ry + row_h * 0.5f - size * 0.52f, text_w,
              it->options[idx], 1, col, 0);
         if (current)
-            text(c, M.x + M.w - pad * 1.1f, ry + row_h * 0.5f - t->type_caption * s * 0.52f,
-                 pad, "\xE2\x9C\x93", 2, t->accent, 2);
+            text(c, check_x, ry + row_h * 0.5f - check_size * 0.52f, check_w,
+                 "\xE2\x9C\x93", 1, t->accent, 0);
     }
 
-    if (it->kind == VELUM_ITEM_PAGED_LIST) {
-        int32_t pages = (int32_t)((n + ps - 1) / ps);
-        if (pages > 1) {
-            char buf[32];
-            snprintf(buf, sizeof buf, velum_str(c, VELUM_STR_COUNTER_FMT),
-                     c->overlay_page + 1, pages);
-            text(c, M.x + M.w - pad * 2.6f, M.y + M.h - pad * 0.85f, pad * 2.4f, buf, 2,
-                 t->text_disabled, 2);
-        }
+    /* A multi-page list always explains itself: ‹ n / m ›, with L2/R2 named in the hint bar.
+     * DROPDOWN auto-pages above eight options, so it gets the same footer as PAGED_LIST. */
+    if (show_pager) {
+        char buf[32];
+        snprintf(buf, sizeof buf, velum_str(c, VELUM_STR_COUNTER_FMT),
+                 c->overlay_page + 1, (int32_t)pages);
+        const char *larr = "\xE2\x80\xB9";   /* ‹ */
+        const char *rarr = "\xE2\x80\xBA";   /* › */
+        float cap = t->type_caption * s;
+        float wl = measure(c, larr, 2, cap);
+        float wn = measure(c, buf, 2, cap);
+        float wr = measure(c, rarr, 2, cap);
+        float agap = 8.0f * s;
+        float total = wl + agap + wn + agap + wr;
+        float fx = M.x + (M.w - total) * 0.5f;
+        float fy = M.y + M.h - pager_h + pager_h * 0.5f - cap * 0.52f;
+        velum_color_t lc = c->overlay_page > 0 ? t->accent : t->text_disabled;
+        velum_color_t rc = (uint32_t)(c->overlay_page + 1) < pages ? t->accent
+                                                                  : t->text_disabled;
+        text(c, fx, fy, wl, larr, 2, lc, 0);
+        text(c, fx + wl + agap, fy, wn, buf, 2, t->text_secondary, 1);
+        text(c, fx + wl + agap + wn + agap, fy, wr, rarr, 2, rc, 0);
     }
 
     c->panel_x = M.x; c->panel_y = M.y; c->panel_w = M.w; c->panel_h = M.h;
@@ -936,10 +1039,10 @@ void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi) {
     if (c->layout == VELUM_LAYOUT_CARD_CENTER) layout_card(c, &L, t, open_t);
     else layout_drawer(c, &L, t, open_t);
 
-    paint_hint_bar(c, &L, t);
-
-    /* The overlay scrim covers the panel, so the toast goes on top of it. */
+    /* The overlay scrim covers the panel, so the overlay, the hint bar and the toast are all
+     * drawn above it. The hint bar adapts to the surface that is actually active. */
     if (c->overlay != 0) layout_overlay(c, &L, t);
+    paint_hint_bar(c, &L, t);
     paint_toast(c, &L, t);
 }
 

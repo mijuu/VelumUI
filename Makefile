@@ -79,6 +79,18 @@ snapshot: $(PREVIEW)
 		--preset drawer --theme obsidian --lang zh --modal --toast --srgb 1 --size 1920x1080
 	$(PREVIEW) --headless --out $(SNAPDIR)/04_unorm_gamma_check.png \
 		--preset drawer --theme obsidian --lang zh --srgb 0 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/05_long_label_de.png \
+		--preset drawer --theme obsidian --lang en --long --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/06_restart_badge_phone_zh.png \
+		--preset drawer --theme obsidian --lang zh --changed --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/06_restart_badge_tablet_en.png \
+		--preset card --theme slate --lang en --changed --srgb 1 --size 2560x1600
+	$(PREVIEW) --headless --out $(SNAPDIR)/07_segmented_collapse_phone.png \
+		--preset drawer --theme obsidian --lang zh --long-segmented --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/08_overlay_paged_card.png \
+		--preset card --theme obsidian --lang zh --paged --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/09_overlay_dropdown_card.png \
+		--preset card --theme slate --lang en --dropdown --srgb 1 --size 2560x1600
 
 preview: $(PREVIEW)
 	$(PREVIEW)

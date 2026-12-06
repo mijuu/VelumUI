@@ -103,6 +103,10 @@ static void make_game_frame(uint8_t *px, int w, int h) {
 
 static const char *const k_lang[]   = { "System", "English", "中文", "日本語" };
 static const char *const k_res[]    = { "720p", "1080p", "1440p", "Native" };
+static const char *const k_res_long_en[] = { "Performance (30 fps)", "Balanced (40 fps)",
+                                             "Quality (60 fps)", "Unlocked" };
+static const char *const k_res_long_zh[] = { "性能优先（30 帧）", "均衡（40 帧）",
+                                             "画质优先（60 帧）", "解锁帧率" };
 static const char *const k_filter[] = { "Nearest", "Bilinear", "Bicubic (FSR)", "Lanczos", "SGSR 1.0" };
 static const char *const k_pad[]    = { "Auto", "Nintendo", "Xbox", "PlayStation" };
 static const char *const k_fps[]    = { "30", "40", "60", "Unlocked" };
@@ -115,6 +119,7 @@ static str2 S(const char *en, const char *zh) { str2 s = { en, zh }; return s; }
 
 static int g_zh = 0;
 static const char *g_long_labels = NULL;
+static int g_long_segmented = 0;    /* demo long SEGMENTED options that must collapse */
 static int g_flat_background = -1;   /* -1 = procedural frame, 0..255 = flat grey */
 static const char *T(str2 s) { return g_zh ? s.zh : s.en; }
 
@@ -143,7 +148,8 @@ static void build_schema(void) {
     {
         velum_item_t *it;
         it = add_item(0, "gfx_mode", S("Graphics Mode", "画面模式"), VELUM_ITEM_SEGMENTED);
-        it->options = k_res; it->option_count = 4; it->value.i = 1;
+        it->options = g_long_segmented ? (g_zh ? k_res_long_zh : k_res_long_en) : k_res;
+        it->option_count = 4; it->value.i = 1;
         it->default_value.i = 1; it->has_default = 1;
         it->apply_mode = VELUM_APPLY_RESTART_REQUIRED;
 
@@ -349,6 +355,9 @@ typedef struct {
     int srgb;
     int modal;
     int dropdown;
+    int paged;
+    int changed;
+    int long_segmented;
     int toast;
     int long_labels;
     int w, h;
@@ -373,6 +382,7 @@ static int run_headless(const opts_t *o) {
 
         g_zh = o->zh;
         if (o->long_labels) g_long_labels = "Bildwiederholungsrate und vertikale Synchronisation";
+        g_long_segmented = o->long_segmented;
         build_schema();
 
         velum_config_t cfg;
@@ -397,6 +407,7 @@ static int run_headless(const opts_t *o) {
             cfg.strings.settings_title = "设置";
             cfg.strings.confirm_title  = "确认";
             cfg.strings.reset_to_default = "已重置为默认值";
+            cfg.strings.hint_page     = "L2 / R2  翻页";
         } else if (o->long_labels) {
             cfg.strings.hint_select   = "A  Auswählen";
             cfg.strings.hint_back     = "B  Zurück";
@@ -407,6 +418,7 @@ static int run_headless(const opts_t *o) {
             cfg.strings.restart_badge = "NEUSTART";
             cfg.strings.settings_title = "Einstellungen";
             cfg.strings.reset_to_default = "Auf Standard zurückgesetzt";
+            cfg.strings.hint_page     = "L2 / R2  Seite";
         }
 
         const velum_api_t *api = velum_get_api(VELUM_API_VERSION);
@@ -448,6 +460,17 @@ static int run_headless(const opts_t *o) {
             press_btn(api, ui, &now, VELUM_BTN_DOWN);
             press_btn(api, ui, &now, VELUM_BTN_DOWN);
             press_btn(api, ui, &now, VELUM_BTN_A);
+            for (int i = 0; i < 30; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
+        } else if (o->paged) {
+            /* Page 0 -> 3 (Cheats); focus is row 0, the PAGED_LIST. */
+            press_btn(api, ui, &now, VELUM_BTN_R1);
+            press_btn(api, ui, &now, VELUM_BTN_R1);
+            press_btn(api, ui, &now, VELUM_BTN_R1);
+            press_btn(api, ui, &now, VELUM_BTN_A);
+            for (int i = 0; i < 30; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
+        } else if (o->changed) {
+            /* Change the focused restart-required row so the badge has state to show. */
+            press_btn(api, ui, &now, VELUM_BTN_RIGHT);
             for (int i = 0; i < 30; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
         }
 
@@ -750,6 +773,9 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--srgb") && i + 1 < argc) o.srgb = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--modal")) o.modal = 1;
         else if (!strcmp(argv[i], "--dropdown")) o.dropdown = 1;
+        else if (!strcmp(argv[i], "--paged")) o.paged = 1;
+        else if (!strcmp(argv[i], "--changed")) o.changed = 1;
+        else if (!strcmp(argv[i], "--long-segmented")) o.long_segmented = 1;
         else if (!strcmp(argv[i], "--toast")) o.toast = 1;
         else if (!strcmp(argv[i], "--long")) o.long_labels = 1;
         else if (!strcmp(argv[i], "--flat") && i + 1 < argc) g_flat_background = atoi(argv[++i]);
@@ -760,7 +786,8 @@ int main(int argc, char **argv) {
         } else if (!strcmp(argv[i], "--help")) {
             printf("usage: %s [--headless --out p.png] [--preset drawer|card] "
                    "[--theme obsidian|slate] [--lang en|zh] [--srgb 0|1] "
-                   "[--modal] [--dropdown] [--toast] [--size WxH]\n", argv[0]);
+                   "[--modal] [--dropdown] [--paged] [--changed] [--long-segmented] "
+                   "[--toast] [--size WxH]\n", argv[0]);
             return 0;
         }
     }

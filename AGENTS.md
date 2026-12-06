@@ -56,6 +56,14 @@ a `CONFIRM_MODAL` and a `TOAST`. Adding a seventh widget needs a design decision
   `dt` and must snap to rest so `velum_want_frame()` can return false.
 - Focus must never be lost, stranded on a hidden item, or left inside a popped overlay.
 - Layout math uses display pixels derived from `dpi` and `safe_insets`, never raw guesses.
+- Chrome checklist (the full rules are `docs/DESIGN_SPEC.md` §0):
+  - State before decoration: badge/check/counter only while the state is true.
+  - Reserve a fixed slot for state, measured in the current language; content may truncate, the
+    marker may not move or disappear.
+  - Never truncate widget options: a `SEGMENTED` control that does not fit becomes a select.
+  - Any multi-page surface shows `‹ n / m ›` and names `L2`/`R2`; no bare counters.
+  - One grammar: pills = all visible, chevron = opens a list, check = current, arrows = paging.
+  - No half-step font sizes or ad-hoc alphas; compose existing tokens.
 
 ## Definition of done
 
@@ -66,6 +74,8 @@ A change is finished only when all of these hold:
 3. `make snapshot` succeeds, and any visual change was actually **looked at** in
    `build/snapshots/*.png` — not assumed.
 4. Focus, modal, and key-release paths still behave per the truth table in `docs/DESIGN_SPEC.md`.
+5. Chrome or state changes update `docs/DESIGN_SPEC.md` §0 and add or update the matching
+   snapshot; a visual change without both is not done.
 
 ## Documentation
 

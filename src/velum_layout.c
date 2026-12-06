@@ -103,6 +103,16 @@ static void clip_pop(velum_context_t *c) {
     k->h = -1.0f;   /* the pop marker */
 }
 
+/* The backend has one scissor, so a pop returns to the whole target. The content viewport clip
+ * is pushed once around draw_rows; a nested clip (the row ticker's value window) must restore it
+ * before the next row is drawn. */
+static void clip_content_push(velum_context_t *c, const layout_t *L, const velum_theme_t *t) {
+    float s = L->s;
+    float clip_pad = (t->focus_pad_y + t->glow_width) * s;
+    clip_push(c, L->content_x - 10.0f * s, L->content_y - clip_pad,
+              L->content_w + 20.0f * s, L->content_h + clip_pad * 2.0f);
+}
+
 /* ------------------------------------------------------------------------------------------ */
 /* Helpers                                                                                     */
 
@@ -216,9 +226,10 @@ static int32_t segmented_fits_pills(velum_context_t *c, const velum_item_t *it, 
  * a step exists), but their slots are always reserved, so the value never shifts sideways when
  * focus or the value changes. The thin glyphs take the title tier — one whole step above the
  * body-sized value — so they read clearly in a 16 dp slot. */
-static void paint_select_value(velum_context_t *c, const velum_item_t *it, float x, float y,
-                               float w, float h, float body, const velum_theme_t *t, float s,
-                               int32_t focused, int32_t disabled) {
+static void paint_select_value(velum_context_t *c, const layout_t *L, const velum_item_t *it,
+                               float x, float y, float w, float h, float body,
+                               const velum_theme_t *t, float s, int32_t focused,
+                               int32_t disabled) {
     uint32_t n = it->option_count;
     int32_t v = it->value.i;
     const char *cur = (v >= 0 && (uint32_t)v < n) ? it->options[v] : "";
@@ -241,8 +252,36 @@ static void paint_select_value(velum_context_t *c, const velum_item_t *it, float
     float ty_mark = y + h * 0.5f - title_px * 0.52f;
 
     /* The value is centred between two permanent arrow slots; an overlong option is ellipsised
-     * by text() rather than shrinking the type. The full text lives in the overlay. */
-    text(c, value_x, ty_body, value_w, cur, 1, value_col, 1);
+     * by text() rather than shrinking the type, unless it is the focused row: that value dwells
+     * and then scrolls inside the same column (the full text also lives in the overlay). */
+    int32_t ticking = 0;
+    if (focused && !disabled) {
+        float full_w = measure(c, cur, 1, body);
+        if (full_w > value_w + 0.5f) {
+            c->row_ticker_pending = 1;
+            float elapsed = (float)(c->now_ns - c->row_ticker_start_ns) / 1e9f;
+            if (elapsed < 0.0f) elapsed = 0.0f;
+            if (elapsed >= t->ticker_delay) {
+                float gap_px = t->ticker_gap * s;
+                float span = full_w + gap_px;
+                float off = span > 0.0f
+                                ? fmodf((elapsed - t->ticker_delay) * t->ticker_speed * s, span)
+                                : 0.0f;
+                if (off < 0.0f) off = 0.0f;
+                c->row_ticker_active = 1;
+                clip_push(c, value_x, y, value_w, h);
+                text(c, value_x - off, ty_body, full_w + 1.0f, cur, 1, value_col, 0);
+                text(c, value_x - off + span, ty_body, full_w + 1.0f, cur, 1, value_col, 0);
+                clip_pop(c);
+                clip_content_push(c, L, t);
+                ticking = 1;
+            } else {
+                c->row_ticker_active = 0;
+            }
+        }
+    }
+    if (!ticking)
+        text(c, value_x, ty_body, value_w, cur, 1, value_col, 1);
 
     velum_color_t arrow_col = disabled ? t->text_disabled : t->accent;
     if (focused && v > 0)
@@ -545,6 +584,10 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
                       const rowplan_t *rows, int32_t n) {
     float s = dp(L);
     float cx = L->content_x, cw = L->content_w;
+    /* The layout is authoritative for the root ticker; only the focused list-backed row may
+     * arm it, and never while an overlay is on top. */
+    c->row_ticker_pending = 0;
+    c->row_ticker_active = 0;
 
     for (int32_t i = 0; i < n; ++i) {
         const rowplan_t *p = &rows[i];
@@ -649,7 +692,7 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
                 break;
             case VELUM_ITEM_SEGMENTED:
                 if (select_form)
-                    paint_select_value(c, it, wx, y, right_w, rh, body, t, s, focused,
+                    paint_select_value(c, L, it, wx, y, right_w, rh, body, t, s, focused,
                                        it->disabled);
                 else
                     paint_segmented(c, it, wx, y, right_w, rh, t, s);
@@ -659,7 +702,7 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
                 break;
             case VELUM_ITEM_DROPDOWN:
             case VELUM_ITEM_PAGED_LIST:
-                paint_select_value(c, it, wx, y, right_w, rh, body, t, s, focused, it->disabled);
+                paint_select_value(c, L, it, wx, y, right_w, rh, body, t, s, focused, it->disabled);
                 break;
             case VELUM_ITEM_ROW:
             default: {
@@ -785,9 +828,7 @@ static void layout_drawer(velum_context_t *c, layout_t *L, const velum_theme_t *
 
     /* The viewport must clear the focus pill's own pad and ring, or the first and last row
      * lose their top/bottom edge to the scissor. */
-    float clip_pad = (t->focus_pad_y + t->glow_width) * s;
-    clip_push(c, L->content_x - 10.0f * s, L->content_y - clip_pad,
-              L->content_w + 20.0f * s, L->content_h + clip_pad * 2.0f);
+    clip_content_push(c, L, t);
     draw_rows(c, L, t, rows, n);
     clip_pop(c);
 
@@ -866,9 +907,7 @@ static void layout_card(velum_context_t *c, layout_t *L, const velum_theme_t *t,
     scroll_to_focus(c, total_h, L->content_h, focus_y, focus_h, t->row_gap * s);
     L->scroll = c->scroll.x;
 
-    float clip_pad = (t->focus_pad_y + t->glow_width) * s;
-    clip_push(c, L->content_x - 10.0f * s, L->content_y - clip_pad,
-              L->content_w + 20.0f * s, L->content_h + clip_pad * 2.0f);
+    clip_content_push(c, L, t);
     draw_rows(c, L, t, rows, n);
     clip_pop(c);
 
@@ -972,6 +1011,10 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
 
     uint32_t n = it->option_count;
     if (n == 0) return;
+    /* The layout is authoritative for the ticker: a selected row that fits clears it, an
+     * overflowing one keeps it pending (dwell) or active (scrolling). */
+    c->ticker_pending = 0;
+    c->ticker_active = 0;
     uint32_t page_size = velum_option_page_size(it);
     uint32_t pages = (n + page_size - 1u) / page_size;
     int32_t show_pager = pages > 1u;
@@ -1015,8 +1058,41 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
                            t->accent_soft);
         float size = t->type_body * s;
         velum_color_t col = current ? t->text_primary : t->text_secondary;
-        text(c, text_x, ry + row_h * 0.5f - size * 0.52f, text_w,
-             it->options[idx], 1, col, 0);
+        float ty = ry + row_h * 0.5f - size * 0.52f;
+        const char *option = it->options[idx];
+        int32_t ticking = 0;
+
+        if (sel) {
+            float full_w = measure(c, option, 1, size);
+            if (full_w > text_w + 0.5f) {
+                c->ticker_pending = 1;
+                float elapsed = (float)(c->now_ns - c->ticker_start_ns) / 1e9f;
+                if (elapsed < 0.0f) elapsed = 0.0f;
+                if (elapsed >= t->ticker_delay) {
+                    float gap_px = t->ticker_gap * s;
+                    float span = full_w + gap_px;
+                    float off = span > 0.0f
+                                    ? fmodf((elapsed - t->ticker_delay) * t->ticker_speed * s, span)
+                                    : 0.0f;
+                    if (off < 0.0f) off = 0.0f;
+                    c->ticker_active = 1;
+                    /* Two copies (text → gap → text), clipped to the value column. max_w is the
+                     * full run width + 1 so the backend never turns on its own ellipsis. */
+                    clip_push(c, text_x, ry, text_w, row_h);
+                    text(c, text_x - off, ty, full_w + 1.0f, option, 1, col, 0);
+                    text(c, text_x - off + span, ty, full_w + 1.0f, option, 1, col, 0);
+                    clip_pop(c);
+                    ticking = 1;
+                } else {
+                    c->ticker_active = 0;
+                }
+            } else {
+                c->ticker_pending = 0;
+                c->ticker_active = 0;
+            }
+        }
+        if (!ticking)
+            text(c, text_x, ty, text_w, option, 1, col, 0);
         if (current)
             text(c, check_x, ry + row_h * 0.5f - check_size * 0.52f, check_w,
                  "\xE2\x9C\x93", 1, t->accent, 0);
@@ -1105,6 +1181,7 @@ int32_t velum_hit_test(velum_context_t *c, float x, float y, float scroll_dy) {
             c->item = 0;
             c->scroll_target = 0.0f;
             velum_spring_snap(&c->scroll, 0.0f);
+            velum_row_ticker_reset(c);
             return -2;
         }
     }
@@ -1113,6 +1190,7 @@ int32_t velum_hit_test(velum_context_t *c, float x, float y, float scroll_dy) {
         if (x >= c->rows[i].x && x <= c->rows[i].x + c->rows[i].w &&
             y >= c->rows[i].y && y <= c->rows[i].y + c->rows[i].h) {
             c->item = c->rows[i].vis_index;
+            velum_row_ticker_reset(c);
             return c->rows[i].first;
         }
     }

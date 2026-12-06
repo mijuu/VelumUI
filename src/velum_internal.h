@@ -147,6 +147,18 @@ struct velum_context_t {
     int32_t overlay_sel;
     int32_t overlay_page;       /* PAGED_LIST page inside the overlay */
 
+    /* Long-option ticker: the selected overlay row scrolls after a dwell. reset on every
+     * selection/page change; only a list overlay (overlay == 1) can drive it. */
+    int64_t ticker_start_ns;
+    int32_t ticker_pending;     /* overflowed: at least one frame is needed */
+    int32_t ticker_active;      /* past the dwell, scrolling */
+
+    /* The same ticker for the focused list-backed value in the root list (mutually exclusive
+     * with the overlay ticker above). */
+    int64_t row_ticker_start_ns;
+    int32_t row_ticker_pending;
+    int32_t row_ticker_active;
+
     velum_spring_t panel;       /* 0 closed .. 1 open */
     velum_spring_t focus_y, focus_h;
     velum_spring_t scroll;
@@ -222,5 +234,7 @@ void velum_theme_complete(velum_theme_t *t);   /* fill 0-valued fields with defa
 void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi);
 /* Hit test at display pixels; returns 0 when nothing was hit. */
 int32_t velum_hit_test(velum_context_t *c, float x, float y, float scroll_dy);
+/* Restart the focused row's ticker dwell after a pointer-driven focus change. */
+void velum_row_ticker_reset(velum_context_t *c);
 
 #endif /* VELUM_INTERNAL_H */

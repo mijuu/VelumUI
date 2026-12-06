@@ -142,10 +142,27 @@ uint32_t velum_option_page_size(const velum_item_t *it) {
     return n ? n : 1u;
 }
 
+/* The root row ticker restarts its dwell whenever the focused value (or focus itself) changes.
+ * `pending` is provisional so the first frame that must measure the new value is requested. */
+static void row_ticker_reset(velum_context_t *c) {
+    c->row_ticker_start_ns = c->now_ns;
+    c->row_ticker_pending = 1;
+    c->row_ticker_active = 0;
+}
+
+static void row_ticker_clear(velum_context_t *c) {
+    c->row_ticker_pending = 0;
+    c->row_ticker_active = 0;
+}
+
+/* layout.c changes focus from a pointer hit and must restart the dwell too. */
+void velum_row_ticker_reset(velum_context_t *c) { row_ticker_reset(c); }
+
 static void value_set(velum_context_t *c, velum_item_t *it, velum_value_t v) {
     it->value = v;
     /* A dependency may have flipped: a now-hidden item must not keep focus. */
     clamp_focus(c);
+    row_ticker_reset(c);
 }
 
 void velum_server_set_value(velum_context_t *c, const velum_item_t *it, velum_value_t v) {
@@ -196,7 +213,11 @@ static void overlay_close(velum_context_t *c, int32_t fire) {
     c->overlay = 0;
     c->overlay_sel = 0;
     c->overlay_page = 0;
+    c->ticker_pending = 0;
+    c->ticker_active = 0;
     clamp_focus(c);
+    /* The root row is focused again: start a fresh dwell for its current value. */
+    row_ticker_reset(c);
 }
 
 static void confirm_fire(velum_context_t *c, const velum_item_t *it, int32_t confirmed) {
@@ -236,6 +257,12 @@ static void open_option_overlay(velum_context_t *c, const velum_item_t *it) {
     c->overlay_page = sel / (int32_t)ps;
     if (c->overlay_page >= pages) c->overlay_page = pages - 1;
     if (c->overlay_page < 0) c->overlay_page = 0;
+    c->ticker_start_ns = c->now_ns;
+    /* Provisional: the layout clears this if the selected text fits, but the first frame must
+     * still be requested so the layout gets a chance to decide. */
+    c->ticker_pending = 1;
+    c->ticker_active = 0;
+    row_ticker_clear(c);
     sfx(c, VELUM_SFX_CONFIRM);
 }
 
@@ -287,15 +314,23 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
                 c->overlay_sel = v;
                 /* The selection must never leave the page being drawn. */
                 c->overlay_page = v / (int32_t)ps;
+                c->ticker_start_ns = now;
+                c->ticker_pending = 1;
+                c->ticker_active = 0;
                 sfx(c, VELUM_SFX_MOVE);
             }
-        } else if (l2 || r2) {
+        } else if (l2 || r2 || left || right) {
+            /* Left/Right page exactly like L2/R2; the selection lands on the page's first row. */
             if (pages > 1) {
-                c->overlay_page += r2 ? 1 : -1;
+                int32_t dir = (r2 || right) ? 1 : -1;
+                c->overlay_page += dir;
                 if (c->overlay_page < 0) c->overlay_page = 0;
                 if (c->overlay_page >= pages) c->overlay_page = pages - 1;
                 c->overlay_sel = c->overlay_page * (int32_t)ps;
                 if (c->overlay_sel >= n) c->overlay_sel = n - 1;
+                c->ticker_start_ns = now;
+                c->ticker_pending = 1;
+                c->ticker_active = 0;
                 sfx(c, VELUM_SFX_MOVE);
             }
         } else if (a) {
@@ -318,6 +353,7 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
             if (c->page < 0) c->page = (int32_t)c->page_count - 1;
             if ((uint32_t)c->page >= c->page_count) c->page = 0;
             c->item = 0;
+            row_ticker_reset(c);
             sfx(c, VELUM_SFX_MOVE);
             clamp_focus(c);
         }
@@ -329,7 +365,11 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
         int32_t v = c->item + (down ? 1 : -1);
         if (v < 0) v = 0;
         if (v >= n) v = n - 1;
-        if (v != c->item) { c->item = v; sfx(c, VELUM_SFX_MOVE); }
+        if (v != c->item) {
+            c->item = v;
+            row_ticker_reset(c);
+            sfx(c, VELUM_SFX_MOVE);
+        }
         return;
     }
 
@@ -357,7 +397,13 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
     }
 
     if (b) {
-        if (c->page > 0) { c->page = 0; c->item = 0; sfx(c, VELUM_SFX_BACK); clamp_focus(c); }
+        if (c->page > 0) {
+            c->page = 0;
+            c->item = 0;
+            row_ticker_reset(c);
+            sfx(c, VELUM_SFX_BACK);
+            clamp_focus(c);
+        }
         else velum_request_close(c, now);
         return;
     }
@@ -371,7 +417,12 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
              * Left/Right per the truth table. */
             if (row_select_form(c, it)) open_option_overlay(c, it);
         } else if (it->kind == VELUM_ITEM_ROW) {
-            if (it->confirm_title) { c->overlay = 2; c->overlay_sel = it->confirm_destructive ? 0 : 1; sfx(c, VELUM_SFX_CONFIRM); }
+            if (it->confirm_title) {
+                c->overlay = 2;
+                c->overlay_sel = it->confirm_destructive ? 0 : 1;
+                row_ticker_clear(c);
+                sfx(c, VELUM_SFX_CONFIRM);
+            }
             else if (c->cfg.on_action && it->id) { sfx(c, VELUM_SFX_CONFIRM); c->cfg.on_action(c->cfg.user, it->id); }
         } else {
             step_item(c, it, 1);
@@ -425,12 +476,21 @@ void velum_open(velum_context_t *c, int64_t now_ns) {
     /* The baseline belongs to the schema, not to this menu session: closing and reopening the
      * menu must not silently clear "restart required". A real game restart is a new context. */
     if (!c->snapshot_valid) snapshot_take(c);
+    /* The open spring already drives frames; the first layout arms the row ticker if needed. */
+    c->row_ticker_start_ns = c->now_ns;
+    c->row_ticker_pending = 0;
+    c->row_ticker_active = 0;
+    c->ticker_pending = 0;
+    c->ticker_active = 0;
 }
 
 void velum_request_close(velum_context_t *c, int64_t now_ns) {
     if (!c || c->state == VELUM_STATE_CLOSED) return;
     c->state = VELUM_STATE_CLOSING_WAIT_RELEASE;
     c->overlay = 0;
+    c->ticker_pending = 0;
+    c->ticker_active = 0;
+    row_ticker_clear(c);
     velum_spring_set(&c->panel, 0.0f);
     c->close_wait_ns = now_ns;
 }
@@ -451,6 +511,13 @@ int32_t velum_want_frame(velum_context_t *c, int64_t now_ns) {
     if (c->state == VELUM_STATE_OPENING) {
         c->state = VELUM_STATE_OPEN;
         return 1;
+    }
+    /* A long value keeps producing frames through its dwell and scroll. The root row ticker and
+     * the overlay ticker are mutually exclusive surfaces. */
+    if (c->overlay == 1) {
+        if (c->ticker_pending || c->ticker_active) return 1;
+    } else if (c->overlay == 0) {
+        if (c->row_ticker_pending || c->row_ticker_active) return 1;
     }
     if (c->toast_until_ns > now_ns) return 1;
     if (c->next_repeat_ns > now_ns && c->prev_btn) return 1;
@@ -814,6 +881,10 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s) {
         for (uint32_t i = 0; i < keep_n; ++i) free(keep[i].id);
         free(keep);
     }
+    /* A new schema starts a fresh dwell; a stale overlay ticker cannot survive it. */
+    row_ticker_reset(c);
+    c->ticker_pending = 0;
+    c->ticker_active = 0;
 }
 
 void velum_set_schema(velum_context_t *c, const velum_schema_t *schema) {

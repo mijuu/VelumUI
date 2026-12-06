@@ -142,6 +142,9 @@ static void theme_common(velum_theme_t *t) {
     t->omega_focus = 28.0f;  t->zeta_focus = 1.00f;
     t->omega_scroll = 26.0f; t->zeta_scroll = 1.00f;
     t->omega_widget = 32.0f; t->zeta_widget = 0.92f;
+    t->ticker_delay = 0.7f;
+    t->ticker_speed = 32.0f;
+    t->ticker_gap = 24.0f;
 
     t->bg_vignette = velum_color_srgb(0, 0, 0, 0.35f);
     t->hairline = velum_color_srgb(255, 255, 255, 0.11f);
@@ -222,6 +225,9 @@ void velum_theme_complete(velum_theme_t *t) {
     if (!(t->zeta_scroll  > 0.0f)) t->zeta_scroll  = d.zeta_scroll;
     if (!(t->omega_widget > 0.0f)) t->omega_widget = d.omega_widget;
     if (!(t->zeta_widget  > 0.0f)) t->zeta_widget  = d.zeta_widget;
+    if (!(t->ticker_delay > 0.0f)) t->ticker_delay = d.ticker_delay;
+    if (!(t->ticker_speed > 0.0f)) t->ticker_speed = d.ticker_speed;
+    if (!(t->ticker_gap   > 0.0f)) t->ticker_gap   = d.ticker_gap;
 
     t->struct_size = (uint32_t)sizeof *t;
 }
@@ -234,7 +240,7 @@ const velum_strings_t *velum_strings(const velum_context_t *c) {
         (uint32_t)sizeof(velum_strings_t),
         "A  Select", "B  Back", "X  Reset", "L1 / R1  Category",
         "Cancel", "Confirm", "RESTART", "Settings", "Confirm",
-        "Reset to default", "%d / %d", "L2 / R2  Page"
+        "Reset to default", "%d / %d", "← / →  Page"
     };
     return (c && c->cfg.strings.struct_size >= (uint32_t)sizeof(velum_strings_t))
                ? &c->cfg.strings : &k_default;
@@ -265,7 +271,7 @@ const char *velum_default_string(velum_string_kind_t kind) {
     static const char *const k_defaults[] = {
         "A  Select", "B  Back", "X  Reset", "L1 / R1  Category",
         "Cancel", "Confirm", "RESTART", "Settings", "Confirm",
-        "Reset to default", "%d / %d", "L2 / R2  Page"
+        "Reset to default", "%d / %d", "← / →  Page"
     };
     return k_defaults[kind];
 }

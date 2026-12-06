@@ -12,11 +12,14 @@
 #import <QuartzCore/QuartzCore.h>
 #import <ImageIO/ImageIO.h>
 #import <CoreGraphics/CoreGraphics.h>
+#import <CoreVideo/CoreVideo.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <stdatomic.h>
+#include <mach/mach_time.h>
 
 #include "velum.h"
 
@@ -132,15 +135,15 @@ static const char *const k_edge_auto_zh[] = {
     "电影 24 帧", "高帧率", "省电", "自定义方案 A", "自定义方案 B"
 };
 static const char *const k_edge_long_en[] = {
-    "Ultra Performance (Unlocked, experimental)",
-    "Cinematic Quality (Native resolution, 24 fps)",
+    "Ultra Performance (Unlocked frame rate with forced vertical sync, experimental)",
     "Balanced (Dynamic resolution, 40-60 fps)",
+    "Cinematic (Native resolution, 24 fps)",
     "Low Power (Battery saver, 30 fps)"
 };
 static const char *const k_edge_long_zh[] = {
-    "极致性能（解锁帧率，实验性）",
-    "电影画质（原生分辨率，24 帧）",
+    "极致性能（解锁帧率并强制垂直同步，仅在实验性模式下可用）",
     "均衡（动态分辨率，40–60 帧）",
+    "电影（原生分辨率，24 帧）",
     "省电（电池模式，30 帧）"
 };
 static const char *const k_edge_seg_en[] = {
@@ -499,7 +502,7 @@ static void set_value_i(const velum_api_t *api, velum_context_t *ui, const char 
  * changes a value and/or opens its overlay, then settles. */
 static const char *const k_cases[] = {
     "paged-mid", "paged-last", "autopage-first", "autopage-last",
-    "long-value", "long-overlay", "long-seg", "single",
+    "long-value", "long-overlay", "long-ticker", "long-value-ticker", "long-seg", "single",
     "disabled", "long-label", "long-confirm"
 };
 
@@ -531,6 +534,10 @@ static void run_case(const velum_api_t *api, velum_context_t *ui, int64_t *now,
         id = "edge_long"; val = 0; row = 2;
     } else if (!strcmp(cn, "long-overlay")) {
         id = "edge_long"; val = 0; row = 2; open = 1;
+    } else if (!strcmp(cn, "long-ticker")) {
+        id = "edge_long"; val = 0; row = 2; open = 1;
+    } else if (!strcmp(cn, "long-value-ticker")) {
+        id = "edge_long"; val = 0; row = 2;
     } else if (!strcmp(cn, "long-seg")) {
         row = 3;
     } else if (!strcmp(cn, "single")) {
@@ -547,7 +554,9 @@ static void run_case(const velum_api_t *api, velum_context_t *ui, int64_t *now,
     if (id) set_value_i(api, ui, id, val);
     press_n(api, ui, now, VELUM_BTN_DOWN, row);
     if (open) press_btn(api, ui, now, VELUM_BTN_A);
-    settle_frames(api, ui, now, 30);
+    /* The two ticker demos wait past the 0.7 s dwell so the scroll offset is visible. */
+    settle_frames(api, ui, now, (!strcmp(cn, "long-ticker") ||
+                                 !strcmp(cn, "long-value-ticker")) ? 120 : 30);
 }
 
 static int run_headless(const opts_t *o) {
@@ -583,7 +592,7 @@ static int run_headless(const opts_t *o) {
             cfg.strings.settings_title = "设置";
             cfg.strings.confirm_title  = "确认";
             cfg.strings.reset_to_default = "已重置为默认值";
-            cfg.strings.hint_page     = "L2 / R2  翻页";
+            cfg.strings.hint_page     = "← / →  翻页";
         } else if (o->long_labels) {
             cfg.strings.hint_select   = "A  Auswählen";
             cfg.strings.hint_back     = "B  Zurück";
@@ -594,7 +603,7 @@ static int run_headless(const opts_t *o) {
             cfg.strings.restart_badge = "NEUSTART";
             cfg.strings.settings_title = "Einstellungen";
             cfg.strings.reset_to_default = "Auf Standard zurückgesetzt";
-            cfg.strings.hint_page     = "L2 / R2  Seite";
+            cfg.strings.hint_page     = "← / →  Seite";
         }
 
         const velum_api_t *api = velum_get_api(VELUM_API_VERSION);
@@ -723,19 +732,37 @@ static id<MTLCommandQueue> g_q;
 static id<MTLTexture> g_game;
 static float g_dpr = 1.0f;
 static uint32_t g_btn = 0;
-static int64_t g_now = 0;
-static int64_t g_next_frame = 0;
+static int64_t g_now = 0;          /* monotonic ns used by input and the case runner */
 static uint32_t g_rev = 1;
 static NSWindow *g_win;
 static CAMetalLayer *g_metal_layer;
-static NSTimer *g_timer;
+static CVDisplayLinkRef g_link = NULL;
+static NSTimer *g_timer = NULL;    /* fallback only when CVDisplayLink is unavailable */
 static int g_quit_after_close = 0;
+static int g_shutting_down = 0;
 static const char *g_case = NULL;   /* interactive: scenario to apply after open */
+
+/* Real time base: g_epoch_ns at g_epoch_host (mach absolute). The case runner anchors the epoch
+ * after its synthetic setup, so the first display-linked frame continues the same timeline. */
+static int64_t g_epoch_ns = 0;
+static uint64_t g_epoch_host = 0;
+static uint32_t g_tb_numer = 1, g_tb_denom = 1;
+static _Atomic(uint64_t) g_latest_host;
+static _Atomic(int) g_frame_queued;
 
 static void push_buttons(uint32_t b) {
     velum_gamepad_t p; VELUM_INIT_STRUCT(&p);
     p.buttons = b;
     g_api->submit_gamepad(g_ui, &p, g_now);
+}
+
+static void sync_layer_size(void) {
+    if (!g_win || !g_metal_layer) return;
+    CGSize ds = g_win.contentView.bounds.size;
+    float sc = g_win.backingScaleFactor;
+    g_dpr = sc;
+    g_metal_layer.drawableSize = CGSizeMake(ds.width * sc, ds.height * sc);
+    g_metal_layer.contentsScale = sc;
 }
 
 static void draw_once(void) {
@@ -761,24 +788,44 @@ static void draw_once(void) {
     [cb commit];
 }
 
-static void tick(void) {
-    if (!g_win || !g_metal_layer || !g_ui) return;
-    g_now += 8333333ll;
+/* mach absolute -> the preview's monotonic ns timeline. */
+static int64_t interactive_time(uint64_t host) {
+    uint64_t delta = host > g_epoch_host ? host - g_epoch_host : 0;
+    uint64_t ns = g_tb_denom ? (delta * g_tb_numer) / g_tb_denom : delta;
+    return g_epoch_ns + (int64_t)ns;
+}
 
+/* Runs on the main thread from a display-link frame (coalesced to at most one pending task). */
+static void frame_on_main(uint64_t host) {
+    if (g_shutting_down || !g_win || !g_ui || !g_metal_layer) return;
+    g_now = interactive_time(host);
     int32_t want = g_api->want_frame(g_ui, g_now);
     if (g_quit_after_close && g_api->lifecycle(g_ui) == VELUM_STATE_CLOSED) {
         /* The close spring has finished and the menu is gone: shut down through AppKit so the
-         * previewer exits with a normal status instead of dying inside this timer. */
+         * previewer exits with a normal status instead of dying inside a frame callback. */
         [NSApp terminate:nil];
         return;
     }
-    if (want || g_api->lifecycle(g_ui) != VELUM_STATE_CLOSED) {
-        /* One correction frame after the last wanted frame keeps the close transition visible. */
-        if (want || g_now >= g_next_frame) {
-            draw_once();
-            g_next_frame = g_now + 16666666ll;
-        }
+    sync_layer_size();
+    if (want || g_api->lifecycle(g_ui) != VELUM_STATE_CLOSED) draw_once();
+}
+
+static CVReturn display_link_cb(CVDisplayLinkRef link, const CVTimeStamp *inNow,
+                                const CVTimeStamp *inOutput, CVOptionFlags flagsIn,
+                                CVOptionFlags *flagsOut, void *ctx) {
+    (void)link; (void)flagsIn; (void)flagsOut; (void)ctx;
+    uint64_t host = (inOutput && inOutput->hostTime) ? inOutput->hostTime
+                  : (inNow && inNow->hostTime) ? inNow->hostTime : mach_absolute_time();
+    atomic_store(&g_latest_host, host);
+    /* If the main thread is still busy with the previous frame, just record the newest time:
+     * the queued block will pick it up. This keeps the queue from growing. */
+    if (atomic_exchange(&g_frame_queued, 1) == 0) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            atomic_store(&g_frame_queued, 0);
+            frame_on_main(atomic_load(&g_latest_host));
+        });
     }
+    return kCVReturnSuccess;
 }
 
 @implementation VelumView
@@ -909,26 +956,56 @@ static void tick(void) {
     g_now = 1000000000ll;
     g_api->open(g_ui, g_now);
 
-    /* Let the open spring settle so the first painted frame already shows the target state,
-     * then apply the requested edge scenario (same code path as headless snapshots). */
-    settle_frames(g_api, g_ui, &g_now, 120);
-    if (g_case) run_case(g_api, g_ui, &g_now, g_case);
+    /* A requested scenario is built on a synthetic startup timeline, then the real clock is
+     * anchored to the end of that timeline so the first display-linked frame continues it. */
+    if (g_case) {
+        settle_frames(g_api, g_ui, &g_now, 120);
+        run_case(g_api, g_ui, &g_now, g_case);
+    }
 
-    g_timer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60.0 repeats:YES block:^(NSTimer *t) {
-        (void)t;
-        CGSize ds = g_win.contentView.bounds.size;
-        float sc = g_win.backingScaleFactor;
-        g_dpr = sc;
-        g_metal_layer.drawableSize = CGSizeMake(ds.width * sc, ds.height * sc);
-        g_metal_layer.contentsScale = sc;
-        tick();
-    }];
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    g_tb_numer = tb.numer ? tb.numer : 1;
+    g_tb_denom = tb.denom ? tb.denom : 1;
+    g_epoch_ns = g_now;
+    g_epoch_host = mach_absolute_time();
+
+    int linked = 0;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    /* CVDisplayLink is deprecated on macOS 15 in favour of NSView.displayLink, but it is the
+     * widest-compatibility display link for this tool; keep it deliberately. */
+    if (CVDisplayLinkCreateWithActiveCGDisplays(&g_link) == kCVReturnSuccess && g_link) {
+        CVDisplayLinkSetOutputCallback(g_link, display_link_cb, NULL);
+        if (CVDisplayLinkStart(g_link) == kCVReturnSuccess) {
+            linked = 1;
+        } else {
+            CVDisplayLinkRelease(g_link);
+            g_link = NULL;
+        }
+    }
+#pragma clang diagnostic pop
+
+    if (linked) {
+        printf("velum preview: CVDisplayLink running%s%s\n",
+               g_case ? " · case " : "", g_case ? g_case : "");
+    } else {
+        g_link = NULL;
+        fprintf(stderr, "velum preview: CVDisplayLink unavailable; using a 60 Hz real-time timer\n");
+        g_timer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 60.0 repeats:YES block:^(NSTimer *t) {
+            (void)t;
+            uint64_t host = mach_absolute_time();
+            atomic_store(&g_latest_host, host);
+            frame_on_main(host);
+        }];
+    }
+    fflush(stdout);
 }
 - (BOOL)windowShouldClose:(NSWindow *)w {
     (void)w;
     if (!g_ui) return YES;
     if (!g_quit_after_close) {
-        /* Let the menu play its close spring and quit from tick() once it is gone. */
+        /* Let the menu play its close spring and quit from the frame callback once it is gone. */
         g_quit_after_close = 1;
         g_api->request_close(g_ui, g_now);
         return NO;
@@ -937,6 +1014,15 @@ static void tick(void) {
 }
 - (void)applicationWillTerminate:(NSNotification *)n {
     (void)n;
+    g_shutting_down = 1;
+    if (g_link) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        CVDisplayLinkStop(g_link);
+        CVDisplayLinkRelease(g_link);
+#pragma clang diagnostic pop
+        g_link = NULL;
+    }
     [g_timer invalidate];
     g_timer = nil;
     if (g_ui) { g_api->destroy(g_ui); g_ui = NULL; }
@@ -1002,6 +1088,8 @@ int main(int argc, char **argv) {
             for (size_t ci = 0; ci < sizeof k_cases / sizeof k_cases[0]; ++ci)
                 printf(" %s", k_cases[ci]);
             printf("\n"
+                   "  note: long-value/long-overlay stop before the 0.7 s dwell; "
+                   "long-ticker/long-value-ticker scroll\n"
                    "keys: WASD/arrows move, Enter select, Esc back, R reset, Q/E category, "
                    "[ ] page (L2/R2), M close, Tab theme, T layout\n");
             return 0;

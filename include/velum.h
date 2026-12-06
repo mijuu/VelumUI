@@ -105,6 +105,10 @@ typedef struct velum_theme_t {
     float omega_focus, zeta_focus;
     float omega_scroll, zeta_scroll;
     float omega_widget, zeta_widget;
+
+    /* Long-option ticker inside a list overlay (appended: hosts must recompile).
+     * delay in seconds, speed in dp/s, gap between repeats in dp. */
+    float ticker_delay, ticker_speed, ticker_gap;
 } velum_theme_t;
 
 /* ---------------------------------------------------------------------------------------------
@@ -263,7 +267,7 @@ typedef struct velum_strings_t {
     const char *confirm_title;    /* fallback when an item has no confirm_title */
     const char *reset_to_default; /* toast after X resets a row */
     const char *page_counter_format;  /* "%d / %d" */
-    const char *hint_page;        /* "L2 / R2  Page" — paging hint inside a >1 page overlay */
+    const char *hint_page;        /* "← / →  Page" — paging hint inside a >1 page overlay */
 } velum_strings_t;
 
 /* ---------------------------------------------------------------------------------------------

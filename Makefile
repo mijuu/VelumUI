@@ -64,7 +64,7 @@ $(TESTBIN): tests/test_core.c tests/stub_metal.c $(CORE_OBJ) $(VK_OBJ) | $(BUILD
 $(PREVIEW): preview/mac_preview.m $(DYLIB)
 	$(CC) $(OBJCFLAGS) -MMD -MP -MF $(BUILD)/velum_preview.d -o $@ $< -L$(BUILD) -lvelum -Wl,-rpath,@loader_path \
 		-framework Cocoa -framework Metal -framework QuartzCore -framework ImageIO \
-		-framework CoreGraphics -framework CoreText
+		-framework CoreGraphics -framework CoreText -framework CoreVideo
 
 test: $(TESTBIN) $(DYLIB)
 	@$(TESTBIN)
@@ -121,6 +121,10 @@ snapshot: $(PREVIEW)
 		--preset drawer --theme obsidian --lang zh --case long-label --srgb 1 --size 2400x1080
 	$(PREVIEW) --headless --out $(SNAPDIR)/24_long_segmented_card_en.png \
 		--preset card --theme slate --lang en --long-segmented --srgb 1 --size 2560x1600
+	$(PREVIEW) --headless --out $(SNAPDIR)/25_long_option_ticker_phone_zh.png \
+		--preset drawer --theme obsidian --lang zh --case long-ticker --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/26_long_value_ticker_phone_zh.png \
+		--preset drawer --theme obsidian --lang zh --case long-value-ticker --srgb 1 --size 2400x1080
 
 preview: $(PREVIEW)
 	$(PREVIEW)

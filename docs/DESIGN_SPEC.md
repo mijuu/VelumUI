@@ -19,7 +19,8 @@ one is a bug, not a style opinion.
 3. **Options are never truncated.** A `SEGMENTED` control whose options do not fit their equal
    cells degrades to the list-backed stepper. Only labels and single values may ellipsise.
 4. **Paging is explicit.** Any surface with more than one page shows its position and the input
-   that changes it: `‹ n / m ›` in the footer plus `L2 / R2` in the hint bar. No bare numbers.
+   that changes it: `‹ n / m ›` in the footer plus a `← / →` hint (`L2 / R2` also work). No bare
+   numbers.
 5. **One visual grammar.** Pills mean every option is visible; `‹` / `›` mean "step to the
    previous / next option"; `▾` means "A opens the full list"; a check means "this is the
    current value"; `‹ n / m ›` means paging. A list-backed value is never edited blind: the
@@ -34,7 +35,13 @@ one is a bug, not a style opinion.
    state. Colour carries the emphasis (accent = focused/actionable, secondary = at rest, disabled =
    unavailable). "State before decoration" still holds: a list entry is always true, so its
    marker is always present.
-8. **Every invariant is enforced.** Each rule above has a unit test or a snapshot in
+8. **Long values scroll after a dwell.** Two surfaces ticker: the focused list-backed value in
+   the root list, and the selected option in a list overlay. When the text is wider than its
+   column it waits `ticker_delay`, then scrolls horizontally at `ticker_speed` with `ticker_gap`
+   between repeats. Focus, selection, value or page changes restart the dwell; closing the
+   overlay hands it back to the focused row, and closing the menu stops it; a fitting value never
+   animates. Unfocused rows stay ellipsised.
+9. **Every invariant is enforced.** Each rule above has a unit test or a snapshot in
    `build/snapshots`; a visual change updates the matching one in the same change.
 
 ## 1. Scale and grid
@@ -92,9 +99,14 @@ only the palette. Sizes are in dp and are multiplied by `ui_scale` at layout tim
 | `button_h` / `button_gap` | 44 / 12 dp | modal buttons |
 | `focus_pad_x` / `focus_pad_y` | 8 / 3 dp | focus pill inset around a row |
 | `badge_pad_x` | 14 dp | restart badge horizontal padding |
+| `ticker_delay` | 0.7 s | dwell before a long focused value or overlay option scrolls |
+| `ticker_speed` | 32 dp/s | horizontal ticker speed |
+| `ticker_gap` | 24 dp | gap between ticker repeats |
 
-A custom theme may leave any geometry or spring field at 0; `velum_theme_complete()` then fills it
-from the built-in default. Colors are never defaulted — what the host supplies is used verbatim.
+A custom theme may leave any geometry, spring or ticker field at 0; `velum_theme_complete()` then
+fills it from the built-in default. Colors are never defaulted — what the host supplies is used
+verbatim. `ticker_delay`, `ticker_speed` and `ticker_gap` were appended to `velum_theme_t`; hosts
+must recompile against the new header.
 
 Derived chrome composes the tokens above; it adds no geometry fields:
 
@@ -115,8 +127,9 @@ Strings the library draws itself (not game content) come from `velum_strings_t` 
 Each field is independent: a NULL field falls back to its English default, so a locale may translate
 only the hint bar or only the modal buttons. The full set is: the four hint-bar slots, `cancel`,
 `confirm`, `restart_badge`, `settings_title`, `confirm_title`, `reset_to_default`,
-`page_counter_format` (a two-int printf format), and `hint_page` (the `L2 / R2` paging slot shown
-only inside a multi-page overlay). Content strings — labels, subtitles, badges, option names —
+`page_counter_format` (a two-int printf format), and `hint_page` (the `← / →` paging slot shown
+only inside a multi-page overlay; `L2 / R2` still page). Content strings — labels, subtitles,
+badges, option names —
 are never in this table; they are the host's schema. `hint_page` was appended to
 `velum_strings_t`, so a host must recompile against the new header; a config built from the old
 struct falls back to English chrome rather than reading past its end.
@@ -247,6 +260,16 @@ Rest: `|x - target| < 0.25 dp` and `|v| < 0.05 dp/s` → snap and zero.
 Never `lerp`. Never a fixed duration. A spring is immune to dropped frames and interruption, which
 is exactly what makes a menu feel like a console system rather than a web page.
 
+### Long-value ticker — the one exception
+
+A focused list-backed value, or the selected option in a list overlay, that is wider than its
+column dwells for `ticker_delay`, then scrolls left at a constant `ticker_speed`, with
+`ticker_gap` between the end of one run and the start of the next. This is deliberately **not**
+a spring: the offset is a pure function of elapsed time, it never overshoots, and any focus,
+selection, value or page change restarts the dwell. Only that one text run moves; every other
+row keeps the ellipsis, a fitting value never animates, the overlay hands the ticker over from
+the root row, and the menu closing stops it. It is the only continuous motion in the library.
+
 ### Input repeat
 
 | Phase | Delay before next step |
@@ -316,20 +339,24 @@ A list-backed row draws its stepper from the value and focus: the focused row sh
 unfocused row shows `value ▾` with the marker at rest in `text_secondary`. Focus changes the
 marker's emphasis and reveals the step arrows; it never moves or hides the marker. The row
 therefore says what `Left`/`Right` can do before the list is opened, and `A` still opens the
-complete list with its check and pager.
+complete list with its check and pager. When the focused value is wider than its column it dwells
+and then scrolls in place (§6); moving focus, changing the value or changing the page restarts
+the dwell, and opening the overlay hands the ticker to the selected overlay row.
 
 ### `DROPDOWN` / `PAGED_LIST` / collapsed `SEGMENTED` overlay (pushed)
 
 | Input | Effect |
 |---|---|
 | `Up` / `Down` | move selection inside the overlay; the page follows the selection, so it is always visible |
-| `L2` / `R2` | page a multi-page overlay; selection moves to that page's first row |
+| `Left` / `Right` or `L2` / `R2` | page a multi-page overlay; the selection moves to that page's first row |
 | `A` | commit selection, pop overlay |
 | `B` | pop overlay, **keep the menu open**, value unchanged |
 | anything else | no-op — the overlay must not leak input to the root list |
 
 An overlay opens on the page of its current value. Every overlay with more than one page (a
-`DROPDOWN` over eight options auto-pages) draws `‹ n / m ›` and adds `hint_page` to the hint bar.
+`DROPDOWN` over eight options auto-pages) draws `‹ n / m ›` and adds `hint_page` to the hint bar;
+the hint says `← / →`, while `L2`/`R2` keep working as an alternative. A selected option wider
+than its column dwells and then scrolls (§6); changing selection or page restarts the dwell.
 
 ### `CONFIRM_MODAL` (pushed)
 
@@ -405,6 +432,10 @@ Chrome is measured in the current language, and only content is truncated:
   title-tier step arrows and the always-present list marker keep fixed 16 dp slots, so neither
   focus nor a boundary changes the value's position. The complete option text is shown in the
   overlay, where the row has the full panel width.
+- The focused list-backed value and the selected overlay option are the only texts that may lose
+  their ellipsis: each dwells, then scrolls two full runs (text → `ticker_gap` → text) clipped to
+  its own column (the stepper value window, or the overlay's text column). Unfocused rows and all
+  other options stay ellipsised; a fitting value never arms the ticker.
 - A single-option row draws only its value: there is nothing to step and nothing to open.
 
 A `confirm_body` is the only multi-line run. It is broken on spaces, and — because Chinese,

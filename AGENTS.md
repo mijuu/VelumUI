@@ -51,9 +51,12 @@ a `CONFIRM_MODAL` and a `TOAST`. Adding a seventh widget needs a design decision
 
 - **No magic numbers in layout or render code.** No literal hex colors, font sizes, radii,
   shadow blur values, durations or easing curves. Every visual value comes from `velum_theme_t`;
-  every animation goes through `velum_spring_t`.
-- Motion is spring based, never `lerp(t/duration)`. Springs must be unconditionally stable at any
-  `dt` and must snap to rest so `velum_want_frame()` can return false.
+  every animation goes through `velum_spring_t` except the long-option ticker (§0.8), whose
+  dwell, speed and gap are theme tokens.
+- Motion is spring based, never `lerp(t/duration)`. The single exception is the long-option
+  ticker: dwell, then a constant-speed wrap that restarts on selection. Springs must be
+  unconditionally stable at any `dt` and must snap to rest so `velum_want_frame()` can return
+  false.
 - Focus must never be lost, stranded on a hidden item, or left inside a popped overlay.
 - Layout math uses display pixels derived from `dpi` and `safe_insets`, never raw guesses.
 - Chrome checklist (the full rules are `docs/DESIGN_SPEC.md` §0):
@@ -62,7 +65,11 @@ a `CONFIRM_MODAL` and a `TOAST`. Adding a seventh widget needs a design decision
     marker may not move or disappear.
   - Never truncate widget options: a `SEGMENTED` control that does not fit becomes the
     list-backed stepper.
-  - Any multi-page surface shows `‹ n / m ›` and names `L2`/`R2`; no bare counters.
+  - Any multi-page surface shows `‹ n / m ›` and a `← / →` paging hint (`L2`/`R2` still work).
+  - Left/Right page a list overlay directly; the selection lands on the page's first row.
+  - A long focused list-backed value, and a long selected overlay option, dwell then scroll
+    horizontally at a constant speed with a wrap; any focus, value or page change restarts the
+    dwell. This is the only non-spring motion.
   - One grammar: pills = all visible; `‹ ›` = step; `▾` = opens a list;
     check = current; `‹ n / m ›` = paging.
   - Focus uses emphasis: the list marker stays visible in its one slot and turns accent on focus;

@@ -360,6 +360,20 @@ static int32_t row_of_item(const velum_context_t *c, int32_t item_index) {
     return -1;
 }
 
+/* Every text command carrying `s` at `tier`, in draw order. The overlay is drawn after the
+ * panel, so its (possibly duplicated) ticker runs are the last entries. */
+static int32_t collect_text_cmds(velum_context_t *c, const char *s, int32_t tier,
+                                 const velum_cmd_t *out[], int32_t cap) {
+    int32_t n = 0;
+    for (int32_t i = 0; i < c->cmd_n && n < cap; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind != VELUM_CMD_TEXT || k->tier != tier || !k->text) continue;
+        if (strcmp(k->text, s) != 0) continue;
+        out[n++] = k;
+    }
+    return n;
+}
+
 static int32_t color_is(velum_color_t a, velum_color_t b) {
     return fabsf(a.r - b.r) < 1e-4f && fabsf(a.g - b.g) < 1e-4f &&
            fabsf(a.b - b.b) < 1e-4f && fabsf(a.a - b.a) < 1e-4f;
@@ -730,7 +744,7 @@ static void test_overlay_gutter_and_pager(void) {
     CHECK(counter != NULL, "a multi-page overlay must show ‹ page / pages ›");
     CHECK(larr != NULL && rarr != NULL, "the pager must have both arrows");
     CHECK(check != NULL, "the current option must carry a check");
-    CHECK(find_text_cmd(c, "L2 / R2  Page", 2) != NULL,
+    CHECK(find_text_cmd(c, "← / →  Page", 2) != NULL,
           "a multi-page overlay must name the paging input");
     CHECK(find_text_cmd(c, "X  Reset", 2) == NULL,
           "an overlay must not advertise actions that do nothing");
@@ -772,6 +786,28 @@ static void test_overlay_gutter_and_pager(void) {
     CHECK(rarr && color_is(rarr->fill, c->theme.accent),
           "a non-last page must light the next arrow");
 
+    /* Left/Right page exactly like L2/R2; the selection lands on the page's first row. */
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->overlay_page == 1 && c->overlay_sel == 3,
+          "right must page forward and select the page's first row (sel=%d page=%d)",
+          c->overlay_sel, c->overlay_page);
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->overlay_page == 1 && c->overlay_sel == 3,
+          "right at the last page must clamp");
+    pad(c, VELUM_BTN_LEFT); pad(c, 0);
+    CHECK(c->overlay_page == 0 && c->overlay_sel == 0,
+          "left must page back and select the first row (sel=%d page=%d)",
+          c->overlay_sel, c->overlay_page);
+    pad(c, VELUM_BTN_LEFT); pad(c, 0);
+    CHECK(c->overlay_page == 0 && c->overlay_sel == 0,
+          "left at the first page must clamp");
+
+    /* L2/R2 still page. */
+    pad(c, VELUM_BTN_R2); pad(c, 0);
+    CHECK(c->overlay_page == 1 && c->overlay_sel == 3, "R2 must still page forward");
+    pad(c, VELUM_BTN_L2); pad(c, 0);
+    CHECK(c->overlay_page == 0 && c->overlay_sel == 0, "L2 must still page back");
+
     /* Down past the page's last row moves the page with it. */
     pad(c, VELUM_BTN_DOWN); pad(c, 0);
     pad(c, VELUM_BTN_DOWN); pad(c, 0);
@@ -796,7 +832,7 @@ static void test_overlay_gutter_and_pager(void) {
     CHECK(c->overlay == 1, "A must open the dropdown overlay");
     CHECK(find_text_cmd(c, "1 / 1", 2) == NULL, "a single-page overlay must not show a counter");
     CHECK(find_text_cmd(c, "\xE2\x80\xB9", 2) == NULL, "a single-page overlay must not show arrows");
-    CHECK(find_text_cmd(c, "L2 / R2  Page", 2) == NULL,
+    CHECK(find_text_cmd(c, "← / →  Page", 2) == NULL,
           "a single-page overlay must not advertise paging");
     CHECK(find_text_cmd(c, "\xE2\x9C\x93", 1) != NULL, "the check must still be drawn");
     API()->destroy(c);
@@ -843,6 +879,335 @@ static void test_overlay_gutter_and_pager(void) {
 /* List-backed values are explicit steppers: ‹ value › ▾ on the focused row, value ▾ otherwise.
  * The arrow slots never collapse, so the value column does not move. */
 static const char *const k_step_opts[] = { "Alpha", "Bravo", "Charlie", "Delta", "Echo" };
+
+/* A long selected option scrolls after a dwell; the ticker resets on every selection/page
+ * change and stops when the text fits or the overlay closes. */
+static const char *const k_tick3[] = {
+    "A very long option name that cannot fit inside the overlay text column",
+    "Another very long option name that also cannot fit in the overlay column",
+    "Short"
+};
+static const char *const k_tick9[] = {
+    "Page two option alpha with a very long label that overflows the column",
+    "Page two option bravo with a very long label that overflows the column",
+    "Page two option charlie with a very long label that overflows the column",
+    "Page two option delta with a very long label that overflows the column",
+    "Page two option echo with a very long label that overflows the column",
+    "Page three option foxtrot with a long label that overflows the column",
+    "Page three option golf with a very long label that overflows the column",
+    "Page three option hotel with a very long label that overflows the column",
+    "Page three option india with a very long label that overflows the column"
+};
+
+static void test_overlay_ticker(void) {
+    static velum_item_t it[2];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+    memset(it, 0, sizeof it);
+    item(&it[0], "tlong", "Long options", VELUM_ITEM_DROPDOWN);
+    it[0].options = k_tick3; it[0].option_count = 3; it[0].value.i = 0;
+    item(&it[1], "tpaged", "Long paged", VELUM_ITEM_PAGED_LIST);
+    it[1].options = k_tick9; it[1].option_count = 9; it[1].page_size = 4;
+    it[1].value.i = 4;
+
+    velum_context_t *c = make_single_item_ctx(it, 2, pg, &sc, VELUM_LAYOUT_DRAWER_LEFT);
+    CHECK(fabsf(c->theme.ticker_delay - 0.7f) < 1e-6f, "ticker_delay default is 0.7 s");
+    CHECK(fabsf(c->theme.ticker_speed - 32.0f) < 1e-6f, "ticker_speed default is 32 dp/s");
+    CHECK(fabsf(c->theme.ticker_gap - 24.0f) < 1e-6f, "ticker_gap default is 24 dp");
+
+    render_null(c, 1920, 1080);
+    float s = c->ui_scale;
+    c->item = 0;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 1, "the long list must be open");
+    render_null(c, 1920, 1080);
+
+    /* Pending during the dwell; the text still takes the ellipsis path. */
+    CHECK(c->ticker_pending == 1 && c->ticker_active == 0,
+          "a long selected option must arm the ticker (pending=%d active=%d)",
+          c->ticker_pending, c->ticker_active);
+    const velum_cmd_t *m[8];
+    int32_t mn = collect_text_cmds(c, k_tick3[0], 1, m, 8);
+    CHECK(mn >= 1, "the long option must be drawn");
+    const velum_cmd_t *base = m[mn - 1];
+    float base_x = base->x, base_w = base->max_w;
+    CHECK(velum_text_estimate(k_tick3[0], base->size) > base_w,
+          "the selected option must actually overflow its column");
+    CHECK(API()->want_frame(c, g_now), "the dwell must keep frames coming");
+
+    advance_ms(c, 300);
+    render_null(c, 1920, 1080);
+    CHECK(c->ticker_pending == 1 && c->ticker_active == 0, "before the dwell only pending is set");
+    mn = collect_text_cmds(c, k_tick3[0], 1, m, 8);
+    base = m[mn - 1];
+    CHECK(base->x == base_x && base->max_w == base_w,
+          "before the dwell the text must not move or lose its ellipsis");
+
+    advance_ms(c, 500);   /* past 0.7 s */
+    render_null(c, 1920, 1080);
+    CHECK(c->ticker_pending == 1 && c->ticker_active == 1,
+          "after the dwell the ticker must be active (pending=%d active=%d)",
+          c->ticker_pending, c->ticker_active);
+    mn = collect_text_cmds(c, k_tick3[0], 1, m, 8);
+    CHECK(mn >= 2, "the scrolling row must draw two copies");
+    const velum_cmd_t *a = m[mn - 2];
+    const velum_cmd_t *b = m[mn - 1];
+    float full = velum_text_estimate(k_tick3[0], a->size);
+    float span = full + c->theme.ticker_gap * s;
+    CHECK(a->x < base_x, "the scrolling copy must move left (%.2f vs %.2f)", a->x, base_x);
+    CHECK(fabsf((b->x - a->x) - span) < 0.5f,
+          "the second copy must follow one span behind (%.2f vs %.2f)", b->x - a->x, span);
+    CHECK(a->max_w > full, "the scrolling run must not ask the backend for an ellipsis");
+    CHECK(API()->want_frame(c, g_now), "an active ticker must keep frames coming");
+
+    /* Selecting another long option resets the dwell. */
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->overlay_sel == 1 && c->ticker_pending == 1 && c->ticker_active == 0,
+          "a selection change must reset the ticker");
+    render_null(c, 1920, 1080);
+    CHECK(c->ticker_pending == 1 && c->ticker_active == 0, "the new selection dwells again");
+    advance_ms(c, 300);
+    render_null(c, 1920, 1080);
+    CHECK(c->ticker_active == 0, "the reset dwell must not scroll early");
+
+    /* Closing the overlay stops the ticker. */
+    pad(c, VELUM_BTN_B); pad(c, 0);
+    CHECK(c->overlay == 0 && c->ticker_pending == 0 && c->ticker_active == 0,
+          "closing the overlay must clear the ticker");
+
+    /* Paging resets the ticker too (Left/Right and L2/R2). */
+    c->item = 1;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    render_null(c, 1920, 1080);
+    CHECK(c->overlay_page == 1, "the paged overlay opens on the current value's page");
+    CHECK(c->ticker_pending == 1 && c->ticker_active == 0, "page 2 dwells first");
+    advance_ms(c, 800);
+    render_null(c, 1920, 1080);
+    CHECK(c->ticker_active == 1, "page 2 must start scrolling after the dwell");
+
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->overlay_page == 2 && c->ticker_pending == 1 && c->ticker_active == 0,
+          "Right must page and reset the ticker");
+    render_null(c, 1920, 1080);
+    CHECK(c->ticker_pending == 1 && c->ticker_active == 0, "the new page dwells again");
+    advance_ms(c, 300);
+    render_null(c, 1920, 1080);
+    CHECK(c->ticker_active == 0, "the page reset dwell must not scroll early");
+
+    pad(c, VELUM_BTN_L2); pad(c, 0);
+    CHECK(c->overlay_page == 1 && c->ticker_pending == 1 && c->ticker_active == 0,
+          "L2 must page and reset the ticker");
+    render_null(c, 1920, 1080);
+    CHECK(c->ticker_active == 0, "L2 must reset the dwell");
+
+    advance_ms(c, 800);
+    render_null(c, 1920, 1080);
+    CHECK(c->ticker_active == 1, "the L2 page must scroll after the dwell");
+    pad(c, VELUM_BTN_R2); pad(c, 0);
+    CHECK(c->overlay_page == 2 && c->ticker_pending == 1 && c->ticker_active == 0,
+          "R2 must page and reset the ticker");
+    pad(c, VELUM_BTN_B); pad(c, 0);
+    CHECK(c->ticker_pending == 0 && c->ticker_active == 0, "close clears both flags");
+
+    /* A selected option that fits never arms the ticker and causes no extra frames. */
+    c->item = 0;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    render_null(c, 1920, 1080);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->overlay_sel == 2, "the short option must be selected");
+    render_null(c, 1920, 1080);
+    CHECK(c->ticker_pending == 0 && c->ticker_active == 0,
+          "a fitting option must not arm the ticker");
+    CHECK(!API()->want_frame(c, g_now), "a fitting option must not keep requesting frames");
+
+    API()->destroy(c);
+}
+
+/* The focused list-backed current value scrolls after the same dwell; every focus/value/page
+ * change restarts it, and an overlay takes over. */
+static const char *const k_row_long[] = {
+    "A very long current value that cannot fit inside the stepper value column",
+    "Another very long current value that also cannot fit the stepper column",
+    "Short"
+};
+
+static void test_row_ticker(void) {
+    static velum_item_t it[3];
+    static velum_page_t pg[2];
+    static velum_schema_t sc;
+    memset(it, 0, sizeof it);
+    item(&it[0], "rlong", "Current Value", VELUM_ITEM_DROPDOWN);
+    it[0].options = k_row_long; it[0].option_count = 3; it[0].value.i = 0;
+    item(&it[1], "rfocus", "Another Row", VELUM_ITEM_SWITCH);
+    item(&it[2], "rother", "Other Page", VELUM_ITEM_SWITCH);
+
+    memset(pg, 0, sizeof pg);
+    pg[0].struct_size = (uint32_t)sizeof pg[0];
+    pg[0].id = "p0"; pg[0].title = "Page 0"; pg[0].items = &it[0]; pg[0].item_count = 2;
+    pg[1].struct_size = (uint32_t)sizeof pg[1];
+    pg[1].id = "p1"; pg[1].title = "Page 1"; pg[1].items = &it[2]; pg[1].item_count = 1;
+    memset(&sc, 0, sizeof sc);
+    sc.struct_size = (uint32_t)sizeof sc;
+    sc.game_title = "G"; sc.pages = pg; sc.page_count = 2;
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &sc);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+
+    float s = c->ui_scale;
+    float vx = 0.0f, vw = 0.0f;
+    int32_t r = row_of_item(c, 0);
+    CHECK(r >= 0, "the long value row must be laid out");
+    if (r >= 0) stepper_geometry(c, 0, s, &vx, &vw);
+
+    CHECK(c->row_ticker_pending == 1 && c->row_ticker_active == 0,
+          "a focused overflowing value must arm the row ticker");
+    const velum_cmd_t *m[8];
+    int32_t mn = collect_text_cmds(c, k_row_long[0], 1, m, 8);
+    CHECK(mn >= 1, "the focused value must be drawn");
+    const velum_cmd_t *base = m[mn - 1];
+    CHECK(fabsf(base->x - vx) < 0.5f && fabsf(base->max_w - vw) < 0.5f,
+          "the pending row value must start in the value column (x=%.1f w=%.1f)",
+          base->x, base->max_w);
+    float base_x = base->x, base_w = base->max_w;
+    CHECK(velum_text_estimate(k_row_long[0], base->size) > vw,
+          "the focused value must actually overflow its column");
+    CHECK(API()->want_frame(c, g_now), "the row dwell must keep frames coming");
+
+    advance_ms(c, 50);   /* open already supplied 600 ms of the 700 ms dwell */
+    render_null(c, 1920, 1080);
+    CHECK(c->row_ticker_pending == 1 && c->row_ticker_active == 0,
+          "the row must not scroll before the dwell");
+    mn = collect_text_cmds(c, k_row_long[0], 1, m, 8);
+    base = m[mn - 1];
+    CHECK(base->x == base_x && base->max_w == base_w,
+          "before the dwell the row value must not move or lose its ellipsis");
+
+    advance_ms(c, 200);   /* past 0.7 s since open */
+    render_null(c, 1920, 1080);
+    CHECK(c->row_ticker_active == 1, "the row ticker must run after the dwell");
+    mn = collect_text_cmds(c, k_row_long[0], 1, m, 8);
+    CHECK(mn >= 2, "the scrolling row must draw two copies");
+    const velum_cmd_t *a = m[mn - 2];
+    const velum_cmd_t *b = m[mn - 1];
+    float full = velum_text_estimate(k_row_long[0], a->size);
+    float span = full + c->theme.ticker_gap * s;
+    CHECK(a->x < vx, "the row copy must scroll left (%.2f vs %.2f)", a->x, vx);
+    CHECK(fabsf((b->x - a->x) - span) < 0.5f,
+          "the second row copy must follow one span behind (%.2f vs %.2f)",
+          b->x - a->x, span);
+    CHECK(a->max_w > full, "the scrolling row must not ask for an ellipsis");
+    CHECK(API()->want_frame(c, g_now), "an active row ticker must keep frames coming");
+
+    /* The value-window clip must hand the scissor back to the content viewport. */
+    const velum_cmd_t *first_clip = NULL, *last_clip = NULL;
+    for (int32_t i = 0; i < c->cmd_n; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind != VELUM_CMD_CLIP || k->h < 0.0f) continue;
+        if (!first_clip) first_clip = k;
+        last_clip = k;
+    }
+    CHECK(first_clip && last_clip && first_clip != last_clip,
+          "the row ticker must restore the content clip after its value window");
+    if (first_clip && last_clip)
+        CHECK(fabsf(first_clip->x - last_clip->x) < 0.01f &&
+              fabsf(first_clip->y - last_clip->y) < 0.01f &&
+              fabsf(first_clip->w - last_clip->w) < 0.01f &&
+              fabsf(first_clip->h - last_clip->h) < 0.01f,
+              "the restored clip must match the content viewport");
+
+    /* Leaving the row clears it; coming back starts a new dwell. */
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->item == 1, "focus must move to the switch");
+    render_null(c, 1920, 1080);
+    CHECK(c->row_ticker_pending == 0 && c->row_ticker_active == 0,
+          "an unfocused row must not ticker");
+    pad(c, VELUM_BTN_UP); pad(c, 0);
+    render_null(c, 1920, 1080);
+    CHECK(c->row_ticker_pending == 1 && c->row_ticker_active == 0,
+          "returning to the long row must restart its dwell");
+
+    advance_ms(c, 800);
+    render_null(c, 1920, 1080);
+    CHECK(c->row_ticker_active == 1, "the returned row must scroll again");
+
+    /* A value change restarts the dwell. */
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->items[0].value.i == 1, "the value must step");
+    render_null(c, 1920, 1080);
+    CHECK(c->row_ticker_pending == 1 && c->row_ticker_active == 0,
+          "a value change must reset the row dwell");
+    advance_ms(c, 300);
+    render_null(c, 1920, 1080);
+    CHECK(c->row_ticker_active == 0, "the reset dwell must not scroll early");
+
+    advance_ms(c, 500);
+    render_null(c, 1920, 1080);
+    CHECK(c->row_ticker_active == 1, "the new value must scroll after its dwell");
+
+    /* Opening the overlay hands the ticker over; closing starts a fresh row dwell. */
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 1, "the list overlay must open");
+    CHECK(c->row_ticker_pending == 0 && c->row_ticker_active == 0,
+          "the overlay must clear the row ticker");
+    CHECK(c->ticker_pending == 1 && c->ticker_active == 0,
+          "the overlay ticker must take over");
+    pad(c, VELUM_BTN_B); pad(c, 0);
+    CHECK(c->overlay == 0, "B must close the overlay");
+    render_null(c, 1920, 1080);
+    CHECK(c->row_ticker_pending == 1 && c->row_ticker_active == 0,
+          "closing the overlay must start a row dwell");
+
+    /* A fitting value never arms it and the menu can idle. */
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);   /* value 1 -> 2: Short */
+    CHECK(c->items[0].value.i == 2, "the short value must be selected");
+    render_null(c, 1920, 1080);
+    CHECK(c->row_ticker_pending == 0 && c->row_ticker_active == 0,
+          "a fitting value must not arm the row ticker");
+    CHECK(!API()->want_frame(c, g_now), "a fitting value must not keep requesting frames");
+
+    /* Disabled rows never ticker. */
+    set_i(c, "rlong", 0);
+    c->items[0].disabled = 1;
+    render_null(c, 1920, 1080);
+    CHECK(c->row_ticker_pending == 0 && c->row_ticker_active == 0,
+          "a disabled focused row must not ticker");
+    c->items[0].disabled = 0;
+
+    /* A page change restarts/clears it. */
+    render_null(c, 1920, 1080);
+    advance_ms(c, 800);
+    render_null(c, 1920, 1080);
+    CHECK(c->row_ticker_active == 1, "the long row must scroll before paging");
+    pad(c, VELUM_BTN_R1); pad(c, 0);
+    CHECK(c->page == 1, "R1 must change the page");
+    render_null(c, 1920, 1080);
+    CHECK(c->row_ticker_pending == 0 && c->row_ticker_active == 0,
+          "a category change must clear the row ticker");
+    pad(c, VELUM_BTN_L1); pad(c, 0);
+    CHECK(c->page == 0, "L1 must return to page 0");
+    render_null(c, 1920, 1080);
+    CHECK(c->row_ticker_pending == 1 && c->row_ticker_active == 0,
+          "returning to the page must restart the dwell");
+
+    /* A schema swap restarts the dwell. */
+    advance_ms(c, 800);
+    render_null(c, 1920, 1080);
+    CHECK(c->row_ticker_active == 1, "the row must be scrolling before the schema swap");
+    API()->set_schema(c, &sc);
+    CHECK(c->row_ticker_pending == 1 && c->row_ticker_active == 0,
+          "set_schema must restart the row dwell");
+
+    /* Closing the menu clears it too. */
+    API()->request_close(c, g_now);
+    CHECK(c->row_ticker_pending == 0 && c->row_ticker_active == 0,
+          "closing the menu must clear the row ticker");
+
+    API()->destroy(c);
+}
 
 static void test_select_stepper(void) {
     static velum_item_t it[4];
@@ -1588,6 +1953,9 @@ static void test_theme_completion(void) {
     CHECK(c->theme.modal_w > 0.0f, "modal_w must be filled in");
     CHECK(c->theme.drawer_w == d.drawer_w, "geometry falls back to the default preset");
     CHECK(c->theme.omega_panel > 0.0f, "springs must be filled in");
+    CHECK(fabsf(c->theme.ticker_delay - 0.7f) < 1e-6f, "ticker_delay must be filled in");
+    CHECK(fabsf(c->theme.ticker_speed - 32.0f) < 1e-6f, "ticker_speed must be filled in");
+    CHECK(fabsf(c->theme.ticker_gap - 24.0f) < 1e-6f, "ticker_gap must be filled in");
     /* Colors are never invented: what the host supplied is used verbatim. */
     CHECK(c->theme.accent.r == zero.accent.r && c->theme.accent.g == zero.accent.g,
           "a supplied color must be kept as-is");
@@ -1629,7 +1997,7 @@ static void test_chrome_strings(void) {
     velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
     CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Cancel") == 0, "default cancel string");
     CHECK(strcmp(velum_str(c, VELUM_STR_COUNTER_FMT), "%d / %d") == 0, "default counter format");
-    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_PAGE), "L2 / R2  Page") == 0, "default page hint");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_PAGE), "← / →  Page") == 0, "default page hint");
     API()->destroy(c);
 
     velum_config_t cfg;
@@ -1692,6 +2060,8 @@ int main(void) {
     test_restart_baseline();
     test_segmented_collapse();
     test_overlay_gutter_and_pager();
+    test_overlay_ticker();
+    test_row_ticker();
     test_select_stepper();
     test_theme_contrast();
     test_contrast_on_composited_panel();

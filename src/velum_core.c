@@ -442,13 +442,28 @@ static void handle_pointer(velum_context_t *c, const velum_pointer_t *p, int64_t
         c->scroll_target += p->scroll_dy * 40.0f;
         return;
     }
-    int32_t hit = velum_hit_test(c, p->x, p->y, p->kind == VELUM_POINTER_SCROLL ? p->scroll_dy : 0.0f);
+    velum_hit_t hit = velum_hit_test(c, p->x, p->y);
     if (p->kind == VELUM_POINTER_UP) {
-        if (hit == -3) { velum_request_close(c, now); return; }   /* outside the panel */
+        if (hit.outside) { velum_request_close(c, now); return; }   /* outside the panel */
         return;
     }
     if (p->kind != VELUM_POINTER_DOWN) return;
-    (void)hit;
+
+    /* Phase 1 keeps only the pre-existing focus behaviour: a tap on a tab switches pages and a
+     * tap anywhere in a root row focuses it. Overlay/modal pointer actions are Phase 2. */
+    if (hit.surface != VELUM_SURFACE_ROOT) return;
+    if (hit.part == VELUM_ZONE_TAB) {
+        if (hit.index >= 0 && hit.index < (int32_t)c->page_count) {
+            c->page = hit.index;
+            c->item = 0;
+            c->scroll_target = 0.0f;
+            velum_spring_snap(&c->scroll, 0.0f);
+            velum_row_ticker_reset(c);
+        }
+    } else if (hit.focus >= 0 && c->item != hit.focus) {
+        c->item = hit.focus;
+        velum_row_ticker_reset(c);
+    }
 }
 
 /* ---------------------------------------------------------------------------------------------

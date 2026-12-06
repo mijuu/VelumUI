@@ -77,6 +77,17 @@ a `CONFIRM_MODAL` and a `TOAST`. Adding a seventh widget needs a design decision
     slot; `L`/`R` step and `A` opens the list — no blind left/right.
   - No half-step font sizes or ad-hoc alphas; compose existing tokens.
 
+## Internal contracts
+
+- Hit testing is a pure query: draw and hit share the same rectangles, and a hit test never
+  changes page, focus, selection or ticker state.
+- Every clip push has a matching pop. Until the Phase 3 clip stack lands, do not add new manual
+  clip restorations; document the known one instead.
+- A new input path or interactive part ships with a truth-table entry and a unit test. Never add
+  untested pointer semantics.
+- Internal structures (context, hit zones, draw commands) never enter the public header. Public
+  structs are append-only with `struct_size`, and hosts rebuild against a new header.
+
 ## Definition of done
 
 A change is finished only when all of these hold:

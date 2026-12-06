@@ -133,3 +133,73 @@ includes, no per-game flags — and emits a single stripped shared object with
 - No accessibility tree (screen readers) in v1.
 - No window management, no arbitrary DOM, no scripting.
 - No host engine includes, no host globals, no host environment reads.
+
+## 8. Internal contracts and current gaps
+
+### 8.1 Module responsibilities and dependency direction
+
+| Module | Owns | Must not |
+|---|---|---|
+| core | schema copy, lifecycle, focus/overlay state, semantic actions (gamepad and pointer dispatch), ticker state, `want_frame` | know draw commands or backend state |
+| layout | one pass over state + theme + viewport that emits the draw list and hit zones; text measurement via a read-only oracle | change page/focus/selection, or call the backend draw path |
+| input | gamepad and pointer events → semantic actions; pointer reads the last layout's zones | re-derive geometry |
+| widgets | the closed set `ROW`/`SWITCH`/`SEGMENTED`/`SLIDER`/`DROPDOWN`/`PAGED_LIST`, modal and toast, internal to layout | be extendable from the host |
+| motion | springs, the ticker, toast timing and the unified `want_frame` | invent a frame clock anywhere else |
+| backend | consumes the draw list; owns GPU state, its clip strategy and text rasterization/measure | mutate context state or read the schema |
+
+Dependency order: layout depends on state, theme and a text-measure oracle — never on input events
+or backend draw state. Pointer input consumes the layout result; gamepad input is declarative and
+does not. The backend only consumes the draw list.
+Core owns the semantic actions and is the only writer of page, focus and selection.
+
+### 8.2 Hit testing
+
+- `velum_hit_test()` is a pure query over the zones of the last layout. It never changes page,
+  focus, overlay selection or ticker state.
+- The layout registers each zone from the same rect it draws: row band, tab, switch pill,
+  segmented cell, stepper arrow/value/list-opener, slider track/knob, overlay row, pager arrow and
+  modal button.
+- A zone carries its surface, part, raw item index, visible focus index, part-specific index and a
+  priority. The active surface filters first (root vs overlay vs modal), so a root zone can never
+  leak through a scrim; within a surface a sub-control beats its row.
+- Pointer DOWN may act on the result (Phase 1 keeps tab switching and row focus); UP outside the
+  active panel still requests close. The query itself is side-effect free.
+
+### 8.3 Clip
+
+Target: every clip push has a matching pop, and the backend keeps a real clip stack so a pop
+restores the previous intersection rather than the whole target. Current gap: the Metal backend
+has one scissor and a pop resets to the full target. The row ticker therefore calls a manual
+`clip_content_push()` after its nested value-window pop. That is a known workaround, not a
+contract; the stack is Phase 3, and no new manual restores should be added.
+
+### 8.4 Current input gaps
+
+- Pointer/touch: only wheel scrolling and "UP outside the panel closes" exist. There is no tap
+  activation, drag, hover, sub-control action, overlay/modal pointer interaction or
+  pager/stepper pointer action.
+- The preview forwards only `mouseDown`; it does not forward mouse-up or scroll events.
+- The gamepad is the only fully implemented input path.
+
+### 8.5 Target input contracts (planned — Phase 2)
+
+Not in the truth table or tests yet:
+
+- DOWN targets the zone under the point and focuses it; UP activates only if it resolves to the
+  same target (a drag cancels activation).
+- Overlay and modal surfaces take priority over root zones for both DOWN and UP.
+- Slider: DOWN on the track/knob starts a drag, MOVE updates the value continuously, UP ends it.
+- Pager arrows, stepper arrows, the list opener, the switch pill and segmented cells each get a
+  tap action.
+- A tap outside the panel closes the top surface; closing an overlay returns to the root without
+  closing the menu.
+- Minimum touch target 44 dp, even where the visual glyph is smaller.
+
+### 8.6 ABI compatibility
+
+- Public structs are append-only: new fields go at the end, `struct_size` records the host's
+  struct, and hosts rebuild against a new header.
+- Known gap: `velum_strings()` falls back wholesale when `struct_size` is smaller than the current
+  struct, so an old host loses every localized string rather than only the appended field.
+  Per-field fallback is the target.
+- Internal structs (context, hit zones, draw commands) never appear in `include/velum.h`.

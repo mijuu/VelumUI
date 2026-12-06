@@ -41,7 +41,10 @@ one is a bug, not a style opinion.
    between repeats. Focus, selection, value or page changes restart the dwell; closing the
    overlay hands it back to the focused row, and closing the menu stops it; a fitting value never
    animates. Unfocused rows stay ellipsised.
-9. **Every invariant is enforced.** Each rule above has a unit test or a snapshot in
+9. **Hit testing is pure geometry.** The layout registers hit zones from the same rectangles it
+   draws; a hit query never changes page, focus, selection or ticker state. Input consumes the
+   result.
+10. **Every invariant is enforced.** Each rule above has a unit test or a snapshot in
    `build/snapshots`; a visual change updates the matching one in the same change.
 
 ## 1. Scale and grid
@@ -307,6 +310,10 @@ CLOSED ──open()──▶ OPENING ──spring settled──▶ OPEN
 `A` confirm · `B` back · `X` reset to default · `Y` secondary · `L1/R1` category ·
 `L2/R2` page · `Menu` toggle.
 
+This table is gamepad-only. Pointer handling currently means wheel scrolling and "UP outside the
+panel closes"; tap, drag, hover and overlay/modal pointer actions are **not implemented yet**
+(Phase 2, see ARCHITECTURE.md §8).
+
 ### Root list (no overlay open)
 
 | Input | Effect |
@@ -400,8 +407,9 @@ The library never plays audio: it calls `on_sfx` and the host decides.
   raw tokens: a unit test models that pipeline and checks `text_primary` against the surface over
   both a pure-black and a pure-white frame. It is also measured on real renders by forcing a flat
   grey backdrop: at `surface` 0.92 / 0.90 both presets land at 7.8:1 and 9.2:1 over white.
-- Every interactive element is reachable by gamepad alone; touch is a second path, never the only
-  one.
+- Every interactive element is reachable by gamepad alone. The gamepad is the only fully
+  implemented input path in v1; pointer input is limited to wheel scrolling and closing outside
+  the panel. Tap/drag/hover/touch are **not implemented yet** (Phase 2).
 - No layout may place content inside `safe_insets`. A test asserts the drawer/card rect lies
   within the safe rect for a set of aspect ratios and insets.
 

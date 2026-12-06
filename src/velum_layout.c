@@ -24,6 +24,7 @@ static void cmd_reset(velum_context_t *c) {
     c->cmd_n = 0;
     c->row_n = 0;
     c->tab_n = 0;
+    c->zone_n = 0;
     c->text_arena_used = 0;
 }
 
@@ -113,6 +114,29 @@ static void clip_content_push(velum_context_t *c, const layout_t *L, const velum
               L->content_w + 20.0f * s, L->content_h + clip_pad * 2.0f);
 }
 
+/* Hit zones are built from the same rectangles the draw list uses. A row-level rect has a low
+ * priority; a sub-control inside it wins. */
+#define VELUM_ZONE_PRIO_ROW  10
+#define VELUM_ZONE_PRIO_PART 20
+
+static void zone_add(velum_context_t *c, int32_t surface, int32_t part, int32_t item,
+                     int32_t focus, int32_t index, float x, float y, float w, float h,
+                     int32_t priority) {
+    if (c->zone_n >= VELUM_MAX_ZONES) return;
+    velum_zone_t *z = &c->zones[c->zone_n++];
+    z->surface = surface;
+    z->part = part;
+    z->item = item;
+    z->focus = focus;
+    z->index = index;
+    z->x = x; z->y = y; z->w = w; z->h = h;
+    z->priority = priority;
+}
+
+static int32_t item_index_of(const velum_context_t *c, const velum_item_t *it) {
+    return (int32_t)(it - c->items);
+}
+
 /* ------------------------------------------------------------------------------------------ */
 /* Helpers                                                                                     */
 
@@ -155,12 +179,15 @@ static float measure(velum_context_t *c, const char *s, int32_t tier, float size
 /* ------------------------------------------------------------------------------------------ */
 /* Widgets                                                                                     */
 
-static void paint_switch(velum_context_t *c, float x, float y, float w, float h,
-                         float on_t, velum_color_t off_col, velum_color_t accent, float s) {
+static void paint_switch(velum_context_t *c, const velum_item_t *it, int32_t focus,
+                         float x, float y, float w, float h, float on_t,
+                         velum_color_t off_col, velum_color_t accent, float s) {
     float pill_h = h * 0.50f;
     if (pill_h > c->theme.switch_h * s) pill_h = c->theme.switch_h * s;
     float pill_w = pill_h * c->theme.switch_aspect;
     float px = x + w - pill_w, py = y + (h - pill_h) * 0.5f;
+    zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SWITCH, item_index_of(c, it), focus, 0,
+             px, py, pill_w, pill_h, VELUM_ZONE_PRIO_PART);
     velum_color_t bg = velum_color_mix(&off_col, &accent, on_t);
     rect_fill(c, px, py, pill_w, pill_h, pill_h * 0.5f, bg);
     float inset = pill_h * 0.11f;
@@ -170,8 +197,9 @@ static void paint_switch(velum_context_t *c, float x, float y, float w, float h,
               c->theme.text_primary);
 }
 
-static void paint_segmented(velum_context_t *c, const velum_item_t *it, float x, float y,
-                            float w, float h, const velum_theme_t *t, float s) {
+static void paint_segmented(velum_context_t *c, const velum_item_t *it, int32_t focus,
+                            float x, float y, float w, float h, const velum_theme_t *t,
+                            float s) {
     uint32_t n = it->option_count;
     if (!n) return;
     float ph = h * 0.58f;
@@ -194,6 +222,9 @@ static void paint_segmented(velum_context_t *c, const velum_item_t *it, float x,
     border(pill, t->hairline_strong, 1.0f * s);
 
     for (uint32_t i = 0; i < n; ++i) {
+        zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SEG_CELL, item_index_of(c, it), focus,
+                 (int32_t)i, x + inset + (float)i * cell, py + inset, cell, bh,
+                 VELUM_ZONE_PRIO_PART);
         velum_color_t col = (int32_t)i == it->value.i ? t->text_primary : t->text_secondary;
         float size = t->type_caption * s;
         text(c, x + inset + (float)i * cell, py + ph * 0.5f - size * 0.52f, cell,
@@ -229,7 +260,7 @@ static int32_t segmented_fits_pills(velum_context_t *c, const velum_item_t *it, 
 static void paint_select_value(velum_context_t *c, const layout_t *L, const velum_item_t *it,
                                float x, float y, float w, float h, float body,
                                const velum_theme_t *t, float s, int32_t focused,
-                               int32_t disabled) {
+                               int32_t disabled, int32_t focus_index) {
     uint32_t n = it->option_count;
     int32_t v = it->value.i;
     const char *cur = (v >= 0 && (uint32_t)v < n) ? it->options[v] : "";
@@ -248,8 +279,23 @@ static void paint_select_value(velum_context_t *c, const layout_t *L, const velu
     float value_x = x + arrow_w + gap;
     float value_w = w - (arrow_w * 2.0f + chev_w + gap * 3.0f);
     if (value_w < 0.0f) value_w = 0.0f;
+    float rx = x + arrow_w + gap + value_w + gap;
     float title_px = t->type_title * s;
     float ty_mark = y + h * 0.5f - title_px * 0.52f;
+
+    /* Same rects as the glyphs below: the value window, the list opener, and (while focused and
+     * available) the two step slots. */
+    int32_t item = item_index_of(c, it);
+    zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_VALUE, item, focus_index, -1,
+             value_x, y, value_w, h, VELUM_ZONE_PRIO_PART);
+    zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_LIST_OPENER, item, focus_index, -1,
+             x + w - chev_w, y, chev_w, h, VELUM_ZONE_PRIO_PART);
+    if (focused && v > 0)
+        zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_LEFT, item, focus_index, -1,
+                 x, y, arrow_w, h, VELUM_ZONE_PRIO_PART);
+    if (focused && v < (int32_t)n - 1)
+        zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_RIGHT, item, focus_index, -1,
+                 rx, y, arrow_w, h, VELUM_ZONE_PRIO_PART);
 
     /* The value is centred between two permanent arrow slots; an overlong option is ellipsised
      * by text() rather than shrinking the type, unless it is the focused row: that value dwells
@@ -287,7 +333,6 @@ static void paint_select_value(velum_context_t *c, const layout_t *L, const velu
     if (focused && v > 0)
         text(c, x, ty_mark, arrow_w, "\xE2\x80\xB9", 0, arrow_col, 1);          /* ‹ */
     if (focused && v < (int32_t)n - 1) {
-        float rx = x + arrow_w + gap + value_w + gap;
         text(c, rx, ty_mark, arrow_w, "\xE2\x80\xBA", 0, arrow_col, 1);        /* › */
     }
 
@@ -298,8 +343,8 @@ static void paint_select_value(velum_context_t *c, const layout_t *L, const velu
     text(c, x + w - chev_w, ty_mark, chev_w, "\xE2\x96\xBE", 0, chev_col, 1);   /* ▾ */
 }
 
-static void paint_slider(velum_context_t *c, const velum_item_t *it, float x, float y, float w,
-                         float h, const velum_theme_t *t, float s) {
+static void paint_slider(velum_context_t *c, const velum_item_t *it, int32_t focus,
+                         float x, float y, float w, float h, const velum_theme_t *t, float s) {
     float value_w = t->slider_value_w * s;
     float track_w = w - value_w - t->button_gap * s;
     if (track_w < 40.0f * s) track_w = 40.0f * s;
@@ -315,8 +360,13 @@ static void paint_slider(velum_context_t *c, const velum_item_t *it, float x, fl
 
     float kr = t->slider_knob * s;
     if (kr > h * 0.19f) kr = h * 0.19f;
-    rect_fill(c, tx + track_w * f - kr, ty + th * 0.5f - kr, kr * 2.0f, kr * 2.0f, kr,
-              t->text_primary);
+    float kx = tx + track_w * f - kr, ky = ty + th * 0.5f - kr;
+    int32_t item = item_index_of(c, it);
+    zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SLIDER_TRACK, item, focus, -1,
+             tx, ty, track_w, th, VELUM_ZONE_PRIO_PART);
+    zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SLIDER_KNOB, item, focus, -1,
+             kx, ky, kr * 2.0f, kr * 2.0f, VELUM_ZONE_PRIO_PART + 1);
+    rect_fill(c, kx, ky, kr * 2.0f, kr * 2.0f, kr, t->text_primary);
 
     char buf[32];
     snprintf(buf, sizeof buf, "%d", (int)(it->value.f + 0.5f));
@@ -687,22 +737,24 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
 
         switch (it->kind) {
             case VELUM_ITEM_SWITCH:
-                paint_switch(c, wx, y, right_w, rh, it->value.i ? 1.0f : 0.0f,
-                             t->surface_sunken, it->disabled ? t->text_disabled : t->accent, s);
+                paint_switch(c, it, p->vis_index, wx, y, right_w, rh,
+                             it->value.i ? 1.0f : 0.0f, t->surface_sunken,
+                             it->disabled ? t->text_disabled : t->accent, s);
                 break;
             case VELUM_ITEM_SEGMENTED:
                 if (select_form)
                     paint_select_value(c, L, it, wx, y, right_w, rh, body, t, s, focused,
-                                       it->disabled);
+                                       it->disabled, p->vis_index);
                 else
-                    paint_segmented(c, it, wx, y, right_w, rh, t, s);
+                    paint_segmented(c, it, p->vis_index, wx, y, right_w, rh, t, s);
                 break;
             case VELUM_ITEM_SLIDER:
-                paint_slider(c, it, wx, y, right_w, rh, t, s);
+                paint_slider(c, it, p->vis_index, wx, y, right_w, rh, t, s);
                 break;
             case VELUM_ITEM_DROPDOWN:
             case VELUM_ITEM_PAGED_LIST:
-                paint_select_value(c, L, it, wx, y, right_w, rh, body, t, s, focused, it->disabled);
+                paint_select_value(c, L, it, wx, y, right_w, rh, body, t, s, focused,
+                                   it->disabled, p->vis_index);
                 break;
             case VELUM_ITEM_ROW:
             default: {
@@ -713,6 +765,11 @@ static void draw_rows(velum_context_t *c, const layout_t *L, const velum_theme_t
                 break;
             }
         }
+
+        /* The row itself is a low-priority zone; the sub-controls above win inside it. */
+        zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, (int32_t)(it - c->items),
+                 p->vis_index, 0, cx - 8.0f * s, y, cw + 16.0f * s, rh,
+                 VELUM_ZONE_PRIO_ROW);
 
         if (c->row_n < VELUM_MAX_ROWS) {
             c->rows[c->row_n].x = cx - 8.0f * s;
@@ -793,6 +850,9 @@ static void layout_drawer(velum_context_t *c, layout_t *L, const velum_theme_t *
         c->tabs[c->tab_n].w = rail - 4.0f * s;
         c->tabs[c->tab_n].h = rh;
         c->tabs[c->tab_n].index = (int32_t)p;
+        zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_TAB, -1, 0, (int32_t)p,
+                 c->tabs[c->tab_n].x, c->tabs[c->tab_n].y,
+                 c->tabs[c->tab_n].w, c->tabs[c->tab_n].h, VELUM_ZONE_PRIO_ROW);
         c->tab_n++;
     }
 
@@ -885,6 +945,9 @@ static void layout_card(velum_context_t *c, layout_t *L, const velum_theme_t *t,
         c->tabs[c->tab_n].w = side_w - pad * 0.2f;
         c->tabs[c->tab_n].h = rh;
         c->tabs[c->tab_n].index = (int32_t)p;
+        zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_TAB, -1, 0, (int32_t)p,
+                 c->tabs[c->tab_n].x, c->tabs[c->tab_n].y,
+                 c->tabs[c->tab_n].w, c->tabs[c->tab_n].h, VELUM_ZONE_PRIO_ROW);
         c->tab_n++;
     }
 
@@ -979,6 +1042,8 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
         for (int32_t i = 0; i < 2; ++i) {
             float bx = M.x + pad * 0.8f + (float)i * (bw + gap);
             int32_t sel = (c->overlay_sel == i);
+            zone_add(c, VELUM_SURFACE_MODAL, VELUM_ZONE_MODAL_BUTTON, item_index_of(c, it),
+                     -1, i, bx, by, bw, bh, VELUM_ZONE_PRIO_ROW);
             velum_color_t fill = t->surface_sunken;
             velum_color_t edge = t->hairline;
             velum_color_t tc = t->text_secondary;
@@ -1053,6 +1118,9 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
         float ry = M.y + pad * 0.75f + (float)i * row_h;
         int32_t sel = ((int32_t)idx == c->overlay_sel);
         int32_t current = (it->value.i == (int32_t)idx);
+        zone_add(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW, item_index_of(c, it),
+                 -1, (int32_t)idx, M.x + pad * 0.5f, ry, M.w - pad, row_h,
+                 VELUM_ZONE_PRIO_ROW);
 
         if (sel) rect_fill(c, M.x + pad * 0.5f, ry, M.w - pad, row_h, t->radius_row * s,
                            t->accent_soft);
@@ -1117,6 +1185,12 @@ static void layout_overlay(velum_context_t *c, const layout_t *L, const velum_th
         velum_color_t lc = c->overlay_page > 0 ? t->accent : t->text_disabled;
         velum_color_t rc = (uint32_t)(c->overlay_page + 1) < pages ? t->accent
                                                                   : t->text_disabled;
+        float fy_top = M.y + M.h - pager_h;
+        zone_add(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_PAGER_PREV, item_index_of(c, it),
+                 -1, 0, fx, fy_top, wl, pager_h, VELUM_ZONE_PRIO_PART);
+        zone_add(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_PAGER_NEXT, item_index_of(c, it),
+                 -1, 1, fx + wl + agap + wn + agap, fy_top, wr, pager_h,
+                 VELUM_ZONE_PRIO_PART);
         text(c, fx, fy, wl, larr, 2, lc, 0);
         text(c, fx + wl + agap, fy, wn, buf, 2, t->text_secondary, 1);
         text(c, fx + wl + agap + wn + agap, fy, wr, rarr, 2, rc, 0);
@@ -1166,33 +1240,45 @@ void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi) {
 
 /* ------------------------------------------------------------------------------------------ */
 
-int32_t velum_hit_test(velum_context_t *c, float x, float y, float scroll_dy) {
-    (void)scroll_dy;
+/* Pure query: it reads the zones the last layout produced and never changes page, focus or
+ * selection. The active surface decides which zones are eligible: an overlay or modal hides the
+ * root zones completely, so a background row can never leak through the scrim. */
+velum_hit_t velum_hit_test(const velum_context_t *c, float x, float y) {
+    velum_hit_t h;
+    memset(&h, 0, sizeof h);
+    h.part = VELUM_ZONE_NONE;
+    h.surface = VELUM_SURFACE_NONE;
+    h.item = -1;
+    h.focus = -1;
+    h.index = -1;
+    if (!c) { h.outside = 1; return h; }
+
     float s = c->ui_scale > 0.0f ? c->ui_scale : 1.0f;
+    int32_t surface = c->overlay == 2 ? VELUM_SURFACE_MODAL
+                    : c->overlay == 1 ? VELUM_SURFACE_OVERLAY
+                                      : VELUM_SURFACE_ROOT;
+    h.surface = surface;
 
     if (x < c->panel_x - 2.0f * s || y < c->panel_y - 2.0f * s ||
-        x > c->panel_x + c->panel_w + 2.0f * s || y > c->panel_y + c->panel_h + 2.0f * s)
-        return -3;   /* outside: a click there closes the menu */
-
-    for (int32_t i = 0; i < c->tab_n; ++i) {
-        if (x >= c->tabs[i].x && x <= c->tabs[i].x + c->tabs[i].w &&
-            y >= c->tabs[i].y && y <= c->tabs[i].y + c->tabs[i].h) {
-            c->page = c->tabs[i].index;
-            c->item = 0;
-            c->scroll_target = 0.0f;
-            velum_spring_snap(&c->scroll, 0.0f);
-            velum_row_ticker_reset(c);
-            return -2;
-        }
+        x > c->panel_x + c->panel_w + 2.0f * s ||
+        y > c->panel_y + c->panel_h + 2.0f * s) {
+        h.outside = 1;
+        return h;
     }
 
-    for (int32_t i = 0; i < c->row_n; ++i) {
-        if (x >= c->rows[i].x && x <= c->rows[i].x + c->rows[i].w &&
-            y >= c->rows[i].y && y <= c->rows[i].y + c->rows[i].h) {
-            c->item = c->rows[i].vis_index;
-            velum_row_ticker_reset(c);
-            return c->rows[i].first;
-        }
+    const velum_zone_t *best = NULL;
+    for (int32_t i = 0; i < c->zone_n; ++i) {
+        const velum_zone_t *z = &c->zones[i];
+        if (z->surface != surface) continue;
+        if (x < z->x || y < z->y || x > z->x + z->w || y > z->y + z->h) continue;
+        if (!best || z->priority > best->priority) best = z;
     }
-    return -1;   /* inside the panel, on nothing */
+    if (best) {
+        h.part = best->part;
+        h.item = best->item;
+        h.focus = best->focus;
+        h.index = best->index;
+        h.x = best->x; h.y = best->y; h.w = best->w; h.h = best->h;
+    }
+    return h;
 }

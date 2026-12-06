@@ -13,6 +13,7 @@
 #define VELUM_MAX_PTR_EVENTS 64
 #define VELUM_TOAST_MAX 192
 #define VELUM_MAX_ROWS 96
+#define VELUM_MAX_ZONES 1024
 #define VELUM_PARAGRAPH_MAX_LINES 3   /* a confirm body is clamped to this many lines (§11) */
 #define VELUM_TEXT_ARENA 8192   /* per-frame storage for strings longer than text_inline */
 
@@ -74,6 +75,59 @@ typedef enum velum_string_kind_t {
 const velum_strings_t *velum_strings(const velum_context_t *c);   /* never NULL */
 const char *velum_str(const velum_context_t *c, velum_string_kind_t kind);
 const char *velum_default_string(velum_string_kind_t kind);
+
+/* ---------------------------------------------------------------------------------------------
+ * Hit zones
+ *
+ * The layout emits one draw list plus a flat set of hit zones built from the same rectangles.
+ * A pointer query is a pure lookup into the zones of the active surface; it never changes page,
+ * focus or selection.
+ * ------------------------------------------------------------------------------------------- */
+
+typedef enum velum_surface_t {
+    VELUM_SURFACE_NONE = 0,
+    VELUM_SURFACE_ROOT = 1,
+    VELUM_SURFACE_OVERLAY = 2,
+    VELUM_SURFACE_MODAL = 3
+} velum_surface_t;
+
+typedef enum velum_zone_part_t {
+    VELUM_ZONE_NONE = 0,
+    VELUM_ZONE_TAB,
+    VELUM_ZONE_ROW,
+    VELUM_ZONE_SWITCH,
+    VELUM_ZONE_SEG_CELL,
+    VELUM_ZONE_STEP_LEFT,
+    VELUM_ZONE_STEP_VALUE,
+    VELUM_ZONE_STEP_RIGHT,
+    VELUM_ZONE_LIST_OPENER,
+    VELUM_ZONE_SLIDER_TRACK,
+    VELUM_ZONE_SLIDER_KNOB,
+    VELUM_ZONE_OVERLAY_ROW,
+    VELUM_ZONE_PAGER_PREV,
+    VELUM_ZONE_PAGER_NEXT,
+    VELUM_ZONE_MODAL_BUTTON
+} velum_zone_part_t;
+
+typedef struct velum_zone_t {
+    float x, y, w, h;
+    int32_t surface;    /* velum_surface_t */
+    int32_t part;       /* velum_zone_part_t */
+    int32_t item;       /* raw index in c->items; -1 for tabs */
+    int32_t focus;      /* visible focus index for a root row; -1 otherwise */
+    int32_t index;      /* part-specific: page, cell, option, button; -1 if none */
+    int32_t priority;   /* higher wins inside a surface */
+} velum_zone_t;
+
+typedef struct velum_hit_t {
+    float x, y, w, h;   /* the matched zone rect (zero when nothing matched) */
+    int32_t part;       /* velum_zone_part_t */
+    int32_t surface;    /* velum_surface_t */
+    int32_t item;
+    int32_t focus;
+    int32_t index;
+    int32_t outside;    /* 1 = the point is outside the active panel */
+} velum_hit_t;
 
 /* ---------------------------------------------------------------------------------------------
  * Draw list
@@ -197,6 +251,9 @@ struct velum_context_t {
     int32_t row_n;
     struct { float x, y, w, h; int32_t index; } tabs[16];
     int32_t tab_n;
+    /* Built fresh every layout from the same rects the draw list uses. */
+    velum_zone_t zones[VELUM_MAX_ZONES];
+    int32_t zone_n;
     float panel_x, panel_y, panel_w, panel_h;   /* last laid-out panel rect (hit testing) */
     float ui_scale;                             /* dp -> px for this frame */
     float ins_l, ins_t, ins_r, ins_b;           /* safe insets, display pixels */
@@ -232,8 +289,8 @@ void velum_theme_complete(velum_theme_t *t);   /* fill 0-valued fields with defa
 
 /* layout.c */
 void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi);
-/* Hit test at display pixels; returns 0 when nothing was hit. */
-int32_t velum_hit_test(velum_context_t *c, float x, float y, float scroll_dy);
+/* Pure hit query against the last layout's zones; never changes page/focus/selection. */
+velum_hit_t velum_hit_test(const velum_context_t *c, float x, float y);
 /* Restart the focused row's ticker dwell after a pointer-driven focus change. */
 void velum_row_ticker_reset(velum_context_t *c);
 

@@ -17,6 +17,11 @@ static int g_actions = 0;
 static void on_action(void *user, const char *id) { (void)user; (void)id; ++g_actions; }
 static const velum_api_t *API(void) { return velum_get_api(VELUM_API_VERSION); }
 
+/* Defined later, used by earlier tests too. */
+static void render_null(velum_context_t *c, uint32_t w, uint32_t h);
+static const velum_zone_t *find_zone(const velum_context_t *c, int32_t surface, int32_t part,
+                                     int32_t item, int32_t index);
+
 static velum_context_t *make_ctx(velum_layout_preset_t layout) {
     velum_config_t cfg;
     VELUM_INIT_STRUCT(&cfg);
@@ -249,6 +254,23 @@ static void test_overlays(void) {
     CHECK(c->overlay == 2, "a confirming ROW must push a modal, overlay=%d", c->overlay);
     CHECK(c->overlay_sel == 0, "a destructive modal must focus Cancel, sel=%d", c->overlay_sel);
 
+    render_null(c, 1920, 1080);
+    const velum_zone_t *mb0 = find_zone(c, VELUM_SURFACE_MODAL, VELUM_ZONE_MODAL_BUTTON, -1, 0);
+    const velum_zone_t *mb1 = find_zone(c, VELUM_SURFACE_MODAL, VELUM_ZONE_MODAL_BUTTON, -1, 1);
+    CHECK(mb0 && mb1, "the modal must expose both button zones");
+    if (mb0 && mb1) {
+        velum_hit_t h = velum_hit_test(c, mb0->x + mb0->w * 0.5f, mb0->y + mb0->h * 0.5f);
+        CHECK(h.surface == VELUM_SURFACE_MODAL && h.part == VELUM_ZONE_MODAL_BUTTON &&
+              h.index == 0, "the first modal button must hit MODAL_BUTTON 0");
+        h = velum_hit_test(c, mb1->x + mb1->w * 0.5f, mb1->y + mb1->h * 0.5f);
+        CHECK(h.surface == VELUM_SURFACE_MODAL && h.part == VELUM_ZONE_MODAL_BUTTON &&
+              h.index == 1, "the second modal button must hit MODAL_BUTTON 1");
+        h = velum_hit_test(c, c->panel_x + c->panel_w * 0.5f,
+                           c->panel_y + c->panel_h * 0.5f);
+        CHECK(h.surface == VELUM_SURFACE_MODAL && h.surface != VELUM_SURFACE_ROOT,
+              "the modal panel must never leak a ROOT hit");
+    }
+
     int before = g_actions;
     pad(c, VELUM_BTN_B); pad(c, 0);
     CHECK(c->overlay == 0, "B must pop the modal");
@@ -374,6 +396,25 @@ static int32_t collect_text_cmds(velum_context_t *c, const char *s, int32_t tier
     return n;
 }
 
+static const velum_zone_t *find_zone(const velum_context_t *c, int32_t surface, int32_t part,
+                                     int32_t item, int32_t index) {
+    for (int32_t i = 0; i < c->zone_n; ++i) {
+        const velum_zone_t *z = &c->zones[i];
+        if (z->surface != surface || z->part != part) continue;
+        if (item >= 0 && z->item != item) continue;
+        if (index >= 0 && z->index != index) continue;
+        return z;
+    }
+    return NULL;
+}
+
+static int32_t count_zones(const velum_context_t *c, int32_t surface, int32_t part) {
+    int32_t n = 0;
+    for (int32_t i = 0; i < c->zone_n; ++i)
+        if (c->zones[i].surface == surface && c->zones[i].part == part) ++n;
+    return n;
+}
+
 static int32_t color_is(velum_color_t a, velum_color_t b) {
     return fabsf(a.r - b.r) < 1e-4f && fabsf(a.g - b.g) < 1e-4f &&
            fabsf(a.b - b.b) < 1e-4f && fabsf(a.a - b.a) < 1e-4f;
@@ -425,21 +466,259 @@ static void test_layout_and_hit(void) {
     CHECK(c->cmd_n > 0, "the layout must have produced commands");
     CHECK(c->row_n > 0, "the layout must have produced hit-testable rows");
     CHECK(c->tab_n == 2, "the card must have one tab per page, got %d", c->tab_n);
+    CHECK(c->zone_n > 0, "the layout must have produced hit zones");
 
     CHECK(c->panel_x >= 95.0f, "the panel must clear the left inset (x=%.1f)", c->panel_x);
     CHECK(c->panel_x + c->panel_w <= 1920.0f - 95.0f,
           "the panel must clear the right inset (right=%.1f)", c->panel_x + c->panel_w);
     CHECK(c->panel_y >= 23.0f, "the panel must clear the top inset (y=%.1f)", c->panel_y);
 
-    float rx = c->rows[0].x + c->rows[0].w * 0.5f;
-    float ry = c->rows[0].y + c->rows[0].h * 0.5f;
-    CHECK(velum_hit_test(c, rx, ry, 0.0f) >= 0, "a click on a row must hit it");
-    CHECK(velum_hit_test(c, 4.0f, 4.0f, 0.0f) == -3, "a click outside the panel must report -3");
+    int32_t page0 = c->page, item0 = c->item, overlay0 = c->overlay;
+    int32_t sel0 = c->overlay_sel;
+
+    /* The label part of the first row is a ROW zone (sub-controls sit further right). */
+    float lx = c->rows[0].x + 20.0f * c->ui_scale;
+    float ly = c->rows[0].y + c->rows[0].h * 0.5f;
+    velum_hit_t h = velum_hit_test(c, lx, ly);
+    CHECK(h.surface == VELUM_SURFACE_ROOT && h.part == VELUM_ZONE_ROW,
+          "a point in the row label must hit its ROW zone (surface=%d part=%d)",
+          h.surface, h.part);
+    CHECK(h.item == 0 && h.focus == 0, "the row zone must name item 0/focus 0 (item=%d focus=%d)",
+          h.item, h.focus);
+    CHECK(h.outside == 0, "an inside hit must not report outside");
+
+    h = velum_hit_test(c, 4.0f, 4.0f);
+    CHECK(h.outside == 1 && h.part == VELUM_ZONE_NONE,
+          "a point outside the panel must report outside (outside=%d part=%d)",
+          h.outside, h.part);
+
+    CHECK(c->page == page0 && c->item == item0 && c->overlay == overlay0 &&
+          c->overlay_sel == sel0,
+          "hit_test must be pure (page=%d item=%d overlay=%d sel=%d)",
+          c->page, c->item, c->overlay, c->overlay_sel);
+
+    /* A pointer DOWN on a root row still focuses it. */
+    velum_pointer_t p;
+    VELUM_INIT_STRUCT(&p);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    render_null(c, 1920, 1080);
+    CHECK(c->item == 1, "gamepad focus must move before the pointer check (item=%d)", c->item);
+    p.kind = VELUM_POINTER_DOWN;
+    p.x = lx; p.y = ly;
+    API()->submit_pointer(c, &p, g_now);
+    (void)API()->want_frame(c, g_now);
+    CHECK(c->page == page0 && c->item == 0,
+          "a pointer DOWN on the first row must focus it (page=%d item=%d)", c->page, c->item);
 
     int32_t tabx = (int32_t)(c->tabs[1].x + c->tabs[1].w * 0.5f);
     int32_t taby = (int32_t)(c->tabs[1].y + c->tabs[1].h * 0.5f);
-    CHECK(velum_hit_test(c, (float)tabx, (float)taby, 0.0f) == -2, "a click on a tab must switch pages");
-    CHECK(c->page == 1, "the tab click must select page 1, page=%d", c->page);
+    h = velum_hit_test(c, (float)tabx, (float)taby);
+    CHECK(h.surface == VELUM_SURFACE_ROOT && h.part == VELUM_ZONE_TAB && h.index == 1,
+          "a point on the second tab must hit TAB index 1 (part=%d index=%d)", h.part, h.index);
+    CHECK(c->page == page0 && c->item == item0 && c->overlay_sel == sel0,
+          "the tab hit must not change state by itself");
+
+    /* The residual pointer path still switches pages on DOWN. */
+    p.kind = VELUM_POINTER_DOWN;
+    p.x = (float)tabx; p.y = (float)taby;
+    API()->submit_pointer(c, &p, g_now);
+    (void)API()->want_frame(c, g_now);
+    CHECK(c->page == 1 && c->item == 0,
+          "a pointer DOWN on a tab must select that page (page=%d item=%d)", c->page, c->item);
+
+    p.kind = VELUM_POINTER_UP;
+    p.x = 4.0f; p.y = 4.0f;
+    API()->submit_pointer(c, &p, g_now);
+    (void)API()->want_frame(c, g_now);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSING_WAIT_RELEASE,
+          "a pointer UP outside the panel must still request close");
+
+    API()->destroy(c);
+}
+
+/* Every interactive part the layout draws is also a hit zone, built from the same rect. */
+static void test_hit_zones(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+
+    /* Show the slider (sr on), then focus the dropdown stepper. */
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    render_null(c, 1920, 1080);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    render_null(c, 1920, 1080);
+    CHECK(c->item == 3, "focus must be on the dropdown row (item=%d)", c->item);
+
+    float s = c->ui_scale;
+    int32_t r0 = row_of_item(c, 0), r1 = row_of_item(c, 1);
+    int32_t r2 = row_of_item(c, 2), r3 = row_of_item(c, 3);
+    CHECK(r0 >= 0 && r1 >= 0 && r2 >= 0 && r3 >= 0, "all four rows must be laid out");
+    if (r0 < 0 || r1 < 0 || r2 < 0 || r3 < 0) { API()->destroy(c); return; }
+
+    CHECK(count_zones(c, VELUM_SURFACE_ROOT, VELUM_ZONE_TAB) == 2,
+          "the drawer must expose two tab zones");
+    CHECK(count_zones(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW) >= 4,
+          "each visible row must expose a ROW zone");
+    CHECK(count_zones(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SEG_CELL) == 5,
+          "the five-option segmented row must expose five cells");
+
+    float cx = c->rows[r0].x + 8.0f * s;
+    float cw = c->rows[r0].w - 16.0f * s;
+
+    /* Row zone matches the row table. */
+    const velum_zone_t *zr = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 0, -1);
+    CHECK(zr != NULL, "item 0 must expose a ROW zone");
+    if (zr) {
+        CHECK(fabsf(zr->x - c->rows[r0].x) < 0.01f &&
+              fabsf(zr->y - c->rows[r0].y) < 0.01f &&
+              fabsf(zr->w - c->rows[r0].w) < 0.01f &&
+              fabsf(zr->h - c->rows[r0].h) < 0.01f,
+              "the ROW zone must use the row rect");
+        CHECK(zr->focus == 0, "the ROW zone must carry the visible focus index");
+    }
+
+    /* Switch pill. */
+    const velum_zone_t *zs = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SWITCH, 0, -1);
+    CHECK(zs != NULL, "the switch must expose a SWITCH zone");
+    if (zs) {
+        float rh = c->rows[r0].h;
+        float right_w = 60.0f * s;
+        if (right_w > cw * 0.58f) right_w = cw * 0.58f;
+        if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
+        float wx = cx + cw - right_w;
+        float pill_h = rh * 0.5f;
+        if (pill_h > c->theme.switch_h * s) pill_h = c->theme.switch_h * s;
+        float pill_w = pill_h * c->theme.switch_aspect;
+        float px = wx + right_w - pill_w;
+        float py = c->rows[r0].y + (rh - pill_h) * 0.5f;
+        CHECK(fabsf(zs->x - px) < 0.5f && fabsf(zs->y - py) < 0.5f &&
+              fabsf(zs->w - pill_w) < 0.5f && fabsf(zs->h - pill_h) < 0.5f,
+              "the SWITCH zone must match the drawn pill");
+    }
+
+    /* Slider track and knob. */
+    const velum_zone_t *zt = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SLIDER_TRACK, 1, -1);
+    const velum_zone_t *zk = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SLIDER_KNOB, 1, -1);
+    CHECK(zt != NULL && zk != NULL, "the slider must expose track and knob zones");
+    if (zt && zk) {
+        float rh = c->rows[r1].h, y0 = c->rows[r1].y;
+        float right_w = cw * 0.42f;
+        if (right_w > cw * 0.58f) right_w = cw * 0.58f;
+        if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
+        float wx = cx + cw - right_w;
+        float value_w = c->theme.slider_value_w * s;
+        float track_w = right_w - value_w - c->theme.button_gap * s;
+        if (track_w < 40.0f * s) track_w = 40.0f * s;
+        float th = c->theme.slider_track_h * s;
+        float tx = wx, ty = y0 + (rh - th) * 0.5f;
+        CHECK(fabsf(zt->x - tx) < 0.5f && fabsf(zt->y - ty) < 0.5f &&
+              fabsf(zt->w - track_w) < 0.5f && fabsf(zt->h - th) < 0.5f,
+              "the TRACK zone must match the drawn track");
+        float kr = c->theme.slider_knob * s;
+        if (kr > rh * 0.19f) kr = rh * 0.19f;
+        float f = 0.6f;   /* 60 of 0..100 */
+        float kx = tx + track_w * f - kr;
+        float ky = ty + th * 0.5f - kr;
+        CHECK(fabsf(zk->x - kx) < 0.5f && fabsf(zk->y - ky) < 0.5f &&
+              fabsf(zk->w - kr * 2.0f) < 0.5f,
+              "the KNOB zone must match the drawn knob");
+        CHECK(zk->priority > zt->priority, "the knob must win over its track");
+    }
+
+    /* Segmented cell rect (index 0). */
+    const velum_zone_t *zc = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SEG_CELL, 2, 0);
+    CHECK(zc != NULL, "the segmented row must expose a cell zone");
+    if (zc) {
+        float rh = c->rows[r2].h, y0 = c->rows[r2].y;
+        float right_w = cw * 0.50f;
+        if (right_w > cw * 0.58f) right_w = cw * 0.58f;
+        if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
+        float wx = cx + cw - right_w;
+        float ph = rh * 0.58f;
+        if (ph > c->theme.segmented_h * s) ph = c->theme.segmented_h * s;
+        float py = y0 + (rh - ph) * 0.5f;
+        float inset = 3.0f * s;
+        float cell = (right_w - inset * 2.0f) / 5.0f;
+        float bh = ph - inset * 2.0f;
+        CHECK(fabsf(zc->x - (wx + inset)) < 0.5f &&
+              fabsf(zc->y - (py + inset)) < 0.5f &&
+              fabsf(zc->w - cell) < 0.5f && fabsf(zc->h - bh) < 0.5f,
+              "the SEG_CELL zone must match the drawn cell");
+    }
+
+    /* Stepper slots on the focused dropdown (value 1 of 5: both arrows). */
+    const velum_zone_t *zl = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_LEFT, 3, -1);
+    const velum_zone_t *zv = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_VALUE, 3, -1);
+    const velum_zone_t *zrr = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_RIGHT, 3, -1);
+    const velum_zone_t *zo = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_LIST_OPENER, 3, -1);
+    CHECK(zl && zv && zrr && zo, "the focused dropdown must expose both arrows, value and ▾");
+    if (zl && zv && zrr && zo) {
+        float vx = 0.0f, vw = 0.0f;
+        stepper_geometry(c, 3, s, &vx, &vw);
+        float right_w = cw * 0.42f;
+        if (right_w > cw * 0.58f) right_w = cw * 0.58f;
+        if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
+        float wx = cx + cw - right_w;
+        float arrow_w = 16.0f * s, gap = 4.0f * s;
+        CHECK(fabsf(zl->x - wx) < 0.5f && fabsf(zl->w - arrow_w) < 0.5f,
+              "STEP_LEFT must use the left arrow slot");
+        CHECK(fabsf(zv->x - vx) < 0.5f && fabsf(zv->w - vw) < 0.5f,
+              "STEP_VALUE must use the value window");
+        CHECK(fabsf(zrr->x - (vx + vw + gap)) < 0.5f,
+              "STEP_RIGHT must use the right arrow slot");
+        CHECK(fabsf(zo->x - (wx + right_w - arrow_w)) < 0.5f,
+              "LIST_OPENER must use the ▾ slot");
+    }
+
+    /* Hit purity around a sub-control, and specificity beats the row. */
+    int32_t page0 = c->page, item0 = c->item, sel0 = c->overlay_sel;
+    if (zs) {
+        velum_hit_t h = velum_hit_test(c, zs->x + zs->w * 0.5f, zs->y + zs->h * 0.5f);
+        CHECK(h.surface == VELUM_SURFACE_ROOT && h.part == VELUM_ZONE_SWITCH &&
+              h.item == 0, "the switch pill must win over its row (part=%d)", h.part);
+    }
+    if (zc) {
+        float cxx = zc->x + zc->w * 2.5f;   /* cell index 2 */
+        velum_hit_t h = velum_hit_test(c, cxx, zc->y + zc->h * 0.5f);
+        CHECK(h.part == VELUM_ZONE_SEG_CELL && h.index == 2,
+              "a point in the third cell must hit SEG_CELL index 2 (part=%d index=%d)",
+              h.part, h.index);
+    }
+    CHECK(c->page == page0 && c->item == item0 && c->overlay_sel == sel0,
+          "hit queries must not change state");
+
+    /* Overlay: rows exist, root zones never leak through the scrim. */
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 1, "A must open the dropdown overlay");
+    render_null(c, 1920, 1080);
+    CHECK(count_zones(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW) == 5,
+          "the five-option overlay must expose five row zones");
+    const velum_zone_t *zrow = find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW,
+                                         3, 0);
+    CHECK(zrow != NULL, "the overlay must expose its first row");
+    if (zrow) {
+        velum_hit_t h = velum_hit_test(c, zrow->x + zrow->w * 0.5f,
+                                       zrow->y + zrow->h * 0.5f);
+        CHECK(h.surface == VELUM_SURFACE_OVERLAY && h.part == VELUM_ZONE_OVERLAY_ROW &&
+              h.index == 0, "the overlay row must hit OVERLAY_ROW (part=%d idx=%d)",
+              h.part, h.index);
+    }
+    for (int32_t gx = 1; gx <= 4; ++gx) {
+        for (int32_t gy = 1; gy <= 4; ++gy) {
+            float px = c->panel_x + c->panel_w * (float)gx / 5.0f;
+            float py = c->panel_y + c->panel_h * (float)gy / 5.0f;
+            velum_hit_t h = velum_hit_test(c, px, py);
+            CHECK(h.surface != VELUM_SURFACE_ROOT,
+                  "the scrim must not leak a ROOT hit (gx=%d gy=%d part=%d)",
+                  gx, gy, h.part);
+            if (!h.outside && h.part != VELUM_ZONE_NONE)
+                CHECK(h.surface == VELUM_SURFACE_OVERLAY,
+                      "an inside overlay hit must stay on the overlay surface");
+        }
+    }
 
     API()->destroy(c);
 }
@@ -772,6 +1051,20 @@ static void test_overlay_gutter_and_pager(void) {
               "a non-first page must light the previous arrow");
         CHECK(color_is(rarr->fill, c->theme.text_disabled),
               "the last page must dim the next arrow");
+    }
+
+    /* The pager arrows and the overlay rows are hit zones from the same rects. */
+    const velum_zone_t *pp = find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_PAGER_PREV, -1, 0);
+    const velum_zone_t *pn = find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_PAGER_NEXT, -1, 1);
+    const velum_zone_t *orow = find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW, -1, 4);
+    CHECK(pp && pn && orow, "the paged overlay must expose pager and row zones");
+    if (pp && pn) {
+        velum_hit_t h = velum_hit_test(c, pp->x + pp->w * 0.5f, pp->y + pp->h * 0.5f);
+        CHECK(h.surface == VELUM_SURFACE_OVERLAY && h.part == VELUM_ZONE_PAGER_PREV,
+              "the previous pager arrow must hit PAGER_PREV");
+        h = velum_hit_test(c, pn->x + pn->w * 0.5f, pn->y + pn->h * 0.5f);
+        CHECK(h.surface == VELUM_SURFACE_OVERLAY && h.part == VELUM_ZONE_PAGER_NEXT,
+              "the next pager arrow must hit PAGER_NEXT");
     }
 
     /* L2/R2 page; the selection follows the page. */
@@ -2054,6 +2347,7 @@ int main(void) {
     test_overlays();
     test_key_release_drain();
     test_layout_and_hit();
+    test_hit_zones();
     test_focus_pill_not_clipped(VELUM_LAYOUT_DRAWER_LEFT);
     test_focus_pill_not_clipped(VELUM_LAYOUT_CARD_CENTER);
     test_restart_badge();

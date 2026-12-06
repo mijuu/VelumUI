@@ -870,6 +870,9 @@ int32_t velum_want_frame(velum_context_t *c, int64_t now_ns) {
     if (!c) return 0;
     velum_advance(c, now_ns);
     if (c->state == VELUM_STATE_CLOSED) return 0;
+    /* A chrome swap (labels or controller family) needs exactly one repaint even when every
+     * spring is already at rest. */
+    if (c->chrome_dirty) { c->chrome_dirty = 0; return 1; }
     if (!velum_spring_rest(&c->panel)) return 1;
     if (!velum_spring_rest(&c->focus_y) || !velum_spring_rest(&c->focus_h)) return 1;
     if (!velum_spring_rest(&c->scroll)) return 1;
@@ -1305,6 +1308,26 @@ void velum_set_theme(velum_context_t *c, const velum_theme_t *theme) {
     c->scroll_band_s.zeta = c->theme.zeta_scroll_band;
 }
 
+void velum_set_gamepad_type(velum_context_t *c, velum_gamepad_type_t type) {
+    if (!c) return;
+    if (type != VELUM_GAMEPAD_GENERIC && type != VELUM_GAMEPAD_XBOX &&
+        type != VELUM_GAMEPAD_PLAYSTATION && type != VELUM_GAMEPAD_SWITCH)
+        type = VELUM_GAMEPAD_GENERIC;
+    if (type == c->gamepad_type) return;
+    c->gamepad_type = type;
+    c->chrome_dirty = 1;
+}
+
+void velum_set_strings(velum_context_t *c, const velum_strings_t *strings) {
+    if (!c) return;
+    memset(&c->cfg.strings, 0, sizeof c->cfg.strings);
+    /* An incomplete struct is an old host: treat the whole thing as "not provided" rather than
+     * reading past what it actually declared. Pointers are kept, not copied. */
+    if (strings && strings->struct_size >= (uint32_t)sizeof(velum_strings_t))
+        c->cfg.strings = *strings;
+    c->chrome_dirty = 1;
+}
+
 static const velum_api_t g_api = {
     (uint32_t)sizeof(velum_api_t),
     VELUM_API_VERSION,
@@ -1325,7 +1348,9 @@ static const velum_api_t g_api = {
     velum_needs_restart,
     velum_post_toast,
     velum_set_theme,
-    velum_theme_builtin
+    velum_theme_builtin,
+    velum_set_gamepad_type,
+    velum_set_strings
 };
 
 VELUM_EXPORT const velum_api_t *velum_get_api(uint32_t version) {

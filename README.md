@@ -62,6 +62,26 @@ make snapshot   # offscreen Metal PNGs in build/snapshots/
 make preview    # interactive window (WASD/Enter/Esc/R/Q/E/Tab/T)
 ```
 
+The interactive previewer reads real controllers through `GameController.framework` (Xbox,
+DualSense/DualShock, Switch Pro and other extended-gamepad profiles). Face buttons, shoulders,
+analog triggers, the dpad and Menu drive the menu; left/right sticks are not mapped yet.
+Keyboard and controller input are merged. Useful flags:
+
+```sh
+make preview
+build/velum_preview --pad-debug                       # log connect, buttons, triggers, sticks
+build/velum_preview --edge --pad-type switch          # labels only; physical mapping stays auto
+build/velum_preview --lang zh --pad-debug             # Chinese chrome + raw pad diagnostics
+```
+
+`--pad-type auto|generic|xbox|playstation|switch` only overrides the hint-bar labels. The
+physical-to-semantic mapping is still chosen from the detected controller family, and the
+library always receives the same semantic bits. In headless mode the same flag is `--type`.
+
+Integrating hosts choose the labels with `api->set_gamepad_type()` and replace localized chrome
+at runtime with `api->set_strings()`; both are appended to `velum_api_t`, so `VELUM_API_VERSION`
+stays 1. A host that maps physical buttons itself may ignore the type entirely.
+
 Android (arm64, standalone shared library):
 
 ```sh

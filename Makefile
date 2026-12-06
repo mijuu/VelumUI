@@ -64,7 +64,8 @@ $(TESTBIN): tests/test_core.c tests/stub_metal.c $(CORE_OBJ) $(VK_OBJ) | $(BUILD
 $(PREVIEW): preview/mac_preview.m $(DYLIB)
 	$(CC) $(OBJCFLAGS) -MMD -MP -MF $(BUILD)/velum_preview.d -o $@ $< -L$(BUILD) -lvelum -Wl,-rpath,@loader_path \
 		-framework Cocoa -framework Metal -framework QuartzCore -framework ImageIO \
-		-framework CoreGraphics -framework CoreText -framework CoreVideo
+		-framework CoreGraphics -framework CoreText -framework CoreVideo \
+		-framework GameController
 
 test: $(TESTBIN) $(DYLIB)
 	@$(TESTBIN)
@@ -125,6 +126,10 @@ snapshot: $(PREVIEW)
 		--preset drawer --theme obsidian --lang zh --case long-ticker --srgb 1 --size 2400x1080
 	$(PREVIEW) --headless --out $(SNAPDIR)/26_long_value_ticker_phone_zh.png \
 		--preset drawer --theme obsidian --lang zh --case long-value-ticker --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/27_switch_hint_zh.png \
+		--preset drawer --theme obsidian --lang zh --type switch --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/28_ps_hint_zh.png \
+		--preset drawer --theme obsidian --lang zh --type playstation --srgb 1 --size 2400x1080
 
 preview: $(PREVIEW)
 	$(PREVIEW)

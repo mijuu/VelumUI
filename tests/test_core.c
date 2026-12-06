@@ -2683,6 +2683,191 @@ static void test_chrome_strings(void) {
     API()->destroy(z);
 }
 
+/* Gamepad type selects chrome labels only. GENERIC keeps the historical strings and every
+ * face-button family uses position semantics (bottom confirm, right back, left reset). */
+static void test_gamepad_type_labels(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "A  Select") == 0,
+          "GENERIC select keeps the existing default");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_BACK), "B  Back") == 0, "GENERIC back");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_RESET), "X  Reset") == 0, "GENERIC reset");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_CATEGORY), "L1 / R1  Category") == 0,
+          "GENERIC category");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_PAGE), "← / →  Page") == 0, "GENERIC page");
+
+    API()->set_gamepad_type(c, VELUM_GAMEPAD_XBOX);
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "A  Select") == 0, "XBOX select");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_RESET), "X  Reset") == 0, "XBOX reset");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_CATEGORY), "LB / RB  Category") == 0,
+          "XBOX category labels the bumpers");
+
+    API()->set_gamepad_type(c, VELUM_GAMEPAD_PLAYSTATION);
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "✕  Select") == 0, "PS select is cross");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_BACK), "○  Back") == 0, "PS back is circle");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_RESET), "□  Reset") == 0, "PS reset is square");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_CATEGORY), "L1 / R1  Category") == 0, "PS category");
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Cancel") == 0,
+          "non-hint strings are unchanged by the type");
+
+    API()->set_gamepad_type(c, VELUM_GAMEPAD_SWITCH);
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "B  Select") == 0,
+          "Switch confirm is the bottom physical B");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_BACK), "A  Back") == 0,
+          "Switch back is the right physical A");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_RESET), "Y  Reset") == 0,
+          "Switch reset is the left physical Y");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_CATEGORY), "L / R  Category") == 0,
+          "Switch category labels the shoulders");
+
+    /* An unknown type is GENERIC, not a crash and not a leftover value. */
+    API()->set_gamepad_type(c, (velum_gamepad_type_t)99);
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "A  Select") == 0,
+          "an out-of-range type falls back to GENERIC");
+    API()->destroy(c);
+}
+
+/* A type or string swap while the menu is open keeps page, focus, overlay and lifecycle, and
+ * asks for exactly one repaint even when every spring is at rest. */
+static void test_gamepad_type_preserves_state(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+
+    pad(c, VELUM_BTN_DOWN);
+    pad(c, 0);
+    pad(c, VELUM_BTN_DOWN);
+    pad(c, 0);
+    pad(c, VELUM_BTN_DOWN);
+    pad(c, 0);
+    pad(c, VELUM_BTN_A);   /* open the Filter dropdown */
+    pad(c, 0);
+    advance_ms(c, 400);
+    render_null(c, 1920, 1080);
+    CHECK(c->overlay == 1, "the dropdown must be open before the swap, overlay=%d", c->overlay);
+
+    int32_t page = c->page, item = c->item, sel = c->overlay_sel;
+    velum_lifecycle_t st = API()->lifecycle(c);
+    API()->set_gamepad_type(c, VELUM_GAMEPAD_SWITCH);
+    CHECK(c->page == page && c->item == item && c->overlay_sel == sel,
+          "a type swap must preserve page/focus/overlay selection");
+    CHECK(API()->lifecycle(c) == st, "a type swap must not change the lifecycle");
+
+    int32_t frames = 0;
+    for (int i = 0; i < 4; ++i)
+        frames += API()->want_frame(c, g_now) ? 1 : 0;
+    CHECK(frames == 1, "a type swap must request exactly one extra frame, got %d", frames);
+
+    /* The same setter value is a no-op: no frame is requested. */
+    API()->set_gamepad_type(c, VELUM_GAMEPAD_SWITCH);
+    CHECK(API()->want_frame(c, g_now) == 0, "setting the same type must not dirty the chrome");
+
+    /* set_strings follows the same contract: state survives and one frame is requested. */
+    velum_strings_t s;
+    VELUM_INIT_STRUCT(&s);
+    s.cancel = "Zurück";
+    API()->set_strings(c, &s);
+    CHECK(c->page == page && c->item == item && c->overlay_sel == sel,
+          "a string swap must preserve page/focus/overlay selection");
+    CHECK(API()->want_frame(c, g_now) == 1 && API()->want_frame(c, g_now) == 0,
+          "a string swap must request exactly one frame");
+
+    API()->destroy(c);
+}
+
+/* Host strings win field by field; a NULL field falls back to the family default, and an
+ * incomplete strings struct is ignored entirely instead of hiding the family labels. */
+static void test_gamepad_strings_priority(void) {
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    VELUM_INIT_STRUCT(&cfg.strings);
+    cfg.strings.cancel = "取消";
+    cfg.strings.hint_select = "Enter  选择";   /* host wins over the type default */
+    cfg.strings.hint_back = NULL;              /* NULL falls back to the type default */
+
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "create with partial strings must succeed");
+    if (!c) return;
+
+    API()->set_gamepad_type(c, VELUM_GAMEPAD_SWITCH);
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "Enter  选择") == 0,
+          "a provided hint wins over the family default");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_BACK), "A  Back") == 0,
+          "a NULL hint falls back to the family default, got %s",
+          velum_str(c, VELUM_STR_HINT_BACK));
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "取消") == 0, "a non-hint override survives");
+
+    /* A full replacement, then NULL restores the built-in type default. */
+    velum_strings_t s;
+    VELUM_INIT_STRUCT(&s);
+    s.cancel = "Abbrechen";
+    s.hint_reset = "Zurücksetzen";
+    API()->set_strings(c, &s);
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Abbrechen") == 0, "set_strings overrides");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_RESET), "Zurücksetzen") == 0,
+          "set_strings replaces the whole struct, so the host field wins");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "B  Select") == 0,
+          "a field dropped by set_strings falls back to the family default");
+    API()->set_strings(c, NULL);
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Cancel") == 0,
+          "set_strings(NULL) restores the built-in defaults");
+    API()->set_gamepad_type(c, VELUM_GAMEPAD_XBOX);
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "A  Select") == 0,
+          "and the restored chrome still follows the current family");
+    API()->destroy(c);
+
+    /* An old host: struct_size below the current struct. Its fields must not be read and the
+     * family default must still be reachable. */
+    velum_config_t old;
+    VELUM_INIT_STRUCT(&old);
+    old.backend = VELUM_BACKEND_NULL;
+    old.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    memset(&old.strings, 0, sizeof old.strings);
+    old.strings.struct_size = (uint32_t)offsetof(velum_strings_t, hint_back);
+    old.strings.cancel = "legacy";
+    velum_context_t *o = API()->create(&old);
+    CHECK(o != NULL, "create with an old strings struct must succeed");
+    if (!o) return;
+    API()->set_gamepad_type(o, VELUM_GAMEPAD_PLAYSTATION);
+    CHECK(strcmp(velum_str(o, VELUM_STR_CANCEL), "Cancel") == 0,
+          "an incomplete strings struct must be ignored, not partially read");
+    CHECK(strcmp(velum_str(o, VELUM_STR_HINT_SELECT), "✕  Select") == 0,
+          "an old host still gets the family labels");
+    API()->destroy(o);
+}
+
+/* The family label is chrome only: the same button still toggles a switch and fires a row. */
+static void test_gamepad_type_keeps_semantics(void) {
+    const velum_gamepad_type_t types[3] = { VELUM_GAMEPAD_GENERIC, VELUM_GAMEPAD_PLAYSTATION,
+                                            VELUM_GAMEPAD_SWITCH };
+    for (int k = 0; k < 3; ++k) {
+        g_actions = 0;
+        velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+        API()->set_schema(c, &g_schema);
+        API()->set_gamepad_type(c, types[k]);
+        API()->open(c, g_now);
+        advance_ms(c, 600);
+        render_null(c, 1920, 1080);
+
+        int32_t before = c->items[0].value.i;
+        pad(c, VELUM_BTN_RIGHT);
+        pad(c, 0);
+        CHECK(c->items[0].value.i == !before,
+              "type %d must not change the SWITCH toggle result", (int)types[k]);
+
+        /* Row "resetall" lives on page 1, row 1; its A opens a confirm modal. */
+        pad(c, VELUM_BTN_R1); pad(c, 0);
+        pad(c, VELUM_BTN_DOWN); pad(c, 0);
+        pad(c, VELUM_BTN_A); pad(c, 0);
+        CHECK(c->overlay == 2, "type %d must not change ROW A semantics, overlay=%d",
+              (int)types[k], c->overlay);
+        API()->destroy(c);
+    }
+}
+
 static void test_dlopen(void) {
     void *h = dlopen("build/libvelum.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!h) {
@@ -2698,6 +2883,8 @@ static void test_dlopen(void) {
         if (api) {
             CHECK(api->api_version == VELUM_API_VERSION, "the table must report its version");
             CHECK(api->create && api->render && api->want_frame, "the table must be populated");
+            CHECK(api->set_gamepad_type && api->set_strings,
+                  "the appended chrome setters must be populated");
         }
         CHECK(get(VELUM_API_VERSION + 7) == NULL, "an unknown version must return NULL");
     }
@@ -2959,6 +3146,10 @@ int main(void) {
     test_theme_completion();
     test_set_theme_preserves_state();
     test_chrome_strings();
+    test_gamepad_type_labels();
+    test_gamepad_type_preserves_state();
+    test_gamepad_strings_priority();
+    test_gamepad_type_keeps_semantics();
     test_dlopen();
 
     printf("%d checks, %d failed\n", g_checks, g_fail);

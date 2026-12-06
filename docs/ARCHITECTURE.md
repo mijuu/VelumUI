@@ -192,8 +192,19 @@ contract; the stack is Phase 3, and no new manual restores should be added.
   next gamepad press or pointer DOWN, so focus-follow cannot pull it back mid-gesture.
 - The preview forwards `mouseDown`, `mouseUp`, `mouseDragged` and `scrollWheel`; it does not wire
   hover/`mouseMoved`.
-- Remaining gaps: no hover, no multi-touch or gesture handling, no keyboard/IME, and no
-  touch-specific gestures such as long press or swipe.
+- The preview also links `GameController.framework`: it observes connect/disconnect/become-current,
+  installs one main-queue `valueChangedHandler` on `extendedGamepad`, and maps face buttons,
+  shoulders, analog triggers (0.50 press / 0.35 release) and the dpad to `VELUM_BTN_*`. The
+  Switch A/B and X/Y swap lives only in the previewer, because the library receives semantic
+  bits and never a physical layout. Keyboard and controller bits are OR-ed and submitted once
+  per frame; on disconnect the held bits are cleared and a zero snapshot is submitted, so
+  `CLOSING_WAIT_RELEASE` cannot wait for a button that is gone. The controller array is filled
+  asynchronously after the run loop starts, so a pad connected before launch never emits a
+  connect notification: the preview retries attach every frame until one appears, then lets
+  the notifications own attach/disconnect. Left/right sticks are not mapped.
+- Remaining gaps: no hover, no multi-touch or gesture handling, no keyboard/IME, no touch
+  gestures such as long press or swipe, no left-stick navigation, and no in-library button
+  rebinding (`set_gamepad_type` only changes hint labels).
 
 ### 8.5 Pointer/touch contracts (implemented)
 
@@ -216,7 +227,14 @@ contract; the stack is Phase 3, and no new manual restores should be added.
 
 - Public structs are append-only: new fields go at the end, `struct_size` records the host's
   struct, and hosts rebuild against a new header.
+- Runtime chrome control is added by appending function pointers to `velum_api_t`
+  (`set_gamepad_type`, `set_strings`), not by growing `velum_config_t`; `VELUM_API_VERSION`
+  stays 1. `set_strings` itself treats a short incoming struct as "not provided" instead of
+  reading past it.
 - Known gap: `velum_strings()` falls back wholesale when `struct_size` is smaller than the current
   struct, so an old host loses every localized string rather than only the appended field.
   Per-field fallback is the target.
+- Known issue: `ctx_create` copies the whole config (`c->cfg = *cfg`) without consulting
+  `cfg->struct_size`, so a host built against an older, shorter `velum_config_t` is read past its
+  end. The new chrome API deliberately avoids adding fields to that struct.
 - Internal structs (context, hit zones, draw commands) never appear in `include/velum.h`.

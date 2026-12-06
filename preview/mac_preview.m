@@ -13,6 +13,7 @@
 #import <ImageIO/ImageIO.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <CoreVideo/CoreVideo.h>
+#import <GameController/GameController.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -464,8 +465,123 @@ typedef struct {
     const char *case_name;
     int toast;
     int long_labels;
+    const char *pad_type;   /* auto | generic | xbox | playstation | switch: labels only */
+    int pad_debug;
     int w, h;
 } opts_t;
+
+/* ---------------------------------------------------------------------------------------------
+ * Controller family and chrome labels
+ * ------------------------------------------------------------------------------------------- */
+
+typedef enum pad_family_t {
+    PAD_FAMILY_NONE = 0,
+    PAD_FAMILY_GENERIC,
+    PAD_FAMILY_XBOX,
+    PAD_FAMILY_PLAYSTATION,
+    PAD_FAMILY_SWITCH
+} pad_family_t;
+
+static const char *pad_family_name(pad_family_t f) {
+    switch (f) {
+        case PAD_FAMILY_XBOX:        return "xbox";
+        case PAD_FAMILY_PLAYSTATION: return "playstation";
+        case PAD_FAMILY_SWITCH:      return "switch";
+        case PAD_FAMILY_GENERIC:     return "generic";
+        default:                     return "none";
+    }
+}
+
+static const char *label_type_name(velum_gamepad_type_t t) {
+    switch (t) {
+        case VELUM_GAMEPAD_XBOX:        return "xbox";
+        case VELUM_GAMEPAD_PLAYSTATION: return "playstation";
+        case VELUM_GAMEPAD_SWITCH:      return "switch";
+        default:                        return "generic";
+    }
+}
+
+static velum_gamepad_type_t label_type_for_family(pad_family_t f) {
+    switch (f) {
+        case PAD_FAMILY_XBOX:        return VELUM_GAMEPAD_XBOX;
+        case PAD_FAMILY_PLAYSTATION: return VELUM_GAMEPAD_PLAYSTATION;
+        case PAD_FAMILY_SWITCH:      return VELUM_GAMEPAD_SWITCH;
+        default:                     return VELUM_GAMEPAD_GENERIC;
+    }
+}
+
+/* Position semantics: the bottom face button is confirm, the right one back, the left one
+ * reset. The printed glyph follows the physical label on that spot. */
+static const char *const k_hints_zh[4][4] = {
+    { "A  选择", "B  返回", "X  重置", "L1 / R1  分类" },   /* GENERIC */
+    { "A  选择", "B  返回", "X  重置", "LB / RB  分类" },   /* XBOX */
+    { "✕  选择", "○  返回", "□  重置", "L1 / R1  分类" },   /* PLAYSTATION */
+    { "B  选择", "A  返回", "Y  重置", "L / R  分类" }      /* SWITCH */
+};
+
+static const char *const k_hints_de[4][4] = {
+    { "A  Auswählen", "B  Zurück", "X  Zurücksetzen", "L1 / R1  Kategorie" },
+    { "A  Auswählen", "B  Zurück", "X  Zurücksetzen", "LB / RB  Kategorie" },
+    { "✕  Auswählen", "○  Zurück", "□  Zurücksetzen", "L1 / R1  Kategorie" },
+    { "B  Auswählen", "A  Zurück", "Y  Zurücksetzen", "L / R  Kategorie" }
+};
+
+/* Build the whole localized chrome for one language and family. English is never built here:
+ * leaving the hint fields NULL lets the library supply the family default itself. */
+static void compose_strings(int zh, int de, velum_gamepad_type_t type, velum_strings_t *s) {
+    VELUM_INIT_STRUCT(s);
+    int idx = ((int)type >= 0 && (int)type <= 3) ? (int)type : 0;
+    if (zh) {
+        s->hint_select = k_hints_zh[idx][0];
+        s->hint_back = k_hints_zh[idx][1];
+        s->hint_reset = k_hints_zh[idx][2];
+        s->hint_category = k_hints_zh[idx][3];
+        s->cancel = "取消";
+        s->confirm = "确认";
+        s->restart_badge = "需重启";
+        s->settings_title = "设置";
+        s->confirm_title = "确认";
+        s->reset_to_default = "已重置为默认值";
+        s->hint_page = "← / →  翻页";
+    } else if (de) {
+        s->hint_select = k_hints_de[idx][0];
+        s->hint_back = k_hints_de[idx][1];
+        s->hint_reset = k_hints_de[idx][2];
+        s->hint_category = k_hints_de[idx][3];
+        s->cancel = "Abbrechen";
+        s->confirm = "Bestätigen";
+        s->restart_badge = "NEUSTART";
+        s->settings_title = "Einstellungen";
+        s->reset_to_default = "Auf Standard zurückgesetzt";
+        s->hint_page = "← / →  Seite";
+    }
+}
+
+/* Push the family labels and locale strings into an open context. The two setters are
+ * idempotent and each asks for at most one extra frame. */
+static void apply_chrome(const velum_api_t *api, velum_context_t *ui, int zh, int de,
+                         velum_gamepad_type_t type) {
+    if (!api || !ui) return;
+    if (zh || de) {
+        velum_strings_t s;
+        compose_strings(zh, de, type, &s);
+        api->set_strings(ui, &s);
+    } else {
+        api->set_strings(ui, NULL);
+    }
+    api->set_gamepad_type(ui, type);
+}
+
+/* 1 = explicit, 0 = auto, -1 = unknown. */
+static int parse_label_type(const char *name, velum_gamepad_type_t *out) {
+    if (!name || !*name || !strcmp(name, "auto")) return 0;
+    if (!strcmp(name, "generic"))     { *out = VELUM_GAMEPAD_GENERIC; return 1; }
+    if (!strcmp(name, "xbox"))        { *out = VELUM_GAMEPAD_XBOX; return 1; }
+    if (!strcmp(name, "playstation")) { *out = VELUM_GAMEPAD_PLAYSTATION; return 1; }
+    if (!strcmp(name, "ps"))          { *out = VELUM_GAMEPAD_PLAYSTATION; return 1; }
+    if (!strcmp(name, "switch"))      { *out = VELUM_GAMEPAD_SWITCH; return 1; }
+    return -1;
+}
 
 /* One press + release, each with its own frame, so the core drains both transitions. */
 static void press_btn(const velum_api_t *api, velum_context_t *ui, int64_t *now, uint32_t btn) {
@@ -581,34 +697,14 @@ static int run_headless(const opts_t *o) {
         cfg.user_scale = 0;
         cfg.locale = o->zh ? "zh-Hans" : "en";
         VELUM_INIT_STRUCT(&cfg.strings);
-        if (o->zh) {
-            cfg.strings.hint_select   = "A  选择";
-            cfg.strings.hint_back     = "B  返回";
-            cfg.strings.hint_reset    = "X  重置";
-            cfg.strings.hint_category = "L1 / R1  分类";
-            cfg.strings.cancel        = "取消";
-            cfg.strings.confirm       = "确认";
-            cfg.strings.restart_badge = "需重启";
-            cfg.strings.settings_title = "设置";
-            cfg.strings.confirm_title  = "确认";
-            cfg.strings.reset_to_default = "已重置为默认值";
-            cfg.strings.hint_page     = "← / →  翻页";
-        } else if (o->long_labels) {
-            cfg.strings.hint_select   = "A  Auswählen";
-            cfg.strings.hint_back     = "B  Zurück";
-            cfg.strings.hint_reset    = "X  Zurücksetzen";
-            cfg.strings.hint_category = "L1 / R1  Kategorie";
-            cfg.strings.cancel        = "Abbrechen";
-            cfg.strings.confirm       = "Bestätigen";
-            cfg.strings.restart_badge = "NEUSTART";
-            cfg.strings.settings_title = "Einstellungen";
-            cfg.strings.reset_to_default = "Auf Standard zurückgesetzt";
-            cfg.strings.hint_page     = "← / →  Seite";
-        }
+
+        velum_gamepad_type_t label_type = VELUM_GAMEPAD_GENERIC;
+        if (o->pad_type) (void)parse_label_type(o->pad_type, &label_type);
 
         const velum_api_t *api = velum_get_api(VELUM_API_VERSION);
         velum_context_t *ui = api->create(&cfg);
         if (!ui) { fprintf(stderr, "velum preview: context creation failed\n"); return 1; }
+        apply_chrome(api, ui, o->zh, o->long_labels, label_type);
         api->set_schema(ui, &g_schema);
 
         int W = o->w, H = o->h;
@@ -731,7 +827,20 @@ static velum_layout_preset_t g_layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
 static id<MTLCommandQueue> g_q;
 static id<MTLTexture> g_game;
 static float g_dpr = 1.0f;
-static uint32_t g_btn = 0;
+static uint32_t g_btn = 0;         /* keyboard-held semantic bits */
+static uint32_t g_pad_bits = 0;    /* controller-held semantic bits (main thread only) */
+static uint32_t g_pad_legacy_bits = 0;  /* what the extendedGamepad profile reported */
+static uint32_t g_pad_live_bits = 0;    /* what GCControllerLiveInput reported (macOS 14+) */
+static int g_pad_live_in = 0;           /* live input object was present this frame */
+static int g_de = 0;               /* German chrome, like --long */
+static int g_pad_debug = 0;
+static velum_gamepad_type_t g_label_type = VELUM_GAMEPAD_GENERIC;
+static int g_label_override_on = 0;
+static velum_gamepad_type_t g_label_override = VELUM_GAMEPAD_GENERIC;
+static GCController *g_pad_ctl = NULL;   /* the framework owns controllers; cleared on disconnect */
+static pad_family_t g_pad_family = PAD_FAMILY_NONE;
+static int g_lt_down = 0, g_rt_down = 0;  /* trigger hysteresis state */
+static char g_pad_debug_last[320];
 static int64_t g_now = 0;          /* monotonic ns used by input and the case runner */
 static uint32_t g_rev = 1;
 static NSWindow *g_win;
@@ -750,9 +859,12 @@ static uint32_t g_tb_numer = 1, g_tb_denom = 1;
 static _Atomic(uint64_t) g_latest_host;
 static _Atomic(int) g_frame_queued;
 
-static void push_buttons(uint32_t b) {
+/* Keyboard and controller are merged with OR and submitted once per frame, so one source can
+ * never erase the other. A disconnect submits the reduced state immediately. */
+static void submit_input(void) {
+    if (!g_api || !g_ui) return;
     velum_gamepad_t p; VELUM_INIT_STRUCT(&p);
-    p.buttons = b;
+    p.buttons = g_btn | g_pad_bits;
     g_api->submit_gamepad(g_ui, &p, g_now);
 }
 
@@ -795,10 +907,14 @@ static int64_t interactive_time(uint64_t host) {
     return g_epoch_ns + (int64_t)ns;
 }
 
+static void pad_poll(void);   /* retries discovery; defined with the pad helpers below */
+
 /* Runs on the main thread from a display-link frame (coalesced to at most one pending task). */
 static void frame_on_main(uint64_t host) {
     if (g_shutting_down || !g_win || !g_ui || !g_metal_layer) return;
     g_now = interactive_time(host);
+    pad_poll();
+    submit_input();
     int32_t want = g_api->want_frame(g_ui, g_now);
     if (g_quit_after_close && g_api->lifecycle(g_ui) == VELUM_STATE_CLOSED) {
         /* The close spring has finished and the menu is gone: shut down through AppKit so the
@@ -826,6 +942,234 @@ static CVReturn display_link_cb(CVDisplayLinkRef link, const CVTimeStamp *inNow,
         });
     }
     return kCVReturnSuccess;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Real controller input (GameController.framework)
+ *
+ * Every handler runs on the main queue, where the frame loop also runs, so the held state is a
+ * plain global. Nothing here touches the context directly: the frame loop submits the merged
+ * keyboard+controller state once per frame.
+ * ------------------------------------------------------------------------------------------- */
+
+static void update_window_title(void) {
+    if (!g_win) return;
+    [g_win setTitle:[NSString stringWithFormat:
+        @"VelumUI — preview · WASD/Enter · [ ] page · %s", label_type_name(g_label_type)]];
+}
+
+static void apply_interactive_chrome(void) {
+    apply_chrome(g_api, g_ui, g_zh, g_de, g_label_type);
+    update_window_title();
+}
+
+static pad_family_t family_for_controller(GCController *ctl) {
+    if (!ctl) return PAD_FAMILY_NONE;
+    GCExtendedGamepad *p = ctl.extendedGamepad;
+
+    /* The profile subclass is the most reliable family signal on macOS 11+. */
+    if (@available(macOS 11.0, *)) {
+        if ([p isKindOfClass:[GCXboxGamepad class]]) return PAD_FAMILY_XBOX;
+        if ([p isKindOfClass:[GCDualShockGamepad class]]) return PAD_FAMILY_PLAYSTATION;
+    }
+    if (@available(macOS 11.3, *)) {
+        if ([p isKindOfClass:[GCDualSenseGamepad class]]) return PAD_FAMILY_PLAYSTATION;
+    }
+    /* Product categories do not exist before 12.0 and never name a Switch controller. */
+    if (@available(macOS 12.0, *)) {
+        NSString *pc = ctl.productCategory;
+        if ([pc isEqualToString:GCProductCategoryXboxOne]) return PAD_FAMILY_XBOX;
+        if ([pc isEqualToString:GCProductCategoryDualShock4] ||
+            [pc isEqualToString:GCProductCategoryDualSense]) return PAD_FAMILY_PLAYSTATION;
+    }
+    NSString *vendor = ctl.vendorName;
+    if (vendor.length) {
+        NSString *v = [vendor lowercaseString];
+        if ([v containsString:@"nintendo"] || [v containsString:@"switch"] ||
+            [v containsString:@"joy-con"] || [v containsString:@"pro controller"])
+            return PAD_FAMILY_SWITCH;
+        if ([v containsString:@"xbox"]) return PAD_FAMILY_XBOX;
+        if ([v containsString:@"dualsense"] || [v containsString:@"dualshock"] ||
+            [v containsString:@"playstation"] || [v containsString:@"sony"])
+            return PAD_FAMILY_PLAYSTATION;
+    }
+    return PAD_FAMILY_GENERIC;
+}
+
+/* Only prints when the formatted state actually changes, so an idle pad is silent. */
+static void pad_debug_state(const char *note) {
+    if (!g_pad_debug) return;
+    GCExtendedGamepad *p = g_pad_ctl.extendedGamepad;
+    char buf[sizeof g_pad_debug_last];
+    snprintf(buf, sizeof buf,
+             "%s vendor=%s family=%s label=%s bits=0x%x legacy=0x%x live=0x%x livein=%d "
+             "lt=%.2f rt=%.2f lx=%.2f ly=%.2f opt=%.2f",
+             note,
+             g_pad_ctl.vendorName ? [g_pad_ctl.vendorName UTF8String] : "-",
+             pad_family_name(g_pad_family), label_type_name(g_label_type), g_pad_bits,
+             g_pad_legacy_bits, g_pad_live_bits, g_pad_live_in,
+             p ? p.leftTrigger.value : 0.0f, p ? p.rightTrigger.value : 0.0f,
+             p ? p.leftThumbstick.xAxis.value : 0.0f,
+             p ? p.leftThumbstick.yAxis.value : 0.0f,
+             p && p.buttonOptions ? p.buttonOptions.value : 0.0f);
+    if (strcmp(buf, g_pad_debug_last) == 0) return;
+    snprintf(g_pad_debug_last, sizeof g_pad_debug_last, "%s", buf);
+    printf("pad: %s\n", buf);
+    fflush(stdout);
+}
+
+/* Re-read the whole input state on the main queue. Physical to semantic mapping is the host's
+ * job; Switch prints A on the right and B at the bottom, so that pair (and X/Y) swaps.
+ * Left/right sticks are deliberately not mapped: the core has no stick navigation yet.
+ *
+ * Two paths are read and OR-ed. The legacy extendedGamepad profile is what older macOS exposes,
+ * but for some HID-emulated pads (e.g. Stadia appearing as a synthetic Xbox controller) that
+ * compatibility shell never updates. macOS 14's GCControllerLiveInput reads the real HID state,
+ * so prefer it whenever it exists. */
+static void pad_recompute(void) {
+    uint32_t legacy_bits = 0;
+    float lt_legacy = 0.0f, rt_legacy = 0.0f;
+
+    GCExtendedGamepad *p = g_pad_ctl.extendedGamepad;
+    if (p) {
+        int sw = (g_pad_family == PAD_FAMILY_SWITCH);
+        if (p.buttonA.isPressed) legacy_bits |= sw ? VELUM_BTN_B : VELUM_BTN_A;
+        if (p.buttonB.isPressed) legacy_bits |= sw ? VELUM_BTN_A : VELUM_BTN_B;
+        if (p.buttonX.isPressed) legacy_bits |= sw ? VELUM_BTN_Y : VELUM_BTN_X;
+        if (p.buttonY.isPressed) legacy_bits |= sw ? VELUM_BTN_X : VELUM_BTN_Y;
+        if (p.leftShoulder.isPressed) legacy_bits |= VELUM_BTN_L1;
+        if (p.rightShoulder.isPressed) legacy_bits |= VELUM_BTN_R1;
+        if (p.dpad.up.isPressed) legacy_bits |= VELUM_BTN_UP;
+        if (p.dpad.down.isPressed) legacy_bits |= VELUM_BTN_DOWN;
+        if (p.dpad.left.isPressed) legacy_bits |= VELUM_BTN_LEFT;
+        if (p.dpad.right.isPressed) legacy_bits |= VELUM_BTN_RIGHT;
+        if (p.buttonMenu.isPressed) legacy_bits |= VELUM_BTN_MENU;
+        lt_legacy = p.leftTrigger.value;
+        rt_legacy = p.rightTrigger.value;
+    }
+
+    uint32_t live_bits = 0;
+    float lt_live = 0.0f, rt_live = 0.0f;
+    int live_in = 0;
+    if (@available(macOS 14.0, *)) {
+        GCControllerLiveInput *in = g_pad_ctl.input;
+        if (in) {
+            live_in = 1;
+            int sw = (g_pad_family == PAD_FAMILY_SWITCH);
+            if (in.buttons[GCInputButtonA].pressedInput.pressed)
+                live_bits |= sw ? VELUM_BTN_B : VELUM_BTN_A;
+            if (in.buttons[GCInputButtonB].pressedInput.pressed)
+                live_bits |= sw ? VELUM_BTN_A : VELUM_BTN_B;
+            if (in.buttons[GCInputButtonX].pressedInput.pressed)
+                live_bits |= sw ? VELUM_BTN_Y : VELUM_BTN_X;
+            if (in.buttons[GCInputButtonY].pressedInput.pressed)
+                live_bits |= sw ? VELUM_BTN_X : VELUM_BTN_Y;
+            if (in.buttons[GCInputLeftShoulder].pressedInput.pressed) live_bits |= VELUM_BTN_L1;
+            if (in.buttons[GCInputRightShoulder].pressedInput.pressed) live_bits |= VELUM_BTN_R1;
+            if (in.buttons[GCInputButtonMenu].pressedInput.pressed) live_bits |= VELUM_BTN_MENU;
+            lt_live = in.buttons[GCInputLeftTrigger].pressedInput.value;
+            rt_live = in.buttons[GCInputRightTrigger].pressedInput.value;
+
+            id<GCDirectionPadElement> dp = in.dpads[GCInputDirectionPad];
+            if (dp) {
+                if (dp.up.pressed) live_bits |= VELUM_BTN_UP;
+                if (dp.down.pressed) live_bits |= VELUM_BTN_DOWN;
+                if (dp.left.pressed) live_bits |= VELUM_BTN_LEFT;
+                if (dp.right.pressed) live_bits |= VELUM_BTN_RIGHT;
+            }
+        }
+    }
+
+    g_pad_legacy_bits = legacy_bits;
+    g_pad_live_bits = live_bits;
+    g_pad_live_in = live_in;
+
+    uint32_t bits = legacy_bits | live_bits;
+    float lt_val = lt_legacy > lt_live ? lt_legacy : lt_live;
+    float rt_val = rt_legacy > rt_live ? rt_legacy : rt_live;
+
+    /* Analog triggers: press at 0.50, release at 0.35. */
+    if (lt_val >= (g_lt_down ? 0.35f : 0.50f)) {
+        g_lt_down = 1; bits |= VELUM_BTN_L2;
+    } else {
+        g_lt_down = 0;
+    }
+    if (rt_val >= (g_rt_down ? 0.35f : 0.50f)) {
+        g_rt_down = 1; bits |= VELUM_BTN_R2;
+    } else {
+        g_rt_down = 0;
+    }
+    g_pad_bits = bits;
+    pad_debug_state("input");
+}
+
+static void pad_attach(GCController *ctl) {
+    if (!ctl) {
+        g_pad_bits = g_pad_legacy_bits = g_pad_live_bits = 0;
+        g_pad_live_in = 0;
+        g_lt_down = g_rt_down = 0;
+    }
+    if (g_pad_ctl != ctl) {
+        if (g_pad_ctl.extendedGamepad) g_pad_ctl.extendedGamepad.valueChangedHandler = nil;
+        g_pad_ctl = ctl;
+        g_pad_bits = g_pad_legacy_bits = g_pad_live_bits = 0;
+        g_pad_live_in = 0;
+        g_lt_down = g_rt_down = 0;
+    }
+    g_pad_family = ctl ? family_for_controller(ctl) : PAD_FAMILY_NONE;
+    g_label_type = g_label_override_on ? g_label_override : label_type_for_family(g_pad_family);
+
+    if (ctl) {
+        ctl.handlerQueue = dispatch_get_main_queue();
+        GCExtendedGamepad *p = ctl.extendedGamepad;
+        if (p) {
+            p.valueChangedHandler = ^(GCExtendedGamepad *gp, GCControllerElement *el) {
+                (void)gp; (void)el;
+                pad_recompute();
+            };
+        }
+    }
+
+    apply_interactive_chrome();
+    if (g_pad_debug) {
+        if (!ctl) {
+            printf("pad: disconnected family=none label=%s\n", label_type_name(g_label_type));
+            fflush(stdout);
+            g_pad_debug_last[0] = 0;
+        } else {
+            NSString *pc = nil;
+            if (@available(macOS 10.15, *)) pc = ctl.productCategory;
+            printf("pad: connected vendor=%s category=%s family=%s label=%s\n",
+                   ctl.vendorName ? [ctl.vendorName UTF8String] : "-",
+                   pc.length ? [pc UTF8String] : "-",
+                   pad_family_name(g_pad_family), label_type_name(g_label_type));
+            g_pad_debug_last[0] = 0;
+            pad_debug_state("state");
+        }
+    }
+    submit_input();
+}
+
+static GCController *pad_pick_controller(void) {
+    GCController *ctl = nil;
+    if (@available(macOS 11.0, *)) ctl = GCController.current;
+    if (!ctl) {
+        NSArray<GCController *> *all = [GCController controllers];
+        if (all.count) ctl = all.firstObject;
+    }
+    return ctl;
+}
+
+/* GameController populates its controller array asynchronously after the run loop starts. A
+ * pad connected before launch never emits a connect notification, so keep checking until one
+ * appears; afterwards the notifications own attach/disconnect and we only refresh the held
+ * state (which also covers a missed valueChangedHandler). */
+static void pad_poll(void) {
+    if (!g_pad_ctl) {
+        GCController *ctl = pad_pick_controller();
+        if (ctl) { pad_attach(ctl); return; }
+    }
+    if (g_pad_ctl) pad_recompute();
 }
 
 @implementation VelumView
@@ -869,13 +1213,13 @@ static CVReturn display_link_cb(CVDisplayLinkRef link, const CVTimeStamp *inNow,
             cfg.be.mtl.device = (void *)g_dev;
             g_ui = g_api->create(&cfg);
             g_api->set_schema(g_ui, &g_schema);
+            apply_interactive_chrome();   /* the new context starts at GENERIC with no strings */
             g_api->open(g_ui, g_now);
             return;
         }
         default: return;
     }
     g_btn |= bit;
-    push_buttons(g_btn);
     printf("buttons 0x%x state %d\n", g_btn, (int)g_api->lifecycle(g_ui));
 }
 - (void)keyUp:(NSEvent *)e {
@@ -899,7 +1243,6 @@ static CVReturn display_link_cb(CVDisplayLinkRef link, const CVTimeStamp *inNow,
         default: return;
     }
     g_btn &= ~bit;
-    push_buttons(g_btn);
 }
 - (void)mouseDown:(NSEvent *)e {
     NSPoint p = [self convertPoint:e.locationInWindow fromView:nil];
@@ -982,6 +1325,7 @@ static CVReturn display_link_cb(CVDisplayLinkRef link, const CVTimeStamp *inNow,
     g_api = velum_get_api(VELUM_API_VERSION);
     g_ui = g_api->create(&cfg);
     g_api->set_schema(g_ui, &g_schema);
+    apply_interactive_chrome();
 
     g_now = 1000000000ll;
     g_api->open(g_ui, g_now);
@@ -992,6 +1336,22 @@ static CVReturn display_link_cb(CVDisplayLinkRef link, const CVTimeStamp *inNow,
         settle_frames(g_api, g_ui, &g_now, 120);
         run_case(g_api, g_ui, &g_now, g_case);
     }
+
+    /* Real controllers: one main-queue handler per profile, and the most recently used pad
+     * wins. Notifications may arrive before the app has finished launching, so also pick up
+     * whatever is already paired. */
+    NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+    [nc addObserver:self selector:@selector(gamepadConnected:)
+               name:GCControllerDidConnectNotification object:nil];
+    [nc addObserver:self selector:@selector(gamepadDisconnected:)
+               name:GCControllerDidDisconnectNotification object:nil];
+    if (@available(macOS 11.0, *)) {
+        [nc addObserver:self selector:@selector(gamepadBecameCurrent:)
+                   name:GCControllerDidBecomeCurrentNotification object:nil];
+    }
+    /* Keep receiving pad input while the previewer is not frontmost (11.3 defaults this off). */
+    if (@available(macOS 11.3, *)) GCController.shouldMonitorBackgroundEvents = YES;
+    pad_attach(pad_pick_controller());   /* may be nil until the run loop runs; pad_poll retries */
 
     mach_timebase_info_data_t tb;
     mach_timebase_info(&tb);
@@ -1031,6 +1391,40 @@ static CVReturn display_link_cb(CVDisplayLinkRef link, const CVTimeStamp *inNow,
     }
     fflush(stdout);
 }
+/* GameController handlers are main-queue, and these notifications are normally posted there
+ * too; hop explicitly so the held state is never touched from another thread. */
+- (void)gamepadConnected:(NSNotification *)n {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self gamepadConnected:n]; });
+        return;
+    }
+    (void)n;
+    pad_attach(pad_pick_controller());
+}
+
+- (void)gamepadBecameCurrent:(NSNotification *)n {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self gamepadBecameCurrent:n]; });
+        return;
+    }
+    GCController *ctl = (GCController *)n.object;
+    if (ctl) pad_attach(ctl);
+}
+
+- (void)gamepadDisconnected:(NSNotification *)n {
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self gamepadDisconnected:n]; });
+        return;
+    }
+    GCController *gone = (GCController *)n.object;
+    if (gone != g_pad_ctl) return;
+    if (gone.extendedGamepad) gone.extendedGamepad.valueChangedHandler = nil;
+    g_pad_ctl = NULL;
+    GCController *next = pad_pick_controller();
+    if (next == gone) next = nil;
+    pad_attach(next);   /* clears the held bits and submits the release immediately */
+}
+
 - (BOOL)windowShouldClose:(NSWindow *)w {
     (void)w;
     if (!g_ui) return YES;
@@ -1074,6 +1468,7 @@ int main(int argc, char **argv) {
     o.preset = "drawer";
     o.theme = "obsidian";
     o.srgb = 1;
+    o.pad_type = "auto";
     o.w = 2400;
     o.h = 1080;
 
@@ -1099,6 +1494,9 @@ int main(int argc, char **argv) {
         }
         else if (!strcmp(argv[i], "--toast")) o.toast = 1;
         else if (!strcmp(argv[i], "--long")) o.long_labels = 1;
+        else if ((!strcmp(argv[i], "--pad-type") || !strcmp(argv[i], "--type")) &&
+                 i + 1 < argc) o.pad_type = argv[++i];
+        else if (!strcmp(argv[i], "--pad-debug")) o.pad_debug = 1;
         else if (!strcmp(argv[i], "--flat") && i + 1 < argc) g_flat_background = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) {
             char *s = argv[++i];
@@ -1111,6 +1509,8 @@ int main(int argc, char **argv) {
                    "options: --preset drawer|card --theme obsidian|slate --lang en|zh "
                    "--srgb 0|1 --modal --dropdown --paged --changed --stepper "
                    "--stepper-last --long-segmented --toast --long --size WxH\n"
+                   "  --pad-type auto|generic|xbox|playstation|switch  hint labels only\n"
+                   "  --pad-debug print controller connection, buttons, triggers and sticks\n"
                    "  --edge      append the Edge cases page (index 5)\n"
                    "  --case NAME imply --edge and jump straight to that scenario "
                    "(interactive window and headless snapshot alike)\n"
@@ -1133,11 +1533,28 @@ int main(int argc, char **argv) {
         return 2;
     }
 
+    velum_gamepad_type_t label_type = VELUM_GAMEPAD_GENERIC;
+    int label_mode = parse_label_type(o.pad_type, &label_type);
+    if (label_mode < 0) {
+        fprintf(stderr, "velum preview: unknown --pad-type '%s' "
+                        "(auto|generic|xbox|playstation|switch)\n", o.pad_type);
+        return 2;
+    }
+
     if (headless) return run_headless(&o);
 
     @autoreleasepool {
         g_case = o.case_name;
         g_edge = (o.edge || o.case_name != NULL) ? 1 : 0;
+        g_zh = o.zh;
+        g_de = o.long_labels;
+        if (o.long_labels) g_long_labels = "Bildwiederholungsrate und vertikale Synchronisation";
+        g_pad_debug = o.pad_debug;
+        if (label_mode == 1) {
+            g_label_override_on = 1;
+            g_label_override = label_type;
+            g_label_type = label_type;
+        }
         build_schema();
         printf("velum preview: keys  WASD/arrows move, Enter select, Esc back, R reset, "
                "Q/E category, [ ] page, M close, Tab theme, T layout%s%s\n",

@@ -211,7 +211,8 @@ Shadows are analytic: a Gaussian of `shadow_blur` evaluated from the SDF, not a 
 - Drawer is inset `24 dp` from the top/left/bottom safe insets; width `440 dp`.
 - Category rail: `56 dp`, pill indicator `3 dp` wide, accent colored, spring-followed.
 - Rows: `56 dp` tall, `8 dp` vertical gap, focus pill fills the row.
-- Button hint bar: bottom, `type_caption`, `text_secondary`, gamepad face-button glyphs in `accent`.
+- Button hint bar: bottom, `type_caption`, `text_secondary` for the whole line, glyphs included.
+  There is no separate glyph layer and no accent emphasis in the hint bar.
 
 ### `VELUM_LAYOUT_CARD_CENTER` (Switch Settings)
 
@@ -323,6 +324,21 @@ CLOSED ──open()──▶ OPENING ──spring settled──▶ OPEN
 `A` confirm · `B` back · `X` reset to default · `Y` secondary · `L1/R1` category ·
 `L2/R2` page · `Menu` toggle.
 
+The host maps its physical buttons to these semantic bits; the library never reads a physical
+layout. `set_gamepad_type` only changes the hint-bar *labels*, never the semantics:
+
+| Type | Select | Back | Reset | Category | Page |
+|---|---|---|---|---|---|
+| `GENERIC` | `A  Select` | `B  Back` | `X  Reset` | `L1 / R1  Category` | `← / →  Page` |
+| `XBOX` | `A  Select` | `B  Back` | `X  Reset` | `LB / RB  Category` | `← / →  Page` |
+| `PLAYSTATION` | `✕  Select` | `○  Back` | `□  Reset` | `L1 / R1  Category` | `← / →  Page` |
+| `SWITCH` | `B  Select` | `A  Back` | `Y  Reset` | `L / R  Category` | `← / →  Page` |
+
+The labels follow position semantics: the bottom face button is always confirm, the right one
+back and the left one reset. Xbox and PlayStation print different marks on those positions;
+Switch prints B/A/Y because that is what is moulded on the bottom/right/left buttons. A host may
+still override any hint string through `velum_strings_t`, which wins over the family default.
+
 Pointer/touch is implemented and shares these semantic actions. A press locates, a release on the
 same target activates, a drag or a target mismatch cancels. Hover is not implemented.
 
@@ -330,7 +346,7 @@ same target activates, a drag or a target mismatch cancels. Hover is not impleme
 
 | Input | Effect |
 |---|---|
-| `Up` / `Down`, left stick Y | move focus to previous/next **visible** item, with repeat |
+| `Up` / `Down` | move focus to previous/next **visible** item, with repeat |
 | `Left` / `Right` | adjust the focused item (`SWITCH` toggles, `SEGMENTED`/`DROPDOWN` step, `SLIDER` steps by `step_f`, `PAGED_LIST` pages) |
 | `A` | `ROW` with confirm → push modal; `ROW` without → fire action; `DROPDOWN`/`PAGED_LIST` → push overlay; a `SEGMENTED` row drawn as a stepper → push overlay; a full pill strip → no-op |
 | `B` | at root → request close; with a non-root page → no-op (there is no page stack in v1) |
@@ -339,6 +355,11 @@ same target activates, a drag or a target mismatch cancels. Hover is not impleme
 | `L1` / `R1` | previous/next category, focus resets to first visible item |
 | `L2` / `R2` | page the focused `PAGED_LIST`, otherwise no-op |
 | `Menu` | request close |
+
+Left-stick navigation is **not implemented**: `velum_gamepad_t` carries `lx/ly/rx/ry`, but the
+core and the previewer do not read them yet. A host that wants stick navigation must quantize
+the axis to the directional bits itself; a core-side deadzone/hysteresis contract is a separate
+design decision.
 
 ### Per widget
 

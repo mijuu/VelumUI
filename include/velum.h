@@ -220,6 +220,16 @@ typedef struct velum_gamepad_t {
     float rx, ry;       /* right stick */
 } velum_gamepad_t;
 
+/* Which controller family the host is describing, used only to label the hint bar
+ * ("A  Select" vs. "B  Select" vs. "✕  Select"). It never changes semantics: the host still
+ * maps its physical buttons to VELUM_BTN_* and the library always treats A as confirm. */
+typedef enum velum_gamepad_type_t {
+    VELUM_GAMEPAD_GENERIC     = 0,
+    VELUM_GAMEPAD_XBOX        = 1,
+    VELUM_GAMEPAD_PLAYSTATION = 2,
+    VELUM_GAMEPAD_SWITCH      = 3
+} velum_gamepad_type_t;
+
 typedef enum velum_pointer_kind_t {
     VELUM_POINTER_DOWN   = 0,
     VELUM_POINTER_MOVE   = 1,
@@ -393,6 +403,19 @@ typedef struct velum_api_t {
     /* Fill `out` with a built-in preset in dp units. A host that wants to build its own theme
      * should start from a preset and override fields, rather than zeroing the struct. */
     void (*theme_preset)(velum_theme_t *out, velum_theme_preset_t preset);
+
+    /* Pick the hint-bar labels for a controller family. Only the chrome text changes: the
+     * physical-to-semantic mapping stays entirely in the host, and A is still confirm. An
+     * out-of-range value selects VELUM_GAMEPAD_GENERIC. Call from the render thread, like
+     * set_theme. */
+    void (*set_gamepad_type)(velum_context_t *ctx, velum_gamepad_type_t type);
+
+    /* Replace the localized chrome at runtime; the context copies the struct but keeps the
+     * host's string pointers, so they must stay alive until the next call. NULL restores the
+     * built-in defaults. A struct_size smaller than the current struct is treated as "not
+     * provided", so an old host never causes an out-of-bounds read. Call from the render
+     * thread, like set_theme. */
+    void (*set_strings)(velum_context_t *ctx, const velum_strings_t *strings);
 } velum_api_t;
 
 /* The only exported symbol needed for dlopen use. Returns NULL for an unknown version. */

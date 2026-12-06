@@ -75,6 +75,9 @@ typedef enum velum_string_kind_t {
 const velum_strings_t *velum_strings(const velum_context_t *c);   /* never NULL */
 const char *velum_str(const velum_context_t *c, velum_string_kind_t kind);
 const char *velum_default_string(velum_string_kind_t kind);
+/* The built-in default for one kind under a controller family; hint kinds vary, the rest is
+ * the GENERIC default. */
+const char *velum_type_string(velum_gamepad_type_t type, velum_string_kind_t kind);
 
 /* ---------------------------------------------------------------------------------------------
  * Hit zones
@@ -200,6 +203,8 @@ struct velum_context_t {
     velum_theme_t theme;
     velum_layout_preset_t layout;
     velum_lifecycle_t state;
+    velum_gamepad_type_t gamepad_type;  /* chrome labels only, never semantics */
+    int32_t chrome_dirty;               /* at least one frame is needed after a chrome swap */
 
     velum_item_t *items;        /* owned flat copy of every page's items */
     velum_page_t *pages;        /* owned; items[i].items points into `items` */

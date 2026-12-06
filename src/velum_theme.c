@@ -256,25 +256,73 @@ const velum_strings_t *velum_strings(const velum_context_t *c) {
                ? &c->cfg.strings : &k_default;
 }
 
-const char *velum_str(const velum_context_t *c, velum_string_kind_t kind) {
-    const velum_strings_t *s = velum_strings(c);
-    const char *v = NULL;
+static const char *string_field(const velum_strings_t *s, velum_string_kind_t kind) {
     switch (kind) {
-        case VELUM_STR_HINT_SELECT:   v = s->hint_select; break;
-        case VELUM_STR_HINT_BACK:     v = s->hint_back; break;
-        case VELUM_STR_HINT_RESET:    v = s->hint_reset; break;
-        case VELUM_STR_HINT_CATEGORY: v = s->hint_category; break;
-        case VELUM_STR_CANCEL:        v = s->cancel; break;
-        case VELUM_STR_CONFIRM:       v = s->confirm; break;
-        case VELUM_STR_RESTART_BADGE: v = s->restart_badge; break;
-        case VELUM_STR_SETTINGS:      v = s->settings_title; break;
-        case VELUM_STR_CONFIRM_TITLE: v = s->confirm_title; break;
-        case VELUM_STR_RESET_TOAST:   v = s->reset_to_default; break;
-        case VELUM_STR_COUNTER_FMT:   v = s->page_counter_format; break;
-        case VELUM_STR_HINT_PAGE:     v = s->hint_page; break;
+        case VELUM_STR_HINT_SELECT:   return s->hint_select;
+        case VELUM_STR_HINT_BACK:     return s->hint_back;
+        case VELUM_STR_HINT_RESET:    return s->hint_reset;
+        case VELUM_STR_HINT_CATEGORY: return s->hint_category;
+        case VELUM_STR_CANCEL:        return s->cancel;
+        case VELUM_STR_CONFIRM:       return s->confirm;
+        case VELUM_STR_RESTART_BADGE: return s->restart_badge;
+        case VELUM_STR_SETTINGS:      return s->settings_title;
+        case VELUM_STR_CONFIRM_TITLE: return s->confirm_title;
+        case VELUM_STR_RESET_TOAST:   return s->reset_to_default;
+        case VELUM_STR_COUNTER_FMT:   return s->page_counter_format;
+        case VELUM_STR_HINT_PAGE:     return s->hint_page;
         case VELUM_STR_COUNT:         break;
     }
-    return (v && *v) ? v : velum_default_string(kind);
+    return NULL;
+}
+
+/* Host string if it fully provided one, otherwise the family default. A host whose strings
+ * struct is incomplete (an old host) is ignored entirely rather than wholesale replaced, so
+ * the family labels still show. */
+const char *velum_str(const velum_context_t *c, velum_string_kind_t kind) {
+    if (c && c->cfg.strings.struct_size >= (uint32_t)sizeof(velum_strings_t)) {
+        const char *v = string_field(&c->cfg.strings, kind);
+        if (v && *v) return v;
+    }
+    return velum_type_string(c ? c->gamepad_type : VELUM_GAMEPAD_GENERIC, kind);
+}
+
+/* Position semantics, not printed labels: the bottom face button is always confirm, the right
+ * one always back, the left one always reset. Switch prints B/A/Y because that is what is
+ * moulded on those physical buttons; PlayStation prints its shapes. */
+const char *velum_type_string(velum_gamepad_type_t type, velum_string_kind_t kind) {
+    switch (kind) {
+        case VELUM_STR_HINT_SELECT:
+            switch (type) {
+                case VELUM_GAMEPAD_XBOX:        return "A  Select";
+                case VELUM_GAMEPAD_PLAYSTATION: return "✕  Select";
+                case VELUM_GAMEPAD_SWITCH:      return "B  Select";
+                default:                        return "A  Select";
+            }
+        case VELUM_STR_HINT_BACK:
+            switch (type) {
+                case VELUM_GAMEPAD_XBOX:        return "B  Back";
+                case VELUM_GAMEPAD_PLAYSTATION: return "○  Back";
+                case VELUM_GAMEPAD_SWITCH:      return "A  Back";
+                default:                        return "B  Back";
+            }
+        case VELUM_STR_HINT_RESET:
+            switch (type) {
+                case VELUM_GAMEPAD_XBOX:        return "X  Reset";
+                case VELUM_GAMEPAD_PLAYSTATION: return "□  Reset";
+                case VELUM_GAMEPAD_SWITCH:      return "Y  Reset";
+                default:                        return "X  Reset";
+            }
+        case VELUM_STR_HINT_CATEGORY:
+            switch (type) {
+                case VELUM_GAMEPAD_XBOX:   return "LB / RB  Category";
+                case VELUM_GAMEPAD_SWITCH: return "L / R  Category";
+                default:                   return "L1 / R1  Category";
+            }
+        case VELUM_STR_HINT_PAGE:
+            return "← / →  Page";
+        default:
+            return velum_default_string(kind);
+    }
 }
 
 const char *velum_default_string(velum_string_kind_t kind) {

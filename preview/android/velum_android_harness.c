@@ -38,11 +38,9 @@ static const velum_api_t *g_api;
 static velum_context_t *g_ui;
 static vk_host *g_vk;
 static uint8_t *g_frame;      /* readback, B8G8R8A8 */
-static uint8_t *g_closed;     /* the frozen frame shown while the menu is closed */
 static int g_w, g_h;
 static int g_theme;
 static int g_pressed;
-static int g_closed_shown;
 
 static int64_t now_ns(void) {
     struct timespec ts;
@@ -103,33 +101,6 @@ static void make_game_frame(uint8_t *px, int w, int h) {
     }
 }
 
-/* Fill the window with the frozen frame, aspect-cover, so a closed menu shows a plausible game
- * frame instead of the last menu pixels. */
-static void build_closed_frame(const uint8_t *game, int gw, int gh) {
-    if (g_closed) free(g_closed);
-    g_closed = (uint8_t *)malloc((size_t)g_w * g_h * 4);
-    if (!g_closed) return;
-    float sx = (float)g_w / (float)gw, sy = (float)g_h / (float)gh;
-    float s = sx > sy ? sx : sy;
-    for (int y = 0; y < g_h; ++y) {
-        int gy = (int)((y - (g_h - gh * s) * 0.5f) / s);
-        if (gy < 0) gy = 0;
-        if (gy >= gh) gy = gh - 1;
-        const uint8_t *row = game + (size_t)gy * gw * 4;
-        uint8_t *d = g_closed + (size_t)y * g_w * 4;
-        for (int x = 0; x < g_w; ++x) {
-            int gx = (int)((x - (g_w - gw * s) * 0.5f) / s);
-            if (gx < 0) gx = 0;
-            if (gx >= gw) gx = gw - 1;
-            const uint8_t *p = row + gx * 4;
-            d[x * 4 + 0] = p[2];   /* RGBA source -> BGRA target */
-            d[x * 4 + 1] = p[1];
-            d[x * 4 + 2] = p[0];
-            d[x * 4 + 3] = 255;
-        }
-    }
-}
-
 static void present(const uint8_t *bgra) {
     if (!g_app || !g_app->window || !bgra) return;
     ANativeWindow_setBuffersGeometry(g_app->window, g_w, g_h, WINDOW_FORMAT_RGBA_8888);
@@ -154,7 +125,6 @@ static void teardown(void) {
     if (g_ui) { g_api->destroy(g_ui); g_ui = NULL; }
     if (g_vk) { vk_host_destroy(g_vk); g_vk = NULL; }
     free(g_frame); g_frame = NULL;
-    free(g_closed); g_closed = NULL;
 }
 
 static int setup(int w, int h) {
@@ -166,7 +136,6 @@ static int setup(int w, int h) {
     uint8_t *game = (uint8_t *)malloc((size_t)gw * gh * 4);
     if (!game) return 0;
     make_game_frame(game, gw, gh);
-    build_closed_frame(game, gw, gh);
     g_vk = vk_host_create(w, h, 1, 1, game, gw, gh);
     free(game);
     if (!g_vk) { LOGI("vk_host_create failed at %dx%d", w, h); return 0; }
@@ -189,7 +158,6 @@ static int setup(int w, int h) {
     g_frame = (uint8_t *)malloc((size_t)w * (size_t)h * 4);
     if (!g_frame) { teardown(); return 0; }
     g_pressed = 0;
-    g_closed_shown = 0;
     LOGI("setup %dx%d theme=%s", w, h, k_names[g_theme]);
     return 1;
 }
@@ -313,11 +281,7 @@ void android_main(struct android_app *app) {
 
         st = g_api->lifecycle(g_ui);
         int64_t now = now_ns();
-        if (st == VELUM_STATE_CLOSED) {
-            if (!g_closed_shown) { present(g_closed); g_closed_shown = 1; }
-            continue;
-        }
-        g_closed_shown = 0;
+        if (st == VELUM_STATE_CLOSED) continue;   /* the last frame is the closed look */
         if (g_api->want_frame(g_ui, now)) draw(now);
     }
     teardown();

@@ -1,6 +1,9 @@
 /* Headless logic tests. No GPU, no window: springs, focus, visibility, overlays and the
  * key-release handshake must all be provable without a display. */
 #include "../src/velum_internal.h"
+/* The Vulkan ABI subset, so the attach-failure test can hand the backend real function-pointer
+ * types instead of casting through void*. Header-only: nothing here links libvulkan. */
+#include "../src/vk/velum_vk_abi.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -3547,6 +3550,96 @@ static void test_padtest_old_gamepad_struct(void) {
     API()->destroy(c);
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* The Vulkan backend must refuse an incomplete host cleanly, not crash on the way out.
+ *
+ * This is the one path that cannot be exercised against a real device in a unit test, and it is
+ * also the path a host takes when it forgets a field: attach runs partway down a 40-entry function
+ * table, hits a NULL, and unwinds through vk_impl_destroy() with half the Destroy* pointers still
+ * unresolved. A segfault there would reach the user as "the menu crashes on startup", so each
+ * stage of that unwind is exercised here. */
+
+static PFN_vkVoidFunction fake_gipa_null(VkInstance i, const char *name) {
+    (void)i; (void)name;
+    return NULL;
+}
+
+static PFN_vkVoidFunction fake_gdpa_partial(VkDevice d, const char *name) {
+    (void)d;
+    if (!name) return NULL;
+    /* Only the very first Create* resolves, so VK_LOAD_DEV fails on the second one and the
+     * cleanup path runs with one entry point set and almost everything else NULL. */
+    if (strcmp(name, "vkCreateBuffer") == 0) return (PFN_vkVoidFunction)fake_gipa_null;
+    return NULL;
+}
+
+static PFN_vkVoidFunction fake_gipa_partial(VkInstance i, const char *name) {
+    (void)i;
+    if (!name) return NULL;
+    if (strcmp(name, "vkGetDeviceProcAddr") == 0) return (PFN_vkVoidFunction)fake_gdpa_partial;
+    if (strcmp(name, "vkGetPhysicalDeviceMemoryProperties") == 0)
+        return (PFN_vkVoidFunction)fake_gipa_null;   /* only resolved, never called */
+    if (strcmp(name, "vkGetPhysicalDeviceFormatProperties") == 0)
+        return (PFN_vkVoidFunction)fake_gipa_null;
+    return NULL;
+}
+
+/* Fills the four handles a Vulkan attach needs, so each case below varies one thing only. */
+static void vk_cfg_with_handles(velum_config_t *cfg, PFN_vkGetInstanceProcAddr gipa) {
+    VELUM_INIT_STRUCT(cfg);
+    cfg->backend = VELUM_BACKEND_VULKAN;
+    cfg->be.vk.instance = (void *)(uintptr_t)1;
+    cfg->be.vk.physical_device = (void *)(uintptr_t)1;
+    cfg->be.vk.device = (void *)(uintptr_t)1;
+    cfg->be.vk.get_instance_proc_addr = (void *)gipa;
+}
+
+static void test_vk_attach_guards(void) {
+    const velum_api_t *api = API();
+
+    /* 1. Nothing provided at all. */
+    {
+        velum_config_t cfg;
+        VELUM_INIT_STRUCT(&cfg);
+        cfg.backend = VELUM_BACKEND_VULKAN;
+        CHECK(api->create(&cfg) == NULL, "a Vulkan config with no handles must be refused");
+    }
+
+    /* 2. Handles present, but the loader resolves nothing. */
+    {
+        velum_config_t cfg;
+        vk_cfg_with_handles(&cfg, fake_gipa_null);
+        CHECK(api->create(&cfg) == NULL,
+              "a Vulkan loader that resolves nothing must be refused");
+    }
+
+    /* 3. A loader that answers the device queries and exactly one entry point, so attach fails
+     *    inside VK_LOAD_DEV with a partly-built table to unwind. */
+    {
+        velum_config_t cfg;
+        vk_cfg_with_handles(&cfg, fake_gipa_partial);
+        CHECK(api->create(&cfg) == NULL,
+              "a half-resolved entry-point table must be refused, not crash on cleanup");
+    }
+
+    /* 4. No get_device_proc_addr, and an instance loader that cannot supply one. */
+    {
+        velum_config_t cfg;
+        vk_cfg_with_handles(&cfg, fake_gipa_null);
+        cfg.be.vk.get_device_proc_addr = NULL;
+        CHECK(api->create(&cfg) == NULL,
+              "a Vulkan config without vkGetDeviceProcAddr must be refused");
+    }
+
+    /* A NULL-backend context must still work afterwards: a failed attach may not leave anything
+     * global behind. */
+    {
+        velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+        CHECK(c != NULL, "a NULL-backend context must still be creatable after failed attaches");
+        if (c) api->destroy(c);
+    }
+}
+
 static void test_dlopen(void) {
     void *h = dlopen("build/libvelum.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!h) {
@@ -5446,6 +5539,7 @@ int main(void) {
     test_on_change_callback();
     test_action_bar();
     test_large_page_viewport_culling();
+    test_vk_attach_guards();
     test_dlopen();
 
     printf("%d checks, %d failed\n", g_checks, g_fail);

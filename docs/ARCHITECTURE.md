@@ -20,7 +20,7 @@ Host game process
        ├─ layout: DRAWER_LEFT / CARD_CENTER, dpi + safe area, hit testing (velum_layout.c)
        ├─ widgets: the closed control set (velum_widgets.c)
        ├─ surfaces: option list, confirm modal, controller test (velum_overlay.c, velum_padtest.c)
-       └─ backends: Metal (in-tree), Vulkan (host function pointers)
+       └─ backends: Metal (in-tree, Objective-C), Vulkan (loader-less, host function pointers)
 ```
 
 ### Why a shared library and not a static archive
@@ -42,6 +42,19 @@ updating it upgrades the menu for every installed game at once.
 and break custom drivers loaded through AdrenoTools or Turnip, which live in a different linker
 namespace. The library also never assumes a swapchain, a surface transform, or a device extension
 beyond what the host reports.
+
+That rules out `<vulkan/vulkan.h>` too — it would drag in the loader's headers and headers invite a
+link. `src/vk/velum_vk_abi.h` is therefore a hand-written Vulkan 1.0 subset: dispatchable handles
+are pointers, non-dispatchable handles are `uint64_t`, every enum is an `int32_t` alias, and the
+`VKAPI_ATTR` / `VKAPI_CALL` macros mirror `vk_platform.h` including the 32-bit ARM
+`pcs("aapcs-vfp")` attribute. `tools/check_vk_abi.py` proves it, by compiling one program against
+that header and one against the real Khronos header and diffing `sizeof` per struct and
+`offsetof`/`sizeof` per field — currently 74 structs and 508 facts.
+
+The same rule shapes the shaders. They are ordinary GLSL in `src/vk/shaders/`, but they are
+compiled ahead of time by `tools/compile_vk_shaders.py` (glslangValidator + spirv-val) into
+`src/vk/velum_vk_spv.h` as `static const uint32_t` arrays. Nothing at runtime needs shaderc, so the
+Android `.so` has no shader compiler, no C++, and no `-lvulkan`.
 
 ## 2. Frame contract
 
@@ -91,6 +104,14 @@ target ──▶ [ composite: dim + vignette + mix(sharp, blurred, open_t) ]
 - The blur is one shot per revision. A 60 fps menu over a frozen frame costs one texture sample
   per glass pixel, not four blur passes.
 - Vignette is computed from normalized UV distance, so it is resolution independent.
+- The chain is implemented twice, from the same MSL/GLSL source pair: Metal in
+  `src/metal/velum_metal.m`, Vulkan in `src/vk/velum_vk.c`. `capture.frag` and `backdrop.frag`
+  derive the game frame's size from `textureSize(uGame, 0)` because `velum_frame_t` carries no
+  backdrop dimensions, which is also what keeps the two backends' aspect math identical.
+- Vulkan specifics worth knowing: the five off-screen passes render `R16G16B16A16_SFLOAT` and the
+  device is probed for colour-attachment + sampled support before attach commits; the blur targets
+  are keyed on `backdrop_revision` and rebuilt on resize; a resize retires the old images for three
+  frames rather than waiting on the device.
 
 ## 4. Text
 
@@ -100,6 +121,34 @@ target ──▶ [ composite: dim + vignette + mix(sharp, blurred, open_t) ]
   directories on Android), so the library ships no CJK font and no large atlas up front.
 - The core measures text through a backend callback; when there is no backend (`VELUM_BACKEND_NULL`)
   it uses a deterministic width estimator so layout and unit tests agree exactly.
+
+### The Vulkan text path
+
+`src/vk/velum_vk_font.c` is one interface with three builds, selected by a single define:
+
+| Build | Used by | Rasterizer |
+|---|---|---|
+| `VELUM_FONT_CORETEXT` | `libvelum.dylib` (macOS preview, MoltenVK snapshots) | CoreText/CoreGraphics, a literal port of `glyph_build()` in `velum_metal.m` |
+| `VELUM_FONT_FREETYPE` | the Android `.so` (`tools/build_android.py --freetype`) | FreeType over a prioritized system-font chain |
+| neither | `libvelum.a` and `build/test_core` | the stub: measures, never draws |
+
+The FreeType branch is not a naive "open one font" fallback. `font_add_selected()` scores each
+candidate file for a family match and a `Regular` style and opens exactly one face per file, so a
+`.ttc` holding a dozen weights cannot fill the face array before the symbol font carrying
+`‹ › ▾ ← → ✕ △ □ ○ ✦` is reached. That bug was real: the first draft added up to eight faces per
+collection, and on macOS `HelveticaNeue.ttc` + `Helvetica.ttc` + `PingFang.ttc` took every slot
+before `Apple Symbols.ttf` was ever opened.
+
+`make snapshot-vk-ft` is the guard. It links a second `libvelum.dylib` whose only difference is
+`-DVELUM_FONT_FREETYPE`, renders the same scenarios, and lets the two PNG sets be compared — which
+is the only honest way to claim the Android text path is right on a machine with no Android device
+attached.
+
+Uploading is staged. `vk_frame_begin` warms every codepoint the frame's text commands can reach
+(including the ellipsis a truncation may append), so all new glyph rows exist before any pass opens;
+they are then drained in one `vkCmdCopyBufferToImage` batch, outside any render pass, on that frame's
+own ring's staging buffer. A glyph that does not fit the 1 MiB ring or the atlas renders at its
+fallback advance and is retried next frame, so text degrades to a wrong width instead of vanishing.
 
 ## 5. Schema
 
@@ -123,9 +172,35 @@ ordering, visibility, focus and editing.
 | macOS / iOS | `VelumUI.xcframework` or `libvelum.dylib` | `dlopen` or link |
 | Linux / Windows | `libvelum.so` / `velum.dll` | as a prebuilt alongside the game |
 
-The Android build (`tools/build_android.py`) compiles only `src/*.c` + `src/vk/` — no host
+The Android build (`tools/build_android.py`) compiles only `src/*.c` + `src/vk/*.c` — no host
 includes, no per-game flags — and emits a single stripped shared object with
-`-fvisibility=hidden` and only `velum_get_api` exported.
+`-fvisibility=hidden` and only `velum_get_api` exported. It refuses `-lvulkan`, `-lc++` and
+`-lstdc++` by scanning its own command line before running it.
+
+### Two frame contracts, one draw list
+
+`velum_frame_t` carries a union, and the two members are not symmetrical:
+
+```c
+f.be.mtl.cmd_buffer / target_texture / backdrop_texture      /* Objective-C objects */
+f.be.vk.cmd_buffer / target_image / target_view / target_format /
+       target_current_layout / target_final_layout / backdrop_image / backdrop_view
+```
+
+The Vulkan side is explicit about layouts because the backend must transition the target itself,
+and because a host may hand it an image that is already in `GENERAL` or
+`COLOR_ATTACHMENT_OPTIMAL`. Two rules make it safe:
+
+1. `cmd_buffer` arrives begun and **outside** any `vkCmdBeginRenderPass` / `vkCmdBeginRendering`.
+   The backend records the atlas upload and the cached blur there, which is illegal inside a pass.
+2. The backend returns the image in `target_final_layout`. Pass `TRANSFER_SRC_OPTIMAL` if you intend
+   to read it back, `PRESENT_SRC_KHR` if it is going straight to a swapchain.
+
+`velum_vk_attach()` returns an error and leaves the context with no backend when the host omits
+`instance`, `physical_device`, `device` or `get_instance_proc_addr` — and the unwind after a
+*partly* resolved entry-point table is NULL-safe on purpose. `test_vk_attach_guards` covers exactly
+that, because it is the failure a host actually hits (one forgotten field) and the one that would
+otherwise be reported as a startup crash.
 
 ## 7. What is deliberately absent
 
@@ -156,6 +231,9 @@ One compilation unit each, all inside the single `libvelum`:
 | `velum_info.c` | the read-only scrollable info modal surface, start to finish | mutate the schema |
 | `velum_theme.c` | colors, text utilities, presets, `struct_size`-safe copies, chrome strings | know geometry |
 | `velum_spring.c` | the damped spring | invent a frame clock anywhere else |
+| `src/metal/velum_metal.m` | the Metal backend: pipelines, blur cache, glyph atlas | be reachable from the core |
+| `src/vk/velum_vk.c` | the Vulkan backend: the same command walk, the same blur cache, both render-pass paths | resolve a `vk*` symbol at link time |
+| `src/vk/velum_vk_font.c` | glyph rasterization (CoreText / FreeType / stub) | know about draw commands or layout |
 
 `src/velum_internal.h` is the shared state and the cross-module contracts;
 `src/velum_draw.h` is layout-private (draw list, zones, widgets, surfaces) and is included only
@@ -195,10 +273,12 @@ actions and is the only writer of page, focus and selection.
 ### 8.3 Clip
 
 Target: every clip push has a matching pop, and the backend keeps a real clip stack so a pop
-restores the previous intersection rather than the whole target. Current gap: the Metal backend
-has one scissor and a pop resets to the full target. The row ticker therefore calls a manual
-`clip_content_push()` after its nested value-window pop. That is a known workaround, not a
-contract; the stack is Phase 3, and no new manual restores should be added.
+restores the previous intersection rather than the whole target. Current gap: **both** backends
+carry one scissor and a pop resets it to the full target (`VELUM_CMD_CLIP` with `h < 0`). The row
+ticker therefore calls a manual `clip_content_push()` after its nested value-window pop. That is a
+known workaround, not a contract; the stack is Phase 3, and no new manual restores should be added.
+The Vulkan backend deliberately reproduces this rather than improving on it: the two renderers must
+emit the same pixels, so a correctness fix here has to land in both at once.
 
 ### 8.4 Input state
 
@@ -292,3 +372,30 @@ contract; the stack is Phase 3, and no new manual restores should be added.
   shipping several ABI-compatible variants of one `.so`.
 - Internal structs (context, hit zones, draw commands, surface ops) never appear in
   `include/velum.h`.
+
+### 8.7 How the two backends are proven equal
+
+The `VELUM_FONT_*` defines above are a rasterizer selection inside one build, not a feature flag:
+the public header, the ABI and the call surface are identical in all three, and a host never knows
+which was linked. That is why they do not contradict 8.6.
+
+The proof that the backends agree is mechanical, not a promise:
+
+| Command | What it shows |
+|---|---|
+| `make test` | logic, hit testing, springs and the attach-failure paths; no GPU, no font framework |
+| `make snapshot` | 36 frames through Metal, in `build/snapshots/` |
+| `make snapshot-vk` | the same scenarios through Vulkan/MoltenVK, in `build/snapshots_vk/` |
+| `make snapshot-vk-ft` | four of them again with FreeType instead of CoreText |
+
+`01_ps5_drawer_zh.png` is rendered twice in the Vulkan set — once with `VK_KHR_dynamic_rendering`
+and once through a classic render pass (`01_ps5_drawer_zh_rp.png`) — because there are two recording
+paths in one backend and they have to agree with each other before either can be compared with
+Metal. The harness itself (`preview/vk_host.[ch]`) is preview-only and never enters `libvelum`: it
+owns the device, the target and a readback buffer, exactly the ~200-line adapter a real host writes.
+
+One environmental hazard is worth recording because it looks exactly like a renderer bug: a
+`libMoltenVK.dylib` copied out of a browser download still has `com.apple.quarantine` set, and
+`dlopen` can block for minutes inside dyld's Gatekeeper check. `preview/vk_host.c` therefore tries
+`/opt/homebrew/lib` and `/usr/local/lib` before the `~/Downloads` copy, and `VELUM_VULKAN_LIB`
+overrides the whole list.

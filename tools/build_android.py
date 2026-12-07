@@ -11,6 +11,7 @@ Usage:
     tools/build_android.py                       # arm64-v8a, API 29
     tools/build_android.py --abi x86_64 --api 31
     tools/build_android.py --ndk /opt/ndk --out out/android
+    tools/build_android.py --freetype /opt/ft-android   # the Android text path
     tools/build_android.py --dry-run             # print the command, build nothing
 """
 
@@ -24,7 +25,8 @@ import subprocess
 import sys
 
 # Sources that make up libvelum.so. The Metal backend is Objective-C and Apple-only;
-# the Vulkan backend is deliberately a loader-less skeleton.
+# the Vulkan backend is loader-less (it resolves every entry point through the host)
+# and carries its own glyph rasterizer.
 CORE_SOURCES = (
     "src/velum_spring.c",
     "src/velum_theme.c",
@@ -35,7 +37,8 @@ CORE_SOURCES = (
     "src/velum_overlay.c",
     "src/velum_padtest.c",
     "src/velum_info.c",
-    "src/vk/velum_vk_stub.c",
+    "src/vk/velum_vk.c",
+    "src/vk/velum_vk_font.c",
 )
 
 ABI_TRIPLES = {
@@ -96,11 +99,21 @@ def compiler_for(ndk: str, abi: str, api: int) -> str:
     return path
 
 
-def build_command(cc: str, abi: str, api: int, out_dir: str) -> list[str]:
+def build_command(cc: str, abi: str, api: int, out_dir: str,
+                  freetype: str | None = None) -> list[str]:
     target_dir = os.path.join(out_dir, abi)
     so = os.path.join(target_dir, "libvelum.so")
-    cmd = [cc, *CFLAGS, f"-DVELUM_ANDROID_API={api}", *CORE_SOURCES,
-           "-o", so, *LDFLAGS, *LIBS]
+    cflags = list(CFLAGS)
+    libs = list(LIBS)
+    if freetype:
+        # Android has no system font API, so the .so must carry its own rasterizer.
+        # Point --freetype at an NDK-built FreeType: <PREFIX>/include/freetype2 and
+        # <PREFIX>/lib/libfreetype.a. It is a static archive on purpose — one self-contained
+        # .so is the whole distribution story (docs/ARCHITECTURE.md section 6).
+        cflags += ["-DVELUM_FONT_FREETYPE", f"-I{freetype}/include/freetype2"]
+        libs = [f"{freetype}/lib/libfreetype.a"] + libs + ["-lz"]
+    cmd = [cc, *cflags, f"-DVELUM_ANDROID_API={api}", *CORE_SOURCES,
+           "-o", so, *LDFLAGS, *libs]
     return cmd
 
 
@@ -117,6 +130,10 @@ def main(argv: list[str]) -> int:
                     help="minimum Android API level (default: 29)")
     ap.add_argument("--out", default="build/android",
                     help="output root; the .so lands in <out>/<abi>/ (default: build/android)")
+    ap.add_argument("--freetype", metavar="PATH", default=None,
+                    help="NDK-built FreeType prefix; enables the Android glyph rasterizer "
+                         "(<PATH>/include/freetype2 and <PATH>/lib/libfreetype.a). "
+                         "Without it the build has no text path at all.")
     ap.add_argument("--dry-run", action="store_true",
                     help="print the compiler command and exit without building")
     args = ap.parse_args(argv)
@@ -134,7 +151,8 @@ def main(argv: list[str]) -> int:
             ap.error("no NDK found: pass --ndk or set ANDROID_NDK_HOME")
 
     cc = compiler_for(ndk, args.abi, args.api)
-    cmd = build_command(cc, args.abi, args.api, args.out)
+    freetype = os.path.abspath(os.path.expanduser(args.freetype)) if args.freetype else None
+    cmd = build_command(cc, args.abi, args.api, args.out, freetype)
 
     for token in cmd:
         if token in FORBIDDEN or any(token.startswith(f) for f in FORBIDDEN):
@@ -152,6 +170,11 @@ def main(argv: list[str]) -> int:
         return 2
 
     os.makedirs(os.path.join(args.out, args.abi), exist_ok=True)
+    if freetype and not os.path.isdir(os.path.join(freetype, "include", "freetype2")):
+        print(f"build_android.py: no FreeType headers under {freetype}\n"
+              f"  pass --freetype a prefix that has include/freetype2 and lib/libfreetype.a",
+              file=sys.stderr)
+        return 2
     print(" ".join(cmd), flush=True)
     result = subprocess.run(cmd)
     if result.returncode == 0:

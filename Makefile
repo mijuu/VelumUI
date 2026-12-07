@@ -1,13 +1,22 @@
 # VelumUI — macOS / Linux-C build.
 #
-#   make            libvelum.dylib, libvelum.a, the previewer
-#   make test       headless logic tests + a dlopen check of the real artifact
-#   make snapshot   offscreen Metal PNGs in build/snapshots/
-#   make preview    run the interactive previewer
+#   make                libvelum.dylib, libvelum.a, the previewer
+#   make test           headless logic tests + a dlopen check of the real artifact
+#   make snapshot       offscreen Metal PNGs in build/snapshots/
+#   make snapshot-vk    the same frames through the Vulkan backend (MoltenVK) in build/snapshots_vk/
+#   make snapshot-vk-ft the Vulkan snapshots again with FreeType instead of CoreText
+#   make shaders        regenerate src/vk/velum_vk_spv.h from src/vk/shaders/
+#   make check-shaders  fail when the checked-in SPIR-V header is stale
+#   make preview        run the interactive previewer
 #   make clean
 #
 # The core is strict C11 with -Werror. Objective-C is confined to the Metal backend and the
 # previewer, and is compiled without ARC because both use manual retain/release.
+#
+# Two facts about this file are load-bearing:
+#   * nothing links libvulkan — the Vulkan backend resolves every entry point through the host;
+#   * libvelum.dylib carries the CoreText rasterizer, while the static archive and the test binary
+#     take the FreeType-free stub so `make test` needs no font framework at all.
 
 CC      ?= clang
 BUILD   := build
@@ -16,8 +25,11 @@ CORE_SRC := src/velum_spring.c src/velum_theme.c src/velum_core.c src/velum_inpu
             src/velum_layout.c src/velum_widgets.c src/velum_overlay.c src/velum_padtest.c \
             src/velum_info.c
 CORE_OBJ := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE_SRC))
-VK_OBJ   := $(BUILD)/velum_vk_stub.o
-MTL_OBJ  := $(BUILD)/velum_metal.o
+VK_OBJ      := $(BUILD)/velum_vk.o
+VK_FONT_CT  := $(BUILD)/velum_vk_font_ct.o
+VK_FONT_NUL := $(BUILD)/velum_vk_font_null.o
+VK_HOST_OBJ := $(BUILD)/vk_host.o
+MTL_OBJ     := $(BUILD)/velum_metal.o
 
 CSTD   := -std=c11
 WARN   := -Wall -Wextra -Werror
@@ -30,12 +42,20 @@ STLIB := $(BUILD)/libvelum.a
 PREVIEW := $(BUILD)/velum_preview
 TESTBIN := $(BUILD)/test_core
 
-METAL_FW := -framework Metal -framework Foundation -framework CoreText -framework CoreGraphics
+METAL_FW := -framework Metal -framework Foundation -framework CoreFoundation \
+            -framework CoreText -framework CoreGraphics
 FRAMEWORKS := $(METAL_FW) -lpthread
 
-SNAPDIR := $(BUILD)/snapshots
+SNAPDIR    := $(BUILD)/snapshots
+SNAPDIR_VK := $(BUILD)/snapshots_vk
+SNAPDIR_FT := $(BUILD)/snapshots_vk_ft
 
-.PHONY: all test snapshot preview preview-edge preview-case clean run-snapshot
+# FreeType prefix for `make snapshot-vk-ft`; override to point at another build.
+FT_PREFIX ?= /opt/homebrew/opt/freetype
+
+.PHONY: all test snapshot snapshot-vk snapshot-vk-ft shaders check-shaders \
+        preview preview-edge preview-case clean
+
 all: $(DYLIB) $(STLIB) $(PREVIEW)
 
 $(BUILD):
@@ -44,7 +64,16 @@ $(BUILD):
 $(BUILD)/%.o: src/%.c | $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/velum_vk_stub.o: src/vk/velum_vk_stub.c | $(BUILD)
+$(VK_OBJ): src/vk/velum_vk.c | $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(VK_FONT_CT): src/vk/velum_vk_font.c | $(BUILD)
+	$(CC) $(CFLAGS) -DVELUM_FONT_CORETEXT -MMD -MP -c $< -o $@
+
+$(VK_FONT_NUL): src/vk/velum_vk_font.c | $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(VK_HOST_OBJ): preview/vk_host.c | $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
 $(BUILD)/velum_metal.o: src/metal/velum_metal.m | $(BUILD)
@@ -53,18 +82,20 @@ $(BUILD)/velum_metal.o: src/metal/velum_metal.m | $(BUILD)
 # Header dependencies, so a struct change in velum_internal.h rebuilds every consumer.
 -include $(wildcard $(BUILD)/*.d)
 
-$(DYLIB): $(CORE_OBJ) $(VK_OBJ) $(MTL_OBJ)
+$(DYLIB): $(CORE_OBJ) $(VK_OBJ) $(VK_FONT_CT) $(MTL_OBJ)
 	$(CC) -dynamiclib -install_name @rpath/libvelum.dylib -o $@ $^ $(FRAMEWORKS)
 
-$(STLIB): $(CORE_OBJ) $(VK_OBJ)
+$(STLIB): $(CORE_OBJ) $(VK_OBJ) $(VK_FONT_NUL)
 	@rm -f $@
 	ar rcs $@ $^
 
-$(TESTBIN): tests/test_core.c tests/stub_metal.c $(CORE_OBJ) $(VK_OBJ) | $(BUILD)
-	$(CC) $(CFLAGS) -MMD -MP -MF $(BUILD)/test_core.d -o $@ tests/test_core.c tests/stub_metal.c $(CORE_OBJ) $(VK_OBJ) -lpthread
+$(TESTBIN): tests/test_core.c tests/stub_metal.c $(CORE_OBJ) $(VK_OBJ) $(VK_FONT_NUL) | $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -MF $(BUILD)/test_core.d -o $@ tests/test_core.c tests/stub_metal.c \
+		$(CORE_OBJ) $(VK_OBJ) $(VK_FONT_NUL) -lpthread
 
-$(PREVIEW): preview/mac_preview.m $(DYLIB)
-	$(CC) $(OBJCFLAGS) -MMD -MP -MF $(BUILD)/velum_preview.d -o $@ $< -L$(BUILD) -lvelum -Wl,-rpath,@loader_path \
+$(PREVIEW): preview/mac_preview.m $(VK_HOST_OBJ) $(DYLIB)
+	$(CC) $(OBJCFLAGS) -MMD -MP -MF $(BUILD)/velum_preview.d -o $@ preview/mac_preview.m \
+		$(VK_HOST_OBJ) -L$(BUILD) -lvelum -Wl,-rpath,@loader_path \
 		-framework Cocoa -framework Metal -framework QuartzCore -framework ImageIO \
 		-framework CoreGraphics -framework CoreText -framework CoreVideo \
 		-framework GameController
@@ -146,6 +177,76 @@ snapshot: $(PREVIEW)
 		--preset card --theme slate --lang en --cheats-jump --srgb 1 --size 2560x1600
 	$(PREVIEW) --headless --out $(SNAPDIR)/35_info_modal_drawer_zh.png \
 		--preset drawer --theme obsidian --lang zh --cheats-detail --srgb 1 --size 2400x1080
+
+# The same scenarios, recorded by the Vulkan backend through MoltenVK. The flags are identical to
+# `snapshot` above, plus --backend vulkan, so a pixel diff measures the two renderers and nothing
+# else. 01 is rendered twice: once with dynamic rendering and once through a classic render pass,
+# because the two paths must agree with each other as well as with Metal.
+snapshot-vk: $(PREVIEW)
+	@mkdir -p $(SNAPDIR_VK)
+	$(PREVIEW) --headless --backend vulkan --vk-dynamic 1 --out $(SNAPDIR_VK)/01_ps5_drawer_zh.png \
+		--preset drawer --theme obsidian --lang zh --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --backend vulkan --vk-dynamic 0 --out $(SNAPDIR_VK)/01_ps5_drawer_zh_rp.png \
+		--preset drawer --theme obsidian --lang zh --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/02_switch_card_en.png \
+		--preset card --theme slate --lang en --srgb 1 --size 1920x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/03_confirm_modal_toast.png \
+		--preset drawer --theme obsidian --lang zh --modal --toast --srgb 1 --size 1920x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/04_unorm_gamma_check.png \
+		--preset drawer --theme obsidian --lang zh --srgb 0 --size 2400x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/06_restart_badge_phone_zh.png \
+		--preset drawer --theme obsidian --lang zh --changed --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/08_overlay_paged_card.png \
+		--preset card --theme obsidian --lang zh --paged --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/26_long_value_ticker_phone_zh.png \
+		--preset drawer --theme obsidian --lang zh --case long-value-ticker --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/29_padtest_xbox_en.png \
+		--preset drawer --theme obsidian --lang en --type xbox --pad-test --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/33_cheats_loaded_drawer_zh.png \
+		--preset drawer --theme obsidian --lang zh --cheats-loaded --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/35_info_modal_drawer_zh.png \
+		--preset drawer --theme obsidian --lang zh --cheats-detail --srgb 1 --size 2400x1080
+
+# The Android text path on a Mac: a second libvelum.dylib whose only difference is the FreeType
+# rasterizer, plus a previewer binary that lives beside it so @loader_path picks it up. This is
+# what proves the FreeType branch draws the same glyphs at the same baseline as CoreText.
+$(BUILD)/ft:
+	@mkdir -p $(BUILD)/ft
+
+$(BUILD)/ft/velum_vk_font_ft.o: src/vk/velum_vk_font.c | $(BUILD)/ft
+	$(CC) $(CFLAGS) -DVELUM_FONT_FREETYPE -I$(FT_PREFIX)/include/freetype2 -MMD -MP -c $< -o $@
+
+$(BUILD)/ft/vk_host.o: preview/vk_host.c | $(BUILD)/ft
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/ft/libvelum.dylib: $(CORE_OBJ) $(VK_OBJ) $(BUILD)/ft/velum_vk_font_ft.o $(MTL_OBJ)
+	$(CC) -dynamiclib -install_name @rpath/libvelum.dylib -o $@ $^ $(FRAMEWORKS) \
+		-L$(FT_PREFIX)/lib -lfreetype -Wl,-rpath,$(FT_PREFIX)/lib
+
+$(BUILD)/ft/velum_preview: preview/mac_preview.m $(BUILD)/ft/vk_host.o $(BUILD)/ft/libvelum.dylib
+	$(CC) $(OBJCFLAGS) -o $@ preview/mac_preview.m $(BUILD)/ft/vk_host.o \
+		-L$(BUILD)/ft -lvelum -Wl,-rpath,@loader_path \
+		-framework Cocoa -framework Metal -framework QuartzCore -framework ImageIO \
+		-framework CoreGraphics -framework CoreText -framework CoreVideo \
+		-framework GameController
+
+snapshot-vk-ft: $(BUILD)/ft/velum_preview
+	@mkdir -p $(SNAPDIR_FT)
+	$(BUILD)/ft/velum_preview --headless --backend vulkan --out $(SNAPDIR_FT)/01_ps5_drawer_zh.png \
+		--preset drawer --theme obsidian --lang zh --srgb 1 --size 2400x1080
+	$(BUILD)/ft/velum_preview --headless --backend vulkan --out $(SNAPDIR_FT)/02_switch_card_en.png \
+		--preset card --theme slate --lang en --srgb 1 --size 1920x1080
+	$(BUILD)/ft/velum_preview --headless --backend vulkan --out $(SNAPDIR_FT)/29_padtest_xbox_en.png \
+		--preset drawer --theme obsidian --lang en --type xbox --pad-test --srgb 1 --size 2400x1080
+	$(BUILD)/ft/velum_preview --headless --backend vulkan --out $(SNAPDIR_FT)/35_info_modal_drawer_zh.png \
+		--preset drawer --theme obsidian --lang zh --cheats-detail --srgb 1 --size 2400x1080
+
+# The embedded SPIR-V is generated from src/vk/shaders/; these targets keep it honest.
+shaders:
+	python3 tools/compile_vk_shaders.py
+
+check-shaders:
+	python3 tools/compile_vk_shaders.py --check
 
 preview: $(PREVIEW)
 	$(PREVIEW)

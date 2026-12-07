@@ -23,6 +23,7 @@
 #include <mach/mach_time.h>
 
 #include "velum.h"
+#include "vk_host.h"
 
 /* ---------------------------------------------------------------------------------------------
  * Procedural "game frame"
@@ -657,6 +658,23 @@ typedef struct {
     int gw, gh;
 } scene_t;
 
+/* The game frame bytes, RGBA8 and top-down. Shared by the Metal texture upload and by the Vulkan
+ * host, so both backends sample identical input and the snapshot diff only measures the menu. */
+static uint8_t *make_game_pixels(int w, int h) {
+    uint8_t *px = (uint8_t *)malloc((size_t)w * h * 4);
+    if (!px) return NULL;
+    make_game_frame(px, w, h);
+    /* A flat backdrop isolates the composited contrast from the frame's own gradients. */
+    if (g_flat_background >= 0) {
+        uint8_t v = (uint8_t)g_flat_background;
+        for (size_t i = 0; i < (size_t)w * h; ++i) {
+            px[i * 4 + 0] = v; px[i * 4 + 1] = v;
+            px[i * 4 + 2] = v; px[i * 4 + 3] = 255;
+        }
+    }
+    return px;
+}
+
 static id<MTLTexture> make_game_texture(id<MTLDevice> dev, int w, int h) {
     MTLTextureDescriptor *d = [[MTLTextureDescriptor alloc] init];
     d.pixelFormat = MTLPixelFormatRGBA8Unorm_sRGB;
@@ -667,38 +685,24 @@ static id<MTLTexture> make_game_texture(id<MTLDevice> dev, int w, int h) {
     [d release];
     if (!t) return nil;
 
-    uint8_t *px = (uint8_t *)malloc((size_t)w * h * 4);
+    uint8_t *px = make_game_pixels(w, h);
     if (!px) return t;
-    make_game_frame(px, w, h);
-    /* A flat backdrop isolates the composited contrast from the frame's own gradients. */
-    if (g_flat_background >= 0) {
-        uint8_t v = (uint8_t)g_flat_background;
-        for (size_t i = 0; i < (size_t)w * h; ++i) {
-            px[i * 4 + 0] = v; px[i * 4 + 1] = v;
-            px[i * 4 + 2] = v; px[i * 4 + 3] = 255;
-        }
-    }
     [t replaceRegion:MTLRegionMake2D(0, 0, (NSUInteger)w, (NSUInteger)h) mipmapLevel:0
            withBytes:px bytesPerRow:(NSUInteger)w * 4];
     free(px);
     return t;
 }
 
-static void write_png(id<MTLTexture> tex, const char *path) {
-    NSUInteger w = tex.width, h = tex.height;
-    NSUInteger row = w * 4;
-    uint8_t *px = (uint8_t *)malloc(row * h);
-    if (!px) return;
-    [tex getBytes:px bytesPerRow:row fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
-
+static void write_png_bgra(const uint8_t *px, size_t w, size_t h, const char *path) {
+    size_t row = w * 4;
     CGColorSpaceRef cs = CGColorSpaceCreateDeviceRGB();
-    CGContextRef ctx = CGBitmapContextCreate(px, w, h, 8, row, cs,
+    CGContextRef ctx = CGBitmapContextCreate((void *)px, w, h, 8, row, cs,
                                              kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
     CGColorSpaceRelease(cs);
-    if (!ctx) { free(px); return; }
+    if (!ctx) return;
     CGImageRef img = CGBitmapContextCreateImage(ctx);
     CGContextRelease(ctx);
-    if (!img) { free(px); return; }
+    if (!img) return;
 
     CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path,
                                                            (CFIndex)strlen(path), false);
@@ -710,6 +714,15 @@ static void write_png(id<MTLTexture> tex, const char *path) {
     }
     if (url) CFRelease(url);
     CGImageRelease(img);
+}
+
+static void write_png(id<MTLTexture> tex, const char *path) {
+    NSUInteger w = tex.width, h = tex.height;
+    NSUInteger row = w * 4;
+    uint8_t *px = (uint8_t *)malloc(row * h);
+    if (!px) return;
+    [tex getBytes:px bytesPerRow:row fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
+    write_png_bgra(px, w, h, path);
     free(px);
 }
 
@@ -743,6 +756,8 @@ typedef struct {
     int cheats_detail;      /* loaded, focused on a row with a detail text, info modal open */
     int cheats_jump;        /* loaded, then one R2 section jump */
     int w, h;
+    const char *backend;    /* "metal" (default) or "vulkan": which renderer writes the PNG */
+    int vk_dynamic;         /* 1 = ask for VK_KHR_dynamic_rendering, 0 = use a render pass */
 } opts_t;
 
 /* ---------------------------------------------------------------------------------------------
@@ -1081,6 +1096,12 @@ static void run_case(const velum_api_t *api, velum_context_t *ui, int64_t *now,
 
 static int run_headless(const opts_t *o) {
     @autoreleasepool {
+        int use_vk = o->backend && strcmp(o->backend, "vulkan") == 0;
+        if (o->backend && strcmp(o->backend, "metal") != 0 && !use_vk) {
+            fprintf(stderr, "velum preview: unknown --backend '%s' (metal|vulkan)\n", o->backend);
+            return 2;
+        }
+
         id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
         if (!dev) { fprintf(stderr, "velum preview: no Metal device\n"); return 1; }
 
@@ -1104,29 +1125,48 @@ static int run_headless(const opts_t *o) {
         cfg.locale = o->zh ? "zh-Hans" : "en";
         VELUM_INIT_STRUCT(&cfg.strings);
 
+        int W = o->w, H = o->h;
+
+        /* The game frame bytes are built once and handed to whichever backend renders, so the
+         * two PNGs differ only where the two menu renderers differ. */
+        uint8_t *game_px = make_game_pixels(1280, 720);
+        if (!game_px) { fprintf(stderr, "velum preview: out of memory\n"); return 1; }
+
+        vk_host *vk = NULL;
+        if (use_vk) {
+            vk = vk_host_create(W, H, o->srgb ? 1 : 0, o->vk_dynamic, game_px, 1280, 720);
+            free(game_px);
+            game_px = NULL;
+            if (!vk) { fprintf(stderr, "velum preview: Vulkan host creation failed\n"); return 1; }
+            vk_host_fill_config(vk, &cfg);
+            printf("velum preview: vulkan (%s)\n",
+                   vk_host_has_dynamic_rendering(vk) ? "dynamic rendering" : "render pass");
+        }
         velum_gamepad_type_t label_type = VELUM_GAMEPAD_GENERIC;
         if (o->pad_type) (void)parse_label_type(o->pad_type, &label_type);
 
         const velum_api_t *api = velum_get_api(VELUM_API_VERSION);
         velum_context_t *ui = api->create(&cfg);
-        if (!ui) { fprintf(stderr, "velum preview: context creation failed\n"); return 1; }
+        if (!ui) {
+            fprintf(stderr, "velum preview: context creation failed\n");
+            if (vk) vk_host_destroy(vk);
+            return 1;
+        }
         apply_chrome(api, ui, o->zh, o->long_labels, label_type);
         api->set_schema(ui, &g_schema);
         /* The host answers value changes; the library only reports them. */
         api->set_on_change(ui, preview_on_change);
-
-        int W = o->w, H = o->h;
 
         MTLTextureDescriptor *td = [[MTLTextureDescriptor alloc] init];
         td.pixelFormat = o->srgb ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
         td.width = (NSUInteger)W; td.height = (NSUInteger)H;
         td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
         td.storageMode = MTLStorageModeShared;
-        id<MTLTexture> target = [dev newTextureWithDescriptor:td];
+        id<MTLTexture> target = use_vk ? nil : [dev newTextureWithDescriptor:td];
         [td release];
 
-        id<MTLTexture> game = make_game_texture(dev, 1280, 720);
-        id<MTLCommandQueue> q = [dev newCommandQueue];
+        id<MTLTexture> game = use_vk ? nil : make_game_texture(dev, 1280, 720);
+        id<MTLCommandQueue> q = use_vk ? nil : [dev newCommandQueue];
 
         int64_t now = 1000000000ll;
         api->open(ui, now);
@@ -1222,25 +1262,47 @@ static int run_headless(const opts_t *o) {
         f.backdrop_uv_rect[0] = 0.0f; f.backdrop_uv_rect[1] = 0.0f;
         f.backdrop_uv_rect[2] = 1.0f; f.backdrop_uv_rect[3] = 1.0f;
         f.backdrop_revision = 1;
-        f.be.mtl.backdrop_texture = (void *)game;
+        if (!use_vk) f.be.mtl.backdrop_texture = (void *)game;
 
         /* Two passes: the first warms the glyph atlas and blur cache, the second is the snapshot.
          * The cheat jump scene is settled again between them, so a section glide is not caught
          * mid-flight in the pass that is actually written out. */
+        uint8_t *pixels = NULL;
+        if (use_vk) pixels = (uint8_t *)malloc((size_t)W * (size_t)H * 4);
+
         for (int pass = 0; pass < 2; ++pass) {
             if (pass == 1 && o->cheats_jump) settle_frames(api, ui, &now, 90);
-            id<MTLCommandBuffer> cb = [q commandBuffer];
-            f.be.mtl.cmd_buffer = (void *)cb;
-            f.be.mtl.target_texture = (void *)target;
-            api->render(ui, now, &f);
-            [cb commit];
-            [cb waitUntilCompleted];
+            if (use_vk) {
+                if (!vk_host_begin_frame(vk, &f)) {
+                    fprintf(stderr, "velum preview: Vulkan frame begin failed\n");
+                    break;
+                }
+                api->render(ui, now, &f);
+                if (!vk_host_end_frame(vk, pass == 1 ? pixels : NULL)) {
+                    fprintf(stderr, "velum preview: Vulkan frame end failed\n");
+                    break;
+                }
+            } else {
+                id<MTLCommandBuffer> cb = [q commandBuffer];
+                f.be.mtl.cmd_buffer = (void *)cb;
+                f.be.mtl.target_texture = (void *)target;
+                api->render(ui, now, &f);
+                [cb commit];
+                [cb waitUntilCompleted];
+            }
         }
 
-        write_png(target, o->out);
+        if (use_vk) {
+            if (pixels) write_png_bgra(pixels, (size_t)W, (size_t)H, o->out);
+            free(pixels);
+        } else {
+            write_png(target, o->out);
+        }
         printf("wrote %s (%dx%d)\n", o->out, W, H);
 
+        /* The context must go first: the backend owns Vulkan images that live as long as it does. */
         api->destroy(ui);
+        if (vk) vk_host_destroy(vk);
         [q release];
         [game release];
         [target release];
@@ -1985,6 +2047,8 @@ int main(int argc, char **argv) {
     o.theme = "obsidian";
     o.srgb = 1;
     o.pad_type = "auto";
+    o.backend = "metal";
+    o.vk_dynamic = 1;
     o.w = 2400;
     o.h = 1080;
 
@@ -2019,6 +2083,8 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--pad-debug")) o.pad_debug = 1;
         else if (!strcmp(argv[i], "--pad-test")) o.pad_test = 1;
         else if (!strcmp(argv[i], "--pad-test-hold")) { o.pad_test = 1; o.pad_test_hold = 1; }
+        else if (!strcmp(argv[i], "--backend") && i + 1 < argc) o.backend = argv[++i];
+        else if (!strcmp(argv[i], "--vk-dynamic") && i + 1 < argc) o.vk_dynamic = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--flat") && i + 1 < argc) g_flat_background = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) {
             char *s = argv[++i];
@@ -2034,6 +2100,8 @@ int main(int argc, char **argv) {
                    "  --cheats-empty | --cheats-loaded | --cheats-detail | --cheats-jump"
                    "  page 3's cheat-file states\n"
                    "  --pad-type auto|generic|xbox|playstation|switch  hint labels only\n"
+                   "  --backend metal|vulkan  which renderer writes the PNG (default metal)\n"
+                   "  --vk-dynamic 0|1        ask Vulkan for VK_KHR_dynamic_rendering (default 1)\n"
                    "  --pad-debug print controller connection, buttons, triggers and sticks\n"
                    "  --pad-test  open the controller test surface "
                    "(--pad-test-hold: mid hold-to-exit)\n"

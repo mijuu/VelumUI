@@ -188,17 +188,16 @@ static void write_png(id<MTLTexture> tex, const char *path) {
  * Headless snapshots
  * ------------------------------------------------------------------------------------------- */
 
-/* The themes the previewer can render: the three presets plus two custom-theme proofs for the
- * appended capability flags. Kept in one place so the headless flag, the interactive start-up
- * and the runtime Tab cycle cannot drift apart. */
+/* The six built-in presets, in Tab order. One table so the headless flag, the interactive
+ * start-up and the runtime cycle cannot drift apart. */
 static const char *const k_theme_names[] = {
     "obsidian", "slate", "parchment", "blackout", "gunmetal", "phosphor"
 };
-enum { PREVIEW_THEME_COUNT = (int)(sizeof k_theme_names / sizeof k_theme_names[0]) };
-
-static const velum_theme_preset_t k_presets[3] = {
-    VELUM_THEME_CONSOLE_OBSIDIAN, VELUM_THEME_HORIZON_SLATE, VELUM_THEME_PARCHMENT
+static const velum_theme_preset_t k_presets[6] = {
+    VELUM_THEME_CONSOLE_OBSIDIAN, VELUM_THEME_HORIZON_SLATE, VELUM_THEME_PARCHMENT,
+    VELUM_THEME_BLACKOUT, VELUM_THEME_GUNMETAL, VELUM_THEME_PHOSPHOR
 };
+enum { PREVIEW_THEME_COUNT = (int)(sizeof k_theme_names / sizeof k_theme_names[0]) };
 
 static int theme_idx_from_name(const char *s) {
     if (s)
@@ -207,136 +206,11 @@ static int theme_idx_from_name(const char *s) {
     return 0;
 }
 
-static velum_color_t preview_color(int r, int g, int b, float a) {
-    velum_color_t c = { (float)r / 255.0f, (float)g / 255.0f, (float)b / 255.0f, a };
-    return c;
-}
-
-/* The preset filler is part of the API table, so the previewer can start a custom theme from a
- * built-in without linking the internal theme helper. */
-static void preview_preset(velum_theme_t *t, velum_theme_preset_t preset) {
-    const velum_api_t *api = velum_get_api(VELUM_API_VERSION);
-    api->theme_preset(t, preset);
-}
-
-/* Blackout: the anti-glass proof. Opaque near-black, square corners, no shadow, and a mostly
- * sharp frozen frame. The focus rim stays: with a near-black raised surface, dropping it would
- * make focus invisible, and a theme may not trade away the focus cue. */
-static void preview_theme_blackout(velum_theme_t *t) {
-    preview_preset(t, VELUM_THEME_CONSOLE_OBSIDIAN);
-    t->flags = VELUM_THEME_LITERAL_RADIUS | VELUM_THEME_LITERAL_SHADOW |
-               VELUM_THEME_LITERAL_BACKDROP;
-    t->bg_dim = preview_color(0, 0, 0, 0.60f);
-    t->bg_vignette = preview_color(0, 0, 0, 0.50f);
-    t->surface = preview_color(5, 6, 7, 0.98f);
-    t->surface_raised = preview_color(23, 26, 31, 0.99f);
-    t->surface_sunken = preview_color(0, 0, 0, 0.80f);
-    t->hairline = preview_color(255, 255, 255, 0.12f);
-    t->hairline_strong = preview_color(255, 255, 255, 0.24f);
-    t->text_primary = preview_color(255, 255, 255, 1.0f);
-    t->text_secondary = preview_color(169, 176, 184, 1.0f);
-    t->text_disabled = preview_color(95, 101, 108, 1.0f);
-    t->accent = preview_color(255, 214, 10, 1.0f);
-    t->accent_soft = preview_color(255, 214, 10, 0.18f);
-    t->warn = preview_color(255, 159, 10, 1.0f);
-    t->danger = preview_color(255, 69, 58, 1.0f);
-    t->toast_bg = preview_color(10, 11, 13, 0.98f);
-    t->text_on_accent = preview_color(0, 0, 0, 1.0f);
-    t->control_thumb = preview_color(255, 255, 255, 1.0f);
-    t->radius_panel = t->radius_row = t->radius_modal = 0.0f;
-    t->shadow_blur = 0.0f;
-    t->shadow_alpha = 0.0f;
-    t->glow_width = 2.0f;
-    t->backdrop_blur = 0.35f;
-}
-
-/* Gunmetal: the opaque-metal proof. A top-lit gradient, a fine grain and a tight shadow read as
- * machined metal; the default spring constants are kept so only the material changes. */
-static void preview_theme_gunmetal(velum_theme_t *t) {
-    preview_preset(t, VELUM_THEME_CONSOLE_OBSIDIAN);
-    t->bg_dim = preview_color(5, 7, 10, 0.62f);
-    t->bg_vignette = preview_color(0, 0, 0, 0.40f);
-    t->surface = preview_color(38, 43, 50, 0.97f);
-    t->surface_bottom = preview_color(14, 17, 21, 0.97f);
-    t->surface_raised = preview_color(50, 56, 64, 0.985f);
-    t->surface_sunken = preview_color(11, 13, 16, 0.85f);
-    t->hairline = preview_color(217, 226, 234, 0.16f);
-    t->hairline_strong = preview_color(217, 226, 234, 0.32f);
-    t->text_primary = preview_color(244, 246, 248, 1.0f);
-    t->text_secondary = preview_color(180, 188, 196, 1.0f);
-    t->text_disabled = preview_color(102, 110, 118, 1.0f);
-    t->accent = preview_color(255, 158, 61, 1.0f);
-    t->accent_soft = preview_color(255, 158, 61, 0.16f);
-    t->warn = preview_color(255, 194, 77, 1.0f);
-    t->danger = preview_color(255, 91, 82, 1.0f);
-    t->toast_bg = preview_color(16, 19, 24, 0.97f);
-    t->text_on_accent = preview_color(26, 18, 8, 1.0f);
-    t->control_thumb = preview_color(233, 237, 240, 1.0f);
-    t->radius_panel = 6.0f;
-    t->radius_row = 4.0f;
-    t->radius_modal = 8.0f;
-    t->shadow_blur = 12.0f;
-    t->shadow_offset_y = 4.0f;
-    t->shadow_alpha = 0.60f;
-    t->panel_grain = 0.02f;
-    t->panel_vignette = 0.25f;
-}
-
-/* Phosphor: the terminal proof. Near-black, square, no shadow, a phosphor-green accent and the
- * platform fixed-pitch face. CJK and the controller glyphs stay proportional through the sans
- * cascade, which is the documented contract for mono. */
-static void preview_theme_phosphor(velum_theme_t *t) {
-    preview_preset(t, VELUM_THEME_CONSOLE_OBSIDIAN);
-    t->flags = VELUM_THEME_LITERAL_RADIUS | VELUM_THEME_LITERAL_SHADOW;
-    t->font_style = VELUM_FONT_MONO;
-    t->bg_dim = preview_color(0, 0, 0, 0.52f);
-    t->bg_vignette = preview_color(0, 0, 0, 0.55f);
-    t->surface = preview_color(5, 8, 6, 0.99f);
-    t->surface_raised = preview_color(10, 18, 12, 0.99f);
-    t->surface_sunken = preview_color(0, 0, 0, 0.90f);
-    t->hairline = preview_color(107, 255, 154, 0.10f);
-    t->hairline_strong = preview_color(107, 255, 154, 0.20f);
-    t->text_primary = preview_color(214, 255, 223, 1.0f);
-    t->text_secondary = preview_color(130, 201, 148, 1.0f);
-    t->text_disabled = preview_color(76, 122, 88, 1.0f);
-    t->accent = preview_color(57, 255, 136, 1.0f);
-    t->accent_soft = preview_color(57, 255, 136, 0.16f);
-    t->warn = preview_color(255, 209, 102, 1.0f);
-    t->danger = preview_color(255, 107, 107, 1.0f);
-    t->toast_bg = preview_color(4, 10, 6, 0.98f);
-    t->text_on_accent = preview_color(2, 16, 6, 1.0f);
-    t->control_thumb = preview_color(184, 255, 203, 1.0f);
-    t->radius_panel = t->radius_row = t->radius_modal = 0.0f;
-    t->shadow_blur = 0.0f;
-    t->shadow_alpha = 0.0f;
-    t->glow_width = 3.0f;
-    t->backdrop_blur = 0.7f;
-    t->panel_grain = 0.025f;
-    t->panel_vignette = 0.30f;
-}
-
+/* The preset filler is part of the API table, so the previewer needs no internal header. */
 static void preview_theme_fill(int idx, velum_theme_t *t) {
-    switch (idx) {
-        case 1: preview_preset(t, VELUM_THEME_HORIZON_SLATE); break;
-        case 2: preview_preset(t, VELUM_THEME_PARCHMENT); break;
-        case 3: preview_theme_blackout(t); break;
-        case 4: preview_theme_gunmetal(t); break;
-        case 5: preview_theme_phosphor(t); break;
-        default: preview_preset(t, VELUM_THEME_CONSOLE_OBSIDIAN); break;
-    }
-}
-
-/* Config for a fresh context. Custom entries need the storage to live until create() returns,
- * which copies the theme; every caller keeps a local for exactly that. */
-static void preview_theme_cfg(velum_config_t *cfg, int idx, velum_theme_t *storage) {
-    if (idx >= 3) {
-        preview_theme_fill(idx, storage);
-        cfg->theme_preset = VELUM_THEME_CUSTOM;
-        cfg->custom_theme = storage;
-    } else {
-        cfg->theme_preset = k_presets[idx];
-        cfg->custom_theme = NULL;
-    }
+    if (idx < 0 || idx >= PREVIEW_THEME_COUNT) idx = 0;
+    const velum_api_t *api = velum_get_api(VELUM_API_VERSION);
+    api->theme_preset(t, k_presets[idx]);
 }
 
 typedef struct {
@@ -754,12 +628,11 @@ static int run_headless(const opts_t *o) {
         velum_scenario_build();
 
         velum_config_t cfg;
-        velum_theme_t theme_storage;   /* must outlive create(): it copies a custom theme */
         VELUM_INIT_STRUCT(&cfg);
         cfg.backend = VELUM_BACKEND_METAL;
         cfg.layout_preset = (o->preset && strcmp(o->preset, "card") == 0)
                                 ? VELUM_LAYOUT_CARD_CENTER : VELUM_LAYOUT_DRAWER_LEFT;
-        preview_theme_cfg(&cfg, theme_idx_from_name(o->theme), &theme_storage);
+        cfg.theme_preset = k_presets[theme_idx_from_name(o->theme)];
         cfg.be.mtl.device = (void *)dev;
         cfg.user_scale = 0;
         cfg.locale = o->zh ? "zh-Hans" : "en";
@@ -1490,9 +1363,8 @@ static void pad_poll(void) {
             g_layout_preset = g_layout_flip ? VELUM_LAYOUT_CARD_CENTER : VELUM_LAYOUT_DRAWER_LEFT;
             g_api->destroy(g_ui);
             velum_config_t cfg; VELUM_INIT_STRUCT(&cfg);
-            velum_theme_t theme_storage;
             cfg.backend = VELUM_BACKEND_METAL;
-            preview_theme_cfg(&cfg, g_theme_idx, &theme_storage);
+            cfg.theme_preset = k_presets[g_theme_idx];
             cfg.font_path = g_font_path;
             cfg.layout_preset = g_layout_preset;
             cfg.be.mtl.device = (void *)g_dev;
@@ -1611,9 +1483,8 @@ static void pad_poll(void) {
     g_dpr = g_win.backingScaleFactor;
 
     velum_config_t cfg; VELUM_INIT_STRUCT(&cfg);
-    velum_theme_t theme_storage;
     cfg.backend = VELUM_BACKEND_METAL;
-    preview_theme_cfg(&cfg, g_theme_idx, &theme_storage);
+    cfg.theme_preset = k_presets[g_theme_idx];
     cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
     cfg.be.mtl.device = (void *)g_dev;
     cfg.font_path = g_font_path;

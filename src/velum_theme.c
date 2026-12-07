@@ -1,4 +1,4 @@
-/* Color helpers, text utilities and the two built-in themes.
+/* Color helpers, text utilities and the built-in themes.
  * Every visual constant in the library originates here or in velum_theme_t. */
 #include "velum_internal.h"
 
@@ -214,6 +214,100 @@ void velum_theme_builtin(velum_theme_t *t, velum_theme_preset_t preset) {
         /* Sits inside the 5 dp rail indicator, so the double rule never collides with it. */
         t->panel_inner_border = 3.0f;
         t->font_style = VELUM_FONT_SERIF;
+        return;
+    }
+    if (preset == VELUM_THEME_BLACKOUT) {
+        /* An opaque slab over a mostly sharp frame: the literal-zero flags are what let the
+         * corners, the shadow and the backdrop actually reach 0 instead of being completed
+         * back to a 2 dp approximation. The focus rim stays (glow_width 2), because a
+         * near-black raised surface needs it to keep focus visible. */
+        t->flags = VELUM_THEME_LITERAL_RADIUS | VELUM_THEME_LITERAL_SHADOW |
+                   VELUM_THEME_LITERAL_BACKDROP;
+        t->bg_dim = velum_color_srgb(0, 0, 0, 0.60f);
+        t->bg_vignette = velum_color_srgb(0, 0, 0, 0.50f);
+        t->surface = velum_color_srgb(5, 6, 7, 0.98f);
+        t->surface_raised = velum_color_srgb(23, 26, 31, 0.99f);
+        t->surface_sunken = velum_color_srgb(0, 0, 0, 0.80f);
+        t->hairline = velum_color_srgb(255, 255, 255, 0.12f);
+        t->hairline_strong = velum_color_srgb(255, 255, 255, 0.24f);
+        t->text_primary = velum_color_srgb(255, 255, 255, 1.0f);
+        t->text_secondary = velum_color_srgb(169, 176, 184, 1.0f);
+        t->text_disabled = velum_color_srgb(95, 101, 108, 1.0f);
+        t->accent = velum_color_srgb(255, 214, 10, 1.0f);
+        t->accent_soft = velum_color_srgb(255, 214, 10, 0.18f);
+        t->warn = velum_color_srgb(255, 159, 10, 1.0f);
+        t->danger = velum_color_srgb(255, 69, 58, 1.0f);
+        t->toast_bg = velum_color_srgb(10, 11, 13, 0.98f);
+        t->text_on_accent = velum_color_srgb(0, 0, 0, 1.0f);
+        t->control_thumb = velum_color_srgb(255, 255, 255, 1.0f);
+        t->radius_panel = t->radius_row = t->radius_modal = 0.0f;
+        t->shadow_blur = 0.0f;
+        t->shadow_alpha = 0.0f;
+        t->backdrop_blur = 0.35f;
+        return;
+    }
+    if (preset == VELUM_THEME_GUNMETAL) {
+        /* Opaque graphite: the panel gradient is the light falling on the slab, the grain is
+         * its pitting, and the tight shadow keeps it sitting on the frame instead of floating
+         * over it. No finish flags: every value here is non-zero. */
+        t->bg_dim = velum_color_srgb(5, 7, 10, 0.62f);
+        t->bg_vignette = velum_color_srgb(0, 0, 0, 0.40f);
+        t->surface = velum_color_srgb(38, 43, 50, 0.97f);
+        t->surface_bottom = velum_color_srgb(14, 17, 21, 0.97f);
+        t->surface_raised = velum_color_srgb(50, 56, 64, 0.985f);
+        t->surface_sunken = velum_color_srgb(11, 13, 16, 0.85f);
+        t->hairline = velum_color_srgb(217, 226, 234, 0.16f);
+        t->hairline_strong = velum_color_srgb(217, 226, 234, 0.32f);
+        t->text_primary = velum_color_srgb(244, 246, 248, 1.0f);
+        t->text_secondary = velum_color_srgb(180, 188, 196, 1.0f);
+        t->text_disabled = velum_color_srgb(102, 110, 118, 1.0f);
+        t->accent = velum_color_srgb(255, 158, 61, 1.0f);
+        t->accent_soft = velum_color_srgb(255, 158, 61, 0.16f);
+        t->warn = velum_color_srgb(255, 194, 77, 1.0f);
+        t->danger = velum_color_srgb(255, 91, 82, 1.0f);
+        t->toast_bg = velum_color_srgb(16, 19, 24, 0.97f);
+        t->text_on_accent = velum_color_srgb(26, 18, 8, 1.0f);
+        t->control_thumb = velum_color_srgb(233, 237, 240, 1.0f);
+        t->radius_panel = 6.0f;
+        t->radius_row = 4.0f;
+        t->radius_modal = 8.0f;
+        t->shadow_blur = 12.0f;
+        t->shadow_offset_y = 4.0f;
+        t->shadow_alpha = 0.60f;
+        t->panel_grain = 0.02f;
+        t->panel_vignette = 0.25f;
+        return;
+    }
+    if (preset == VELUM_THEME_PHOSPHOR) {
+        /* A terminal: square, unlit except for the phosphor accent, with the fixed-pitch face.
+         * Han and the controller glyphs stay proportional through the sans cascade; see
+         * font_style. */
+        t->flags = VELUM_THEME_LITERAL_RADIUS | VELUM_THEME_LITERAL_SHADOW;
+        t->font_style = VELUM_FONT_MONO;
+        t->bg_dim = velum_color_srgb(0, 0, 0, 0.52f);
+        t->bg_vignette = velum_color_srgb(0, 0, 0, 0.55f);
+        t->surface = velum_color_srgb(5, 8, 6, 0.99f);
+        t->surface_raised = velum_color_srgb(10, 18, 12, 0.99f);
+        t->surface_sunken = velum_color_srgb(0, 0, 0, 0.90f);
+        t->hairline = velum_color_srgb(107, 255, 154, 0.10f);
+        t->hairline_strong = velum_color_srgb(107, 255, 154, 0.20f);
+        t->text_primary = velum_color_srgb(214, 255, 223, 1.0f);
+        t->text_secondary = velum_color_srgb(130, 201, 148, 1.0f);
+        t->text_disabled = velum_color_srgb(76, 122, 88, 1.0f);
+        t->accent = velum_color_srgb(57, 255, 136, 1.0f);
+        t->accent_soft = velum_color_srgb(57, 255, 136, 0.16f);
+        t->warn = velum_color_srgb(255, 209, 102, 1.0f);
+        t->danger = velum_color_srgb(255, 107, 107, 1.0f);
+        t->toast_bg = velum_color_srgb(4, 10, 6, 0.98f);
+        t->text_on_accent = velum_color_srgb(2, 16, 6, 1.0f);
+        t->control_thumb = velum_color_srgb(184, 255, 203, 1.0f);
+        t->radius_panel = t->radius_row = t->radius_modal = 0.0f;
+        t->shadow_blur = 0.0f;
+        t->shadow_alpha = 0.0f;
+        t->glow_width = 3.0f;
+        t->backdrop_blur = 0.70f;
+        t->panel_grain = 0.025f;
+        t->panel_vignette = 0.30f;
         return;
     }
     if (preset == VELUM_THEME_HORIZON_SLATE) {

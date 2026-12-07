@@ -52,7 +52,16 @@ typedef enum velum_theme_preset_t {
     /* Opaque warm parchment with dark sepia ink, burnished bronze accent, near-square
      * corners, a subtle paper grain and a concentric inner rule: a classical tactical-RPG
      * menu. Serif type by default (see font_style). */
-    VELUM_THEME_PARCHMENT        = 3
+    VELUM_THEME_PARCHMENT        = 3,
+    /* Opaque near-black slab: square corners, no shadow, a sharp frozen frame and a signal
+     * yellow accent. The anti-glass preset, and the one that exercises the literal-zero flags. */
+    VELUM_THEME_BLACKOUT         = 4,
+    /* Opaque graphite metal: a top-lit surface gradient, fine grain, a hard shadow and an
+     * amber accent. Warm, dry and matte next to the two glass presets. */
+    VELUM_THEME_GUNMETAL         = 5,
+    /* Near-black terminal: square corners, no shadow, phosphor green and the platform
+     * fixed-pitch face. Mono type by default (see font_style). */
+    VELUM_THEME_PHOSPHOR         = 6
 } velum_theme_preset_t;
 
 typedef enum velum_layout_preset_t {

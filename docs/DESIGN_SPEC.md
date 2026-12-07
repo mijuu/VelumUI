@@ -334,6 +334,30 @@ hues.
 The panel alphas are high on purpose: 0.98 opaque paper is what makes the gradient, grain and
 inner rule read as a *material* instead of a wash over live game pixels.
 
+### Opaque and terminal presets
+
+Three presets fill the holes the two glass themes leave. All three are opaque on purpose: the
+frame must not glow through a slab.
+
+| Token | Blackout | Gunmetal | Phosphor |
+|---|---|---|---|
+| `surface` | `#050607` @ 0.98 | `#262B32` @ 0.97 | `#050806` @ 0.99 |
+| `surface_bottom` | — | `#0E1115` @ 0.97 | — |
+| `accent` | `#FFD60A` | `#FF9E3D` | `#39FF88` |
+| `radius_panel/row/modal` | 0 / 0 / 0 | 6 / 4 / 8 | 0 / 0 / 0 |
+| `shadow_blur` / `offset` / `alpha` | 0 (none) | 12 / 4 / 0.60 | 0 (none) |
+| `glow_width` | 2 | 2 | 3 |
+| `backdrop_blur` | 0.35 | 1.0 | 0.70 |
+| `panel_grain` / `panel_vignette` | — | 0.02 / 0.25 | 0.025 / 0.30 |
+| `font_style` | sans | sans | mono |
+| flags | radius, shadow, backdrop | — | radius, shadow |
+
+Blackout and Phosphor are the two presets that set `VELUM_THEME_LITERAL_*`: their 0 dp corners
+and absent shadow are real values, not unset ones. Blackout keeps the 2 dp focus rim because a
+near-black raised surface still needs a cue; Phosphor thickens it to 3 dp so the rim reads as
+phosphor bloom. Gunmetal is the only opaque preset with a gradient, and it deliberately has no
+finish flags: every value it uses is non-zero.
+
 ### Surface finish and ink tokens (appended to `velum_theme_t`)
 
 Seven fields were appended after `section_h` for the Parchment idiom. **Every one is inert at its

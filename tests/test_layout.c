@@ -760,12 +760,16 @@ static void test_theme_contrast(void) {
 }
 
 static void test_contrast_on_composited_panel(void) {
-    const velum_theme_preset_t presets[3] = { VELUM_THEME_CONSOLE_OBSIDIAN,
+    const velum_theme_preset_t presets[6] = { VELUM_THEME_CONSOLE_OBSIDIAN,
                                               VELUM_THEME_HORIZON_SLATE,
-                                              VELUM_THEME_PARCHMENT };
-    const char *names[3] = { "obsidian", "slate", "parchment" };
+                                              VELUM_THEME_PARCHMENT,
+                                              VELUM_THEME_BLACKOUT,
+                                              VELUM_THEME_GUNMETAL,
+                                              VELUM_THEME_PHOSPHOR };
+    const char *names[6] = { "obsidian", "slate", "parchment",
+                             "blackout", "gunmetal", "phosphor" };
 
-    for (int i = 0; i < 3; ++i) {
+    for (int i = 0; i < 6; ++i) {
         velum_theme_t t;
         velum_theme_builtin(&t, presets[i]);
         float ink = relative_luminance(&t.text_primary);
@@ -996,6 +1000,48 @@ static void test_mono_font_style(void) {
     velum_theme_complete(&u);
     CHECK(u.font_style == VELUM_FONT_SANS, "an unknown family must complete to sans, got %d",
           u.font_style);
+    API()->destroy(c);
+}
+
+/* The three opaque presets are the consumers of the appended capabilities: Blackout and
+ * Phosphor carry literal zeros, Gunmetal carries the finished surface, Phosphor carries mono. */
+static void test_opaque_and_terminal_presets(void) {
+    velum_theme_t b;
+    velum_theme_builtin(&b, VELUM_THEME_BLACKOUT);
+    CHECK((b.flags & VELUM_THEME_LITERAL_RADIUS) && (b.flags & VELUM_THEME_LITERAL_SHADOW) &&
+          (b.flags & VELUM_THEME_LITERAL_BACKDROP), "blackout must opt into its literal zeros");
+    CHECK(b.radius_panel == 0.0f && b.radius_row == 0.0f && b.radius_modal == 0.0f,
+          "blackout corners are square, %.1f/%.1f/%.1f",
+          b.radius_panel, b.radius_row, b.radius_modal);
+    CHECK(b.shadow_blur == 0.0f, "blackout has no shadow");
+    CHECK(b.backdrop_blur > 0.0f && b.backdrop_blur < 1.0f,
+          "blackout keeps a mostly sharp frame, got %.2f", b.backdrop_blur);
+    CHECK(b.surface.a > 0.95f, "blackout is opaque, alpha=%.2f", b.surface.a);
+
+    velum_theme_t g;
+    velum_theme_builtin(&g, VELUM_THEME_GUNMETAL);
+    CHECK(g.surface_bottom.a > 0.0f && g.surface_bottom.r < g.surface.r,
+          "gunmetal needs a top-lit gradient");
+    CHECK(g.panel_grain > 0.0f && g.panel_vignette > 0.0f,
+          "gunmetal is a finished surface");
+    CHECK(g.radius_panel > 0.0f && g.shadow_blur > 0.0f,
+          "gunmetal keeps rounded, shadowed chrome");
+
+    velum_theme_t p;
+    velum_theme_builtin(&p, VELUM_THEME_PHOSPHOR);
+    CHECK(p.font_style == VELUM_FONT_MONO, "phosphor is the mono preset, got %d", p.font_style);
+    CHECK(p.radius_panel == 0.0f && p.shadow_blur == 0.0f, "phosphor is square and unlit");
+    CHECK(p.glow_width > b.glow_width, "phosphor keeps a thicker rim than blackout");
+    CHECK(p.backdrop_blur > 0.0f && p.backdrop_blur < 1.0f,
+          "phosphor softens partially, got %.2f", p.backdrop_blur);
+
+    /* The flags must survive the live set_theme path, not only the builtin filler. */
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_theme(c, &b);
+    CHECK(c->theme.radius_panel == 0.0f, "the live context must keep the square corners");
+    API()->set_theme(c, &p);
+    CHECK(c->theme.font_style == VELUM_FONT_MONO && c->theme.radius_row == 0.0f,
+          "the live context must keep the mono family and square rows");
     API()->destroy(c);
 }
 
@@ -1235,5 +1281,6 @@ void run_suite_layout(void) {
     test_mono_font_style();
     test_set_theme_preserves_state();
     test_parchment_theme_and_surface_tokens();
+    test_opaque_and_terminal_presets();
     test_large_page_viewport_culling();
 }

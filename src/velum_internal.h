@@ -6,6 +6,7 @@
  *   layout   draw list, hit zones, paragraphs, panels, the two presets
  *   widgets  the closed widget set (switch, segmented, select, slider)
  *   overlay  the option list and the confirm modal, plus the surface registry
+ *   toast    the non-blocking notice channel: ring queue, springs, badge and pill layout
  *   padtest  the controller test, a self-contained read-only surface
  *   theme    colors, text utilities, presets, struct_size-safe copies, chrome strings
  *   spring   the damped spring
@@ -26,6 +27,9 @@
 #define VELUM_MAX_CMDS 2048
 #define VELUM_MAX_PTR_EVENTS 64
 #define VELUM_TOAST_MAX 192
+#define VELUM_TOAST_MAX_VISIBLE 4u  /* notices dwelling at once; a fifth retires the oldest */
+#define VELUM_TOAST_RING_CAP 8u     /* peak alive slots, leaving ones included */
+#define VELUM_TOAST_DEFAULT_MS 2200u
 #define VELUM_PAD_NAME_MAX 64
 #define VELUM_MAX_ROWS 256          /* rows drawn in one frame; larger pages are culled, not cut */
 #define VELUM_MAX_ZONES 1024
@@ -266,6 +270,32 @@ typedef enum velum_overlay_kind_t {
 
 typedef struct velum_layout_t velum_layout_t;   /* defined in velum_draw.h, layout-private */
 
+/* ---------------------------------------------------------------------------------------------
+ * Toast channel
+ * ------------------------------------------------------------------------------------------- */
+
+/* One notice. `duration` and `elapsed` are seconds of dwell; the two springs are the visual
+ * channels: `alpha` is the 0..1 fade (and the 0.96 -> 1.0 scale), `offset_y` is the slot's
+ * displacement in dp away from the anchor edge, so a newly posted notice pushes the older ones
+ * further into the stack instead of teleporting them. `just_posted` guards the first step against
+ * a clock jump: a stall before the post must not be charged to the new notice's dwell. */
+typedef struct velum_toast_slot_t {
+    char text[VELUM_TOAST_MAX];
+    velum_toast_icon_t icon;
+    float duration, elapsed;
+    int32_t exiting;            /* the dwell is over: only the fade is still running */
+    int32_t just_posted;
+    velum_spring_t alpha;
+    velum_spring_t offset_y;
+} velum_toast_slot_t;
+
+/* Slot 0 is the oldest. The queue is compacted on retirement, so a slot removal closes the gap
+ * even when a later notice leaves first. */
+typedef struct velum_toast_queue_t {
+    velum_toast_slot_t slots[VELUM_TOAST_RING_CAP];
+    uint32_t head, count;
+} velum_toast_queue_t;
+
 /* What one surface contributes to the lifecycle. A member may be NULL: a surface that draws
  * only (the controller test has no schema-backed selection) leaves the rest out. */
 typedef struct velum_surface_ops_t {
@@ -375,10 +405,11 @@ struct velum_context_t {
     int64_t last_advance_ns;
     int32_t have_advanced;
 
-    char toast[VELUM_TOAST_MAX];
-    int32_t toast_error;
-    int64_t toast_until_ns;
-    velum_spring_t toast_y;
+    /* The toast channel is independent of the menu: it is not a surface, owns no focus and no
+     * hit zones, and keeps running while the menu is closed. `toast_anchor` is the stack's
+     * corner; it is read at layout time, so changing it moves live notices too. */
+    velum_toast_queue_t toast_q;
+    velum_toast_anchor_t toast_anchor;
 
     /* The controller test (overlay == 3) is a read-only surface: it belongs to no schema item
      * and holds no selection. `pad_live` is the last submitted pad, so it can be compared to
@@ -468,8 +499,6 @@ void    velum_advance(velum_context_t *c, int64_t now_ns);
 /* Lifecycle entry points the input surface and the api table both call. */
 void    velum_open(velum_context_t *c, int64_t now_ns);
 void    velum_request_close(velum_context_t *c, int64_t now_ns);
-void    velum_post_toast(velum_context_t *c, const char *message, int32_t is_error,
-                         uint32_t duration_ms);
 void    velum_server_set_value(velum_context_t *c, const velum_item_t *it, velum_value_t v);
 uint32_t velum_total_visible_focusable(const velum_context_t *c);
 /* 1 when the item's value differs from the baseline taken at open, so it is waiting for a
@@ -502,6 +531,22 @@ void velum_input_handle_gamepad(velum_context_t *c, uint32_t now_btn, uint32_t p
 void velum_input_handle_pointer(velum_context_t *c, const velum_pointer_t *p, int64_t now_ns);
 /* One frame of scroll: the wheel band release and the two springs. */
 void velum_input_step_scroll(velum_context_t *c, float dt, int64_t now_ns);
+
+/* toast.c */
+/* Both post paths own a copy of the string and never touch focus, the page, the overlay or a
+ * hit zone: the channel is a display, not an input surface. */
+void    velum_post_toast(velum_context_t *c, const char *message, int32_t is_error,
+                         uint32_t duration_ms);
+void    velum_post_toast_ex(velum_context_t *c, const char *message, velum_toast_icon_t icon,
+                            uint32_t duration_ms);
+void    velum_toast_init(velum_context_t *c);
+/* Where the stack sits. An out-of-range value falls back to the top centre. */
+void    velum_set_toast_anchor(velum_context_t *c, velum_toast_anchor_t anchor);
+void    velum_toast_step(velum_context_t *c, float dt);
+void    velum_toast_apply_theme(velum_context_t *c);
+int32_t velum_toast_want_frame(const velum_context_t *c);
+/* 1 while at least one notice is on screen: the menu may be fully closed and still need frames. */
+int32_t velum_toast_has_visible(const velum_context_t *c);
 
 /* overlay.c */
 /* The active surface's contribution, or NULL at the root list. */

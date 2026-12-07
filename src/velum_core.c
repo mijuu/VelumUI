@@ -576,11 +576,10 @@ void velum_request_close(velum_context_t *c, int64_t now_ns) {
     memset(&c->pad_live, 0, sizeof c->pad_live);
     c->pad_live.struct_size = (uint32_t)sizeof c->pad_live;
     velum_press_clear(c);
-    velum_spring_set(&c->panel, 0.0f);    /* The surface and the toast leave with the menu; nothing may pop back on reopen. */
+    velum_spring_set(&c->panel, 0.0f);    /* The surface leaves with the menu; nothing may pop back on reopen. */
     velum_spring_snap(&c->overlay_anim, 0.0f);
-    c->toast[0] = 0;
-    c->toast_until_ns = 0;
-    velum_spring_snap(&c->toast_y, 0.0f);
+    /* The toast channel is not part of the surface: a notice already on screen keeps its dwell
+     * and keeps being drawn after the menu is gone. */
     c->close_wait_ns = now_ns;
 }
 
@@ -593,7 +592,11 @@ int32_t velum_is_capturing_input(velum_context_t *c) {
 int32_t velum_want_frame(velum_context_t *c, int64_t now_ns) {
     if (!c) return 0;
     velum_advance(c, now_ns);
-    if (c->state == VELUM_STATE_CLOSED) return 0;
+    if (c->state == VELUM_STATE_CLOSED) {
+        /* A closed menu still owes the host frames while a toast is on screen: that is the
+         * whole point of a channel that does not need the menu open. */
+        return velum_toast_want_frame(c);
+    }
     /* A chrome swap (labels or controller family) needs exactly one repaint even when every
      * spring is already at rest. */
     if (c->chrome_dirty) { c->chrome_dirty = 0; return 1; }
@@ -614,7 +617,7 @@ int32_t velum_want_frame(velum_context_t *c, int64_t now_ns) {
         if (!velum_spring_rest(&c->item_springs[i])) return 1;
     if (!velum_spring_rest(&c->scroll)) return 1;
     if (!velum_spring_rest(&c->scroll_band_s)) return 1;
-    if (c->toast[0] && (c->toast_until_ns > now_ns || !velum_spring_rest(&c->toast_y))) return 1;
+    if (velum_toast_want_frame(c)) return 1;
     /* The root row ticker is the only ticker left at the root; the overlay's own is the
      * surface's business above. */
     if (c->overlay == VELUM_OVERLAY_NONE && (c->row_ticker_pending || c->row_ticker_active))
@@ -729,16 +732,9 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
 
     /* Toast: it enters on its spring, lives for the caller's duration, then leaves on the same
      * spring. The string is only cleared once the exit has settled, so no glyph vanishes
-     * mid-fade. */
-    if (c->toast[0]) {
-        if (c->toast_until_ns <= now_ns) velum_spring_set(&c->toast_y, 0.0f);
-        velum_spring_step(&c->toast_y, dt);
-        if (c->toast_until_ns <= now_ns && velum_spring_rest(&c->toast_y)) {
-            velum_spring_snap(&c->toast_y, 0.0f);
-            c->toast[0] = 0;
-            c->toast_until_ns = 0;
-        }
-    }
+     * mid-fade. The channel owns its own queue and is deliberately independent of the menu's
+     * lifecycle. */
+    velum_toast_step(c, dt);
 
     /* Scroll follows the focus, clamped in layout; the step itself lives with the input code,
      * because the wheel band and the touch drag share the same two springs. */
@@ -748,17 +744,11 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
         int32_t held = (c->prev_btn & ~VELUM_BTN_MENU) != 0;
         if (velum_spring_rest(&c->panel) && !held) {
             c->state = VELUM_STATE_CLOSED;
-            c->toast[0] = 0;
-            c->toast_until_ns = 0;
-            velum_spring_snap(&c->toast_y, 0.0f);
             if (c->cfg.on_closed) c->cfg.on_closed(c->cfg.user);
         } else if (!c->close_wait_ns) {
             c->close_wait_ns = now_ns;
         } else if (now_ns - c->close_wait_ns > 500000000ll && velum_spring_rest(&c->panel)) {
             c->state = VELUM_STATE_CLOSED;
-            c->toast[0] = 0;
-            c->toast_until_ns = 0;
-            velum_spring_snap(&c->toast_y, 0.0f);
             if (c->cfg.on_closed) c->cfg.on_closed(c->cfg.user);
         }
     }
@@ -797,22 +787,6 @@ int32_t velum_needs_restart(velum_context_t *c) {
     return 0;
 }
 
-void velum_post_toast(velum_context_t *c, const char *message, int32_t is_error, uint32_t duration_ms) {
-    if (!c) return;
-    if (!message) return;
-    size_t n = strlen(message);
-    if (n >= VELUM_TOAST_MAX) n = VELUM_TOAST_MAX - 1;
-    memcpy(c->toast, message, n);
-    c->toast[n] = 0;
-    c->toast_error = is_error;
-    int64_t base = c->now_ns ? c->now_ns : velum_now_ns();
-    c->toast_until_ns = base + (int64_t)(duration_ms ? duration_ms : 2200u) * 1000000ll;
-    /* A toast that is still leaving restarts from where it is; one that is fully gone enters
-     * from nothing rather than from the previous exit's tail. */
-    if (c->toast_y.x <= VELUM_ANIM_SNAP) velum_spring_snap(&c->toast_y, 0.0f);
-    velum_spring_set(&c->toast_y, 1.0f);
-}
-
 /* ---------------------------------------------------------------------------------------------
  * Render
  * ------------------------------------------------------------------------------------------- */
@@ -820,7 +794,7 @@ void velum_post_toast(velum_context_t *c, const char *message, int32_t is_error,
 void velum_render(velum_context_t *c, int64_t now_ns, const velum_frame_t *f) {
     if (!c || !f) return;
     velum_advance(c, now_ns);
-    if (c->state == VELUM_STATE_CLOSED) return;
+    if (c->state == VELUM_STATE_CLOSED && !velum_toast_has_visible(c)) return;
 
     /* A host built against an older header declares a shorter frame: read what it has and let
      * the appended fields read as "not provided" instead of as garbage past its end. */
@@ -902,7 +876,8 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
     velum_spring_init(&c->scroll, c->theme.omega_scroll, c->theme.zeta_scroll, 0.0f);
     velum_spring_init(&c->scroll_band_s, c->theme.omega_scroll_band,
                       c->theme.zeta_scroll_band, 0.0f);
-    velum_spring_init_unit(&c->toast_y, c->theme.omega_toast, c->theme.zeta_toast, 0.0f);
+    velum_spring_init(&c->info_scroll, c->theme.omega_scroll, c->theme.zeta_scroll, 0.0f);
+    velum_toast_init(c);
     velum_spring_init_unit(&c->tab_anim, c->theme.omega_focus, c->theme.zeta_focus, 0.0f);
     velum_spring_init_unit(&c->page_anim, c->theme.omega_focus, c->theme.zeta_focus, 1.0f);
     velum_spring_init_unit(&c->overlay_anim, c->theme.omega_modal, c->theme.zeta_modal, 0.0f);
@@ -910,7 +885,6 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
                            0.0f);
     velum_spring_init_unit(&c->overlay_page_anim, c->theme.omega_focus, c->theme.zeta_focus,
                            1.0f);
-    velum_spring_init(&c->info_scroll, c->theme.omega_scroll, c->theme.zeta_scroll, 0.0f);
     c->page_dir = 1;
     c->overlay_page_dir = 1;
     c->overlay_closing_item = -1;
@@ -1412,7 +1386,7 @@ void velum_set_theme(velum_context_t *c, const velum_theme_t *theme) {
     c->scroll_band_s.zeta = c->theme.zeta_scroll_band;
     c->overlay_anim.omega = c->theme.omega_modal;
     c->overlay_anim.zeta = c->theme.zeta_modal;
-    c->toast_y.omega = c->theme.omega_toast; c->toast_y.zeta = c->theme.zeta_toast;
+    velum_toast_apply_theme(c);
     for (uint32_t i = 0; c->item_springs && i < c->item_total; ++i) {
         c->item_springs[i].omega = c->theme.omega_widget;
         c->item_springs[i].zeta = c->theme.zeta_widget;
@@ -1487,7 +1461,9 @@ static const velum_api_t g_api = {
     velum_set_on_change,
     velum_set_page,
     velum_set_item_state,
-    velum_open_info_modal
+    velum_open_info_modal,
+    velum_post_toast_ex,
+    velum_set_toast_anchor
 };
 
 VELUM_EXPORT const velum_api_t *velum_get_api(uint32_t version) {

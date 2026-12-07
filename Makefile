@@ -22,8 +22,8 @@ CC      ?= clang
 BUILD   := build
 
 CORE_SRC := src/velum_spring.c src/velum_theme.c src/velum_core.c src/velum_input.c \
-            src/velum_layout.c src/velum_widgets.c src/velum_overlay.c src/velum_padtest.c \
-            src/velum_info.c
+            src/velum_layout.c src/velum_widgets.c src/velum_overlay.c src/velum_toast.c \
+            src/velum_padtest.c src/velum_info.c
 CORE_OBJ := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE_SRC))
 VK_OBJ      := $(BUILD)/velum_vk.o
 VK_FONT_CT  := $(BUILD)/velum_vk_font_ct.o
@@ -177,6 +177,13 @@ snapshot: $(PREVIEW)
 		--preset card --theme slate --lang en --cheats-jump --srgb 1 --size 2560x1600
 	$(PREVIEW) --headless --out $(SNAPDIR)/35_info_modal_drawer_zh.png \
 		--preset drawer --theme obsidian --lang zh --cheats-detail --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/36_toast_stack_drawer_zh.png \
+		--preset drawer --theme obsidian --lang zh --toast-stack --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/37_toast_combat_closed_en.png \
+		--preset drawer --theme obsidian --lang en --toast-combat --srgb 1 --size 1920x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/38_toast_bottom_right_card_en.png \
+		--preset card --theme slate --lang en --toast-stack --toast-anchor bottom-right \
+		--srgb 1 --size 1920x1080
 
 # The same scenarios, recorded by the Vulkan backend through MoltenVK. The flags are identical to
 # `snapshot` above, plus --backend vulkan, so a pixel diff measures the two renderers and nothing
@@ -206,6 +213,13 @@ snapshot-vk: $(PREVIEW)
 		--preset drawer --theme obsidian --lang zh --cheats-loaded --srgb 1 --size 2400x1080
 	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/35_info_modal_drawer_zh.png \
 		--preset drawer --theme obsidian --lang zh --cheats-detail --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/36_toast_stack_drawer_zh.png \
+		--preset drawer --theme obsidian --lang zh --toast-stack --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/37_toast_combat_closed_en.png \
+		--preset drawer --theme obsidian --lang en --toast-combat --srgb 1 --size 1920x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/38_toast_bottom_right_card_en.png \
+		--preset card --theme slate --lang en --toast-stack --toast-anchor bottom-right \
+		--srgb 1 --size 1920x1080
 
 # The Android text path on a Mac: a second libvelum.dylib whose only difference is the FreeType
 # rasterizer, plus a previewer binary that lives beside it so @loader_path picks it up. This is

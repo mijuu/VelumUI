@@ -674,6 +674,13 @@ static int mtl_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *
 
     id<MTLCommandBuffer> cb = (id<MTLCommandBuffer>)f->be.mtl.cmd_buffer;
 
+    /* A frame that carries no backdrop command is a toast-only frame over a closed menu. The
+     * target must keep whatever the host already had in it, and the blur chain must be skipped:
+     * there is nothing to blur and the player is looking at a live game frame, not a frozen one. */
+    int32_t has_backdrop_cmd = 0;
+    for (int32_t i = 0; i < c->cmd_n; ++i)
+        if (c->cmds[i].kind == VELUM_CMD_BACKDROP) { has_backdrop_cmd = 1; break; }
+
     if (game) {
         float gw = (float)game.width, gh = (float)game.height;
         float s_cov = fmaxf(m->W / gw, m->H / gh);
@@ -683,7 +690,7 @@ static int mtl_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *
         U.cover[2] = gw * s_fit / m->W;
         U.cover[3] = gh * s_fit / m->H;
 
-        if (!m->blur_valid || m->blur_rev != f->backdrop_revision) {
+        if (has_backdrop_cmd && (!m->blur_valid || m->blur_rev != f->backdrop_revision)) {
             pass_fullscreen(m, cb, m->half, pipes->capture, game, &U);
             pass_fullscreen(m, cb, m->quarter, pipes->down, m->half, &U);
             pass_fullscreen(m, cb, m->eighth, pipes->down, m->quarter, &U);
@@ -696,11 +703,28 @@ static int mtl_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *
 
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
     rp.colorAttachments[0].texture = target;
-    rp.colorAttachments[0].loadAction = MTLLoadActionClear;
+    /* Load when the host's own render is what the toasts sit on; clear otherwise, exactly as
+     * before, so every existing whole-menu scenario is byte-identical. */
+    rp.colorAttachments[0].loadAction = (!has_backdrop_cmd && !game) ? MTLLoadActionLoad
+                                                                     : MTLLoadActionClear;
     rp.colorAttachments[0].clearColor = MTLClearColorMake(0.02, 0.025, 0.035, 1.0);
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
     [e setScissorRect:make_scissor(0, 0, (NSUInteger)m->W, (NSUInteger)m->H)];
+
+    /* A standalone previewer hands over a game texture instead of a pre-rendered target: draw it
+     * sharp and un-dimmed, because there is no menu and therefore no scrim to apply. */
+    if (!has_backdrop_cmd && game) {
+        U.dim[0] = 0.0f; U.dim[1] = 0.0f; U.dim[2] = 0.0f; U.dim[3] = 0.0f;
+        U.vign[0] = 0.0f; U.vign[1] = 0.0f; U.vign[2] = 0.0f; U.vign[3] = 0.0f;
+        U.flags[2] = 0.0f;
+        [e setRenderPipelineState:pipes->backdrop];
+        [e setFragmentBytes:&U length:sizeof U atIndex:0];
+        [e setFragmentTexture:game atIndex:0];
+        [e setFragmentTexture:game atIndex:1];
+        [e setFragmentSamplerState:m->samp atIndex:0];
+        [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
+    }
 
     for (int32_t i = 0; i < c->cmd_n; ++i) {
         const velum_cmd_t *k = &c->cmds[i];

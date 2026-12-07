@@ -90,6 +90,7 @@ typedef struct {
 typedef struct {
     VkFormat    fmt;
     VkRenderPass rp;                /* legacy path only; VK_NULL_HANDLE for dynamic rendering */
+    VkRenderPass rp_load;           /* same, with LOAD_OP_LOAD: a toast-only frame */
     VkPipeline  backdrop, rect, text;
 } vk_fmt_pipe;
 
@@ -664,12 +665,15 @@ static VkPipelineLayout make_pl(vk_impl *m, VkDescriptorSetLayout dsl) {
     return pl;
 }
 
-static VkRenderPass make_rp(vk_impl *m, VkFormat fmt) {
+/* Two passes per format: one that clears the target (the whole-menu frame) and one that loads it
+ * (a toast-only frame over a closed menu, where the host's own render is what the pills sit on).
+ * `load_op` is the only difference, so the two cannot drift. */
+static VkRenderPass make_rp(vk_impl *m, VkFormat fmt, VkAttachmentLoadOp load_op) {
     VkAttachmentDescription a;
     memset(&a, 0, sizeof a);
     a.format = fmt;
     a.samples = VK_SAMPLE_COUNT_1_BIT;
-    a.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+    a.loadOp = load_op;
     a.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
     a.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
     a.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
@@ -1033,8 +1037,15 @@ static vk_fmt_pipe *fmt_pipe(vk_impl *m, VkFormat fmt) {
     memset(p, 0, sizeof *p);
     p->fmt = fmt;
     if (!m->has_dynamic_rendering) {
-        p->rp = make_rp(m, fmt);
+        p->rp = make_rp(m, fmt, VK_ATTACHMENT_LOAD_OP_CLEAR);
         if (!p->rp) { --m->fmt_n; return NULL; }
+        p->rp_load = make_rp(m, fmt, VK_ATTACHMENT_LOAD_OP_LOAD);
+        if (!p->rp_load) {
+            vk_free_rp(m, p->rp);
+            memset(p, 0, sizeof *p);
+            --m->fmt_n;
+            return NULL;
+        }
     }
     p->backdrop = make_pipe_full(m, m->m_full_vert, m->m_backdrop_frag, m->pl_tex2, fmt, p->rp, 0);
     p->rect = make_pipe_rect(m, fmt, p->rp);
@@ -1524,7 +1535,13 @@ static int vk_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *f
     VkImageView game_view = (VkImageView)f->be.vk.backdrop_view;
     int32_t have_backdrop = game_view != VK_NULL_HANDLE;
 
-    if (have_backdrop && blur_resize(m, W, H)) {
+    /* A frame with no backdrop command is a toast-only frame over a closed menu: the player is
+     * looking at a live game frame, so nothing is blurred and the target keeps its contents. */
+    int32_t has_backdrop_cmd = 0;
+    for (int32_t i = 0; i < c->cmd_n; ++i)
+        if (c->cmds[i].kind == VELUM_CMD_BACKDROP) { has_backdrop_cmd = 1; break; }
+
+    if (have_backdrop && has_backdrop_cmd && blur_resize(m, W, H)) {
         if (!m->blur_valid || m->blur_rev != f->backdrop_revision) {
             write_tex1(m, m->ds_blur[m->ring][0], m->half.view);
             write_tex1(m, m->ds_blur[m->ring][1], m->quarter.view);
@@ -1543,7 +1560,9 @@ static int vk_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *f
 
     write_tex2(m, m->ds_backdrop[m->ring],
                have_backdrop ? game_view : m->dummy.view,
-               (have_backdrop && m->blur_valid) ? m->half.view : m->dummy.view);
+               (have_backdrop && has_backdrop_cmd && m->blur_valid) ? m->half.view
+                                                                   : (have_backdrop ? game_view
+                                                                                    : m->dummy.view));
     /* A host that forgets to set the format gets the one a swapchain of this class would use,
      * rather than VK_FORMAT_UNDEFINED, which no pipeline can be built for. */
     VkFormat fmt = (VkFormat)f->be.vk.target_format;
@@ -1556,6 +1575,10 @@ static int vk_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *f
     if (!target_view) return 0;
 
     int32_t target_layout = (int32_t)f->be.vk.target_current_layout;
+    /* The host's render is already in the target and is what the toasts must sit on. An
+     * UNDEFINED layout means there are no defined contents to preserve. */
+    int32_t load_target = (!has_backdrop_cmd && !have_backdrop &&
+                           target_layout != VK_IMAGE_LAYOUT_UNDEFINED);
     VkPipelineStageFlags src_stage = target_layout == VK_IMAGE_LAYOUT_UNDEFINED
                                          ? VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT
                                          : VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
@@ -1591,7 +1614,7 @@ static int vk_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *f
         att.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO;
         att.imageView = target_view;
         att.imageLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
-        att.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        att.loadOp = load_target ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
         att.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
         att.clearValue = clear;
 
@@ -1604,21 +1627,38 @@ static int vk_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *f
         ri.pColorAttachments = &att;
         m->CmdBeginRendering(cmd, &ri);
     } else {
-        VkFramebuffer fb = fb_for(m, pipes->rp, target_view, W, H);
+        VkRenderPass active_rp = load_target ? pipes->rp_load : pipes->rp;
+        VkFramebuffer fb = fb_for(m, active_rp, target_view, W, H);
         if (!fb) return 0;
         VkRenderPassBeginInfo rpbi;
         memset(&rpbi, 0, sizeof rpbi);
         rpbi.sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        rpbi.renderPass = pipes->rp;
+        rpbi.renderPass = active_rp;
         rpbi.framebuffer = fb;
         rpbi.renderArea = full;
-        rpbi.clearValueCount = 1;
-        rpbi.pClearValues = &clear;
+        rpbi.clearValueCount = load_target ? 0u : 1u;
+        rpbi.pClearValues = load_target ? NULL : &clear;
         m->CmdBeginRenderPass(cmd, &rpbi, VK_SUBPASS_CONTENTS_INLINE);
     }
 
     m->CmdSetViewport(cmd, 0, 1, &vp);
     m->CmdSetScissor(cmd, 0, 1, &full);
+
+    /* A standalone previewer hands over a game texture instead of a pre-rendered target: draw it
+     * sharp and un-dimmed, because there is no menu and therefore no scrim to apply. */
+    if (!has_backdrop_cmd && have_backdrop) {
+        u.dim[0] = 0.0f; u.dim[1] = 0.0f; u.dim[2] = 0.0f; u.dim[3] = 0.0f;
+        u.vign[0] = 0.0f; u.vign[1] = 0.0f; u.vign[2] = 0.0f; u.vign[3] = 0.0f;
+        u.flags[2] = 0.0f;
+        m->CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes->backdrop);
+        m->CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, m->pl_tex2, 0, 1,
+                                 &m->ds_backdrop[m->ring], 0, NULL);
+        m->CmdPushConstants(cmd, m->pl_tex2,
+                            VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                            0, (uint32_t)sizeof u, &u);
+        m->CmdDraw(cmd, 3, 1, 0, 0);
+        u.flags[2] = 1.0f;
+    }
 
     /* The walk below is deliberately the same shape as velum_metal.m's: a rect that follows text
      * is above it, so pending glyphs are flushed first, and a clip flushes both batches because a
@@ -2046,7 +2086,7 @@ int velum_vk_attach(velum_context_t *c) {
 
     /* The blur pass target format is fixed, so its pipelines and pass are built once. */
     if (!m->has_dynamic_rendering) {
-        m->blur_rp = make_rp(m, VK_FORMAT_R16G16B16A16_SFLOAT);
+        m->blur_rp = make_rp(m, VK_FORMAT_R16G16B16A16_SFLOAT, VK_ATTACHMENT_LOAD_OP_CLEAR);
         if (!m->blur_rp) goto fail;
     }
     m->p_capture = make_pipe_full(m, m->m_full_vert, m->m_capture, m->pl_tex1,
@@ -2110,6 +2150,7 @@ static void vk_impl_destroy(vk_impl *m) {
             vk_free_pipe(m, m->fmts[i].rect);
             vk_free_pipe(m, m->fmts[i].text);
             vk_free_rp(m, m->fmts[i].rp);
+            vk_free_rp(m, m->fmts[i].rp_load);
         }
         vk_free_pipe(m, m->p_capture);
         vk_free_pipe(m, m->p_down);

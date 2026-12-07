@@ -458,6 +458,29 @@ typedef enum velum_lifecycle_t {
     VELUM_STATE_CLOSING_WAIT_RELEASE = 3
 } velum_lifecycle_t;
 
+/* Tone of a toast's leading badge. INFO is the neutral announcement and SUCCESS the applied
+ * change; neither implies a failure. ERROR is what the legacy `is_error` path produces and WARN
+ * flags an applied change that needs attention. Appended: hosts must recompile. */
+typedef enum velum_toast_icon_t {
+    VELUM_TOAST_ICON_INFO    = 0,  /* neutral announcement: `i` on the accent-soft tint */
+    VELUM_TOAST_ICON_SUCCESS = 1,  /* a change was applied: a check on the accent disc */
+    VELUM_TOAST_ICON_WARN    = 2,  /* applied, but something needs attention: `!` on warn */
+    VELUM_TOAST_ICON_ERROR   = 3   /* rejected or failed: `!` on danger */
+} velum_toast_icon_t;
+
+/* Where the toast stack sits on screen. TOP_CENTER is the default because a phone player holds
+ * the bottom corners: a notice there would sit under a thumb, and on the left it would cover a
+ * drawer. Top anchors stack downward from the top margin (newest row first) and bottom anchors
+ * stack upward from the bottom margin. Appended: hosts must recompile. */
+typedef enum velum_toast_anchor_t {
+    VELUM_TOAST_ANCHOR_TOP_CENTER    = 0,  /* default: horizontally centred, below the top inset */
+    VELUM_TOAST_ANCHOR_TOP_LEFT      = 1,
+    VELUM_TOAST_ANCHOR_TOP_RIGHT     = 2,
+    VELUM_TOAST_ANCHOR_BOTTOM_CENTER = 3,
+    VELUM_TOAST_ANCHOR_BOTTOM_LEFT   = 4,
+    VELUM_TOAST_ANCHOR_BOTTOM_RIGHT  = 5
+} velum_toast_anchor_t;
+
 typedef struct velum_api_t {
     uint32_t struct_size;
     uint32_t api_version;
@@ -542,6 +565,22 @@ typedef struct velum_api_t {
      * from the render thread, like set_theme. */
     void (*open_info_modal)(velum_context_t *ctx, const char *title, const char *body,
                             int64_t now_ns);
+
+    /* Post one toast onto the non-blocking channel (appended: hosts must recompile). Toasts
+     * never take focus, never block input and never appear in the focus order, so they are safe
+     * while the menu is closed and the player is in combat. At most four are visible at once and
+     * the older ones are pushed up while a new one enters; beyond that the oldest leaves early.
+     * `duration_ms` 0 means the built-in default. The string is copied and truncated on a UTF-8
+     * boundary. Call from the render thread, like set_theme. `post_toast` is the same call with
+     * INFO or ERROR. */
+    void (*post_toast_ex)(velum_context_t *ctx, const char *message, velum_toast_icon_t icon,
+                          uint32_t duration_ms);
+
+    /* Move the toast stack (appended: hosts must recompile). An out-of-range value selects
+     * VELUM_TOAST_ANCHOR_TOP_CENTER. Notices already on screen glide to the new anchor on the
+     * next frame without losing their dwell, their order or their fade; nothing else about the
+     * menu changes. Call from the render thread, like set_theme. */
+    void (*set_toast_anchor)(velum_context_t *ctx, velum_toast_anchor_t anchor);
 } velum_api_t;
 
 /* The only exported symbol needed for dlopen use. Returns NULL for an unknown version. */

@@ -444,39 +444,6 @@ static void paint_hint_bar(velum_context_t *c, const velum_layout_t *L, const ve
                          (1.0f - open_t) * t->button_gap * s, open_t, 0);
 }
 
-static void paint_toast(velum_context_t *c, const velum_layout_t *L, const velum_theme_t *t,
-                        float open_t) {
-    /* The string is cleared only once the exit spring has settled, so the toast is drawn while
-     * it is still leaving: the gate is the spring, not the deadline. */
-    if (!c->toast[0]) return;
-    float tt = velum_clampf(c->toast_y.x, 0.0f, 1.0f);
-    if (tt <= VELUM_ANIM_SNAP) return;
-    float s = L->s;
-    int32_t start = c->cmd_n;
-    float size = t->type_body * s;
-    float tw = velum_measure(c, c->toast, 1, size) + t->pad_x * s * 1.5f;
-    float maxw = L->W - 2.0f * (L->ins_l + t->pad_x * s);
-    if (tw > maxw) tw = maxw;
-    float th = size * 2.1f;
-    float tx = L->ins_l + (L->W - L->ins_l - L->ins_r - tw) * 0.5f;
-    float ty = L->H - L->ins_b - th - t->pad_y * s * 3.4f;
-
-    velum_cmd_t *k = velum_cmd_push(c, VELUM_CMD_RECT);
-    if (!k) return;
-    k->x = tx; k->y = ty; k->w = tw; k->h = th;
-    k->radius = th * 0.5f;
-    k->fill = t->toast_bg;
-    k->fill2 = t->toast_bg;
-    velum_shadow(k, t, s, 1.0f);
-    velum_border(k, c->toast_error ? t->danger : t->hairline_strong, 1.0f * s);
-    velum_text(c, tx + t->pad_x * s * 0.75f, ty + th * 0.5f - size * 0.52f,
-               tw - t->pad_x * s * 1.5f, c->toast, 1,
-               c->toast_error ? t->danger : t->text_primary, 1);
-    /* It rises into place from just below its slot and fades with the same spring. */
-    velum_cmds_transform(c, start, tx + tw * 0.5f, ty + th * 0.5f, 0.96f + 0.04f * tt, 0.0f,
-                         (1.0f - tt) * t->pad_y * s * 0.67f, tt * open_t, 0);
-}
-
 /* ------------------------------------------------------------------------------------------ */
 /* Rows                                                                                        */
 
@@ -1328,10 +1295,12 @@ void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi) {
     cmd_reset(c);
 
     const velum_theme_t *t = &c->theme;
-    float open_t = c->panel.x;
-    if (open_t < 0.0f) open_t = 0.0f;
-    if (open_t > 1.0f) open_t = 1.0f;
-    if (open_t <= 0.002f) return;
+    float open_t = velum_clampf(c->panel.x, 0.0f, 1.0f);
+    /* Two independent layers. The menu layer needs the panel to exist; the toast layer does not,
+     * so a host can confirm something to a player who never opened the menu. */
+    int32_t show_menu = open_t > VELUM_ANIM_SNAP;
+    int32_t show_toast = velum_toast_has_visible(c);
+    if (!show_menu && !show_toast) return;
 
     velum_layout_t L;
     memset(&L, 0, sizeof L);
@@ -1341,27 +1310,32 @@ void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi) {
     c->ui_scale = L.s;
     L.ins_l = c->ins_l; L.ins_t = c->ins_t; L.ins_r = c->ins_r; L.ins_b = c->ins_b;
 
-    /* The backdrop command first: dim, vignette and the blurred frame. All three ramp with the
-     * panel, so the frozen frame is not dimmed a frame before the panel exists. */
-    velum_cmd_t *bd = velum_cmd_push(c, VELUM_CMD_BACKDROP);
-    if (bd) {
-        bd->x = 0; bd->y = 0; bd->w = L.W; bd->h = L.H;
-        bd->fill = velum_color_mul_a(&t->bg_dim, open_t);
-        bd->border = velum_color_mul_a(&t->bg_vignette, open_t);
-        bd->glass = open_t;
+    if (show_menu) {
+        /* The backdrop command first: dim, vignette and the blurred frame. All three ramp with the
+         * panel, so the frozen frame is not dimmed a frame before the panel exists. */
+        velum_cmd_t *bd = velum_cmd_push(c, VELUM_CMD_BACKDROP);
+        if (bd) {
+            bd->x = 0; bd->y = 0; bd->w = L.W; bd->h = L.H;
+            bd->fill = velum_color_mul_a(&t->bg_dim, open_t);
+            bd->border = velum_color_mul_a(&t->bg_vignette, open_t);
+            bd->glass = open_t;
+        }
+
+        if (c->layout == VELUM_LAYOUT_CARD_CENTER) layout_card(c, &L, t, open_t);
+        else layout_drawer(c, &L, t, open_t);
+
+        /* The overlay scrim covers the panel, so the overlay and the hint bar are drawn above it.
+         * The hint bar adapts to the surface that is actually active. A surface that is already
+         * closed keeps drawing while it fades out: it is visual only, so the root list
+         * underneath is interactive from the frame the state returned. */
+        if (c->overlay != VELUM_OVERLAY_NONE || c->overlay_closing != VELUM_OVERLAY_NONE)
+            velum_layout_overlay(c, &L, t, open_t);
+        paint_hint_bar(c, &L, t, open_t);
     }
 
-    if (c->layout == VELUM_LAYOUT_CARD_CENTER) layout_card(c, &L, t, open_t);
-    else layout_drawer(c, &L, t, open_t);
-
-    /* The overlay scrim covers the panel, so the overlay, the hint bar and the toast are all
-     * drawn above it. The hint bar adapts to the surface that is actually active. A surface that
-     * is already closed keeps drawing while it fades out: it is visual only, so the root list
-     * underneath is interactive from the frame the state returned. */
-    if (c->overlay != VELUM_OVERLAY_NONE || c->overlay_closing != VELUM_OVERLAY_NONE)
-        velum_layout_overlay(c, &L, t, open_t);
-    paint_hint_bar(c, &L, t, open_t);
-    paint_toast(c, &L, t, open_t);
+    /* The toast channel is the highest Z-order layer: it is drawn last, above the panel, every
+     * overlay and the hint bar, and it adds no hit zones. */
+    if (show_toast) velum_toast_layout(c, &L, t);
 }
 
 /* ------------------------------------------------------------------------------------------ */

@@ -227,6 +227,7 @@ One compilation unit each, all inside the single `libvelum`:
 | `velum_layout.c` | draw primitives, hit zones, paragraphs, panels, the two presets, hit testing | change page/focus/selection |
 | `velum_widgets.c` | the closed set `ROW`/`SWITCH`/`SEGMENTED`/`SLIDER`/`DROPDOWN`/`PAGED_LIST`/`ACTION_BAR` paints | be extendable from the host |
 | `velum_overlay.c` | the option list, the confirm modal, the surface registry | know the root list's geometry |
+| `velum_toast.c` | the non-blocking notice channel: ring queue, dwell clock, push-up springs, the four tone badges and the anchored pill layout | add a hit zone, take focus, or be reachable from the surface registry |
 | `velum_padtest.c` | the controller test surface, start to finish | mutate the schema |
 | `velum_info.c` | the read-only scrollable info modal surface, start to finish | mutate the schema |
 | `velum_theme.c` | colors, text utilities, presets, `struct_size`-safe copies, chrome strings | know geometry |
@@ -237,7 +238,7 @@ One compilation unit each, all inside the single `libvelum`:
 
 `src/velum_internal.h` is the shared state and the cross-module contracts;
 `src/velum_draw.h` is layout-private (draw list, zones, widgets, surfaces) and is included only
-by `velum_layout.c`, `velum_widgets.c`, `velum_overlay.c`, `velum_padtest.c` and
+by `velum_layout.c`, `velum_widgets.c`, `velum_overlay.c`, `velum_toast.c`, `velum_padtest.c` and
 `velum_info.c`. Core and input therefore cannot emit a draw command, and layout cannot mutate
 state.
 
@@ -358,6 +359,20 @@ emit the same pixels, so a correctness fix here has to land in both at once.
   `hint_detail`, `hint_section`, `info_close` and `info_scroll_hint`; all seven are completed from
   the defaults when a host leaves them zero, and both hint strings follow `gamepad_type` when
   left NULL.
+- The toast channel is the most recent append. `velum_toast_icon_t` (`INFO`/`SUCCESS`/`WARN`/`ERROR`)
+  and `post_toast_ex` were added at the end of `velum_api_t`, and `velum_toast_anchor_t`
+  (`TOP_CENTER` default, `TOP_LEFT`/`TOP_RIGHT`/`BOTTOM_CENTER`/`BOTTOM_LEFT`/`BOTTOM_RIGHT`) and
+  `set_toast_anchor` after it; the legacy `post_toast` keeps its position and is implemented in
+  terms of the new call, so a host built against the old header still links and still gets a toast.
+  Nothing else in the ABI moved — the queue lives in the internal context only.
+- The closed-menu toast frame leans on the backend contract in §6. With no `VELUM_CMD_BACKDROP`
+  in the draw list, both renderers must **load** the target instead of clearing it
+  (`MTLLoadActionLoad`; `VK_ATTACHMENT_LOAD_OP_LOAD` through the second legacy render pass
+  `rp_load`, or `loadOp` under dynamic rendering) so the host's own render stays underneath, and
+  both skip the blur chain because there is no frozen frame to blur. A host that passes a game
+  texture rather than a pre-rendered target gets it drawn sharp and un-dimmed on top of that load.
+  `load_target` is false when `target_current_layout` is `VK_IMAGE_LAYOUT_UNDEFINED`, because there
+  are no defined contents to preserve.
 - The action strip follows the same rule. `velum_item_t` then grew `actions` (an array of
   `velum_action_btn_t`) and `action_count`; a host built against the older header reads them as
   `NULL` and `0`, which is exactly "no strip", so an item that names `VELUM_ITEM_ACTION_BAR`

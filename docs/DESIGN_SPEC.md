@@ -98,6 +98,14 @@ one is a bug, not a style opinion.
    `confirm_title` opens the same confirmation surface a `ROW` uses, on Cancel when destructive,
    and the confirmation reports that button's own id.
 
+15. **Notices do not take the menu, the focus or the input.** `TOAST` is not a surface: it owns a
+   ring queue of at most four visible pills, adds **no hit zone**, never appears in the focus
+   order and never changes page, focus, overlay or selection. It is therefore legal — and the
+   normal case — for a toast to be posted and drawn while the menu is `CLOSED` and the player is
+   in combat, so a host can confirm "frame generation on" without interrupting anything. The
+   channel has its own springs and its own dwell clock; it survives `velum_request_close()` and
+   keeps asking for frames until the last pill has faded. See §8.
+
 ## 1. Scale and grid
 
 ```
@@ -336,6 +344,54 @@ Shadows are analytic: a Gaussian of `shadow_blur` evaluated from the SDF, not a 
   are `accent` too. `Left`/`Right` still step the value, and the overlay keeps its check, pager
   and current-page opening.
 
+### Toast chrome
+
+A toast is a pill inside the safe insets, above every other layer, positioned by one of six
+anchors (`velum_toast_anchor_t`). The default is **`TOP_CENTER`**: a phone player holds the two
+bottom corners, so a notice there would sit under a thumb, and the bottom-left also collides with
+the drawer preset. Every number is derived from an existing token; there is no toast-only geometry
+token.
+
+| Part | Derived from |
+|---|---|
+| pill height | `type_body × 2.3` |
+| pill radius | half the pill height (a full pill) |
+| row stride (stack spacing) | pill height + `row_gap` |
+| badge diameter | `line_caption + 4` |
+| pill left padding | `pad_x × 0.55` |
+| pill right padding | `pad_x × 0.75` |
+| badge-to-text gap | `row_gap × 1.25` |
+| horizontal band | `ins_l + pad_x` .. `W − ins_r − pad_x` |
+| max pill width | `min(info_modal_w, band width)`; the message ellipsises |
+| top margin (`TOP_*`) | `ins_t + pad_y × 0.75`, stack grows **downward** |
+| bottom margin (`BOTTOM_*`) | `ins_b + pad_y × 0.75`, stack grows **upward** |
+| pill fill | `toast_bg`, with the standard shadow at strength `1.0` |
+
+Horizontal placement follows the anchor: `_LEFT` puts the pill's left edge at the band start,
+`_RIGHT` puts its right edge at the band end, and `_CENTER` centres the pill in the band. In every
+case the newest notice sits nearest the anchor edge and older notices are one stride further into
+the stack.
+
+The anchor is a runtime property, not a build-time one: `set_toast_anchor(ctx, anchor)` moves a
+live stack on the next frame and leaves every notice's dwell, order and fade alone. Out-of-range
+values fall back to `TOP_CENTER`.
+
+Four tones, one badge each. The tone changes the badge and the pill's rim, never the geometry:
+
+| Tone | Badge | Glyph | Pill rim | Ink |
+|---|---|---|---|---|
+| `INFO` | `accent_soft` fill, `accent` rim `1 dp` | `i` | `hairline_strong` | `text_primary` |
+| `SUCCESS` | solid `accent` disc | `✓` | `hairline_strong` mixed 55% toward `accent` | `text_primary` |
+| `WARN` | solid `warn` disc | `!` | `hairline_strong` mixed 55% toward `warn` | `text_primary` |
+| `ERROR` | solid `danger` disc | `!` | `danger` | `danger` |
+
+The badge glyph is `toast_bg` on a solid disc and `accent` on the `INFO` tint, so it always reads
+against its own fill. The message is `type_body` / `text_primary` (or `danger`), left-aligned;
+one line, ellipsised, never wrapped. The old single centred pill (one string, either tone, centred
+at the bottom) no longer exists. Note that the pill is centred *by the anchor*, not by the message
+length: a short notice is a short pill placed at the anchor's horizontal rule, not a full-width
+bar with the text centred inside it.
+
 ## 6. Motion
 
 All motion is a damped spring, integrated with the implicit step:
@@ -352,7 +408,8 @@ the channel measures:
 | Channel kind | Position band | Velocity band |
 |---|---|---|
 | layout, measured in dp (`focus_y`, `focus_h`, `scroll`, `scroll_band_s`) | `< 0.25 dp` | `< 0.05 dp/s` |
-| normalized 0..1 or index (`panel`, `tab_anim`, `page_anim`, `overlay_anim`, `overlay_sel_anim`, `overlay_page_anim`, `toast_y`, widget springs) | `< 0.002` | `< 0.02 /s` |
+| normalized 0..1 or index (`panel`, `tab_anim`, `page_anim`, `overlay_anim`, `overlay_sel_anim`, `overlay_page_anim`, `toast alpha`, widget springs) | `< 0.002` | `< 0.02 /s` |
+| toast row offset in dp (`offset_y`) | `< 0.25 dp` | `< 0.05 dp/s` |
 
 The band has to match the units. A single dp band applied to a 0..1 channel would call it settled
 the moment it moved less than a quarter of its whole travel, so a slider would teleport instead of
@@ -367,7 +424,7 @@ glide; the normalized band is what makes `0 → 1` springs actually animate.
 | scroll position | 26 | 1.00 | follows focus, clamped to content |
 | scroll band return | 14 | 0.90 | slow, iOS-like release of the wheel/touch overscroll |
 | widget value | 32 | 0.92 | switch thumb travel + track colour mix, slider fill + knob, segmented pill + adjacent label cross-fade |
-| toast enter/exit | 26 | 0.95 | scale `0.96 → 1.0`, vertical rise, alpha |
+| toast enter / push-up / exit | 26 | 0.95 | two channels per pill: `alpha` (`0 → 1`, with scale `0.96 → 1.0`) and `offset_y` (a dp offset away from the anchor edge). A new notice enters from `−pad_y × 0.67` outside the anchor edge — above its row on `TOP_*`, below it on `BOTTOM_*` — and fades in; every older live notice is retargeted one row stride further into the stack (downward on `TOP_*`, upward on `BOTTOM_*`) and glides there. On exit the pill fades out and drifts `pad_y × 0.5` further into the stack; the remaining rows close up toward the anchor edge |
 | overlay selection | 28 | 1.00 | one highlight sliding between rows; modal buttons cross-fade instead of moving |
 | overlay page flip | 28 | 1.00 | rows slide horizontally with a fade, direction from the pressed pager key |
 | overlay + modal surface | 28 | 0.95 | the list overlay and the confirmation dialog share this channel: scale `0.94 → 1.0`, vertical offset, scrim and surface alpha |
@@ -460,10 +517,19 @@ CLOSED ──open()──▶ OPENING ──spring settled──▶ OPEN
   or after a `500 ms` safety timeout. This is what stops the `B` that closed the menu from also
   being delivered to the game as a cancel/dodge on the first unfrozen frame.
 - `velum_want_frame()` returns true while any spring is moving or any timer (toast, repeat) is
-  pending. At rest it returns false and the host may stop presenting entirely (0 fps idle).
+  pending. At rest it returns false and the host may stop presenting entirely (0 fps idle). A
+  closed menu with a toast still on screen keeps returning true, so the notice finishes its dwell
+  and its fade.
 - Every animated value is snapped, not started from zero, on the first open and after a schema
   swap, so a freshly opened menu does not fly in from a stale position. `velum_request_close()`
-  likewise clears the toast and ticker immediately and snaps the toast offset to rest.
+  stops the ticker immediately and snaps the panel and overlay springs to rest.
+- **The toast channel is not part of this state machine.** It has its own dwell clock and its own
+  springs, it is not a surface and it owns no focus or hit zones, so closing the menu does **not**
+  clear it: a notice already on screen keeps its remaining dwell and keeps being drawn while the
+  state is `CLOSING_WAIT_RELEASE` and after it reaches `CLOSED`. Posting a toast never opens the
+  menu and never changes `velum_lifecycle()` or `velum_is_capturing_input()`; a `CLOSED` context
+  with a visible notice renders it (and asks for the frames) without drawing a panel, a scrim or
+  the hint bar. That is what lets a host confirm a change to a player who is in combat.
 - An overlay or modal that is still entering is **interactive**: its close is a retarget of the same
   spring, not a restart.
 - The baseline used by the restart badge and `needs_restart()` is captured on the **first** open
@@ -627,8 +693,53 @@ source row and nothing behind it is highlighted.
 
 ### `TOAST`
 
-Non-modal. Never takes focus, never blocks input, never appears in the focus order. Duration is
-the caller's `duration_ms`, default `2200 ms`, exits on its own.
+The toast channel is a **display, not a surface**. It is not `velum_surface_ops_t`, it is not
+entered by focus, it owns no selection, and it takes no input: `velum_toast_layout()` never calls
+`velum_zone_add`, so `velum_hit_test()` can never resolve a point to a toast. A gamepad press,
+a tap and a wheel event all reach whatever is underneath, before, during and after a notice.
+
+**Queue.** A fixed-capacity ring of 8 slots holds everything alive, fading tails included. At most
+**4** notices dwell at once (`VELUM_TOAST_MAX_VISIBLE`); posting a fifth retires the oldest live
+one early, because it is the one the player has had longest to read. A post when the ring is
+already full evicts the oldest slot outright rather than refusing the new notice. Retirement is by
+compaction, so a notice posted second may leave first without leaving a hole, and the survivors
+slide back toward the anchor edge to close the gap.
+
+**Arms.** `post_toast_ex(ctx, message, icon, duration_ms)` records the tone; the legacy
+`post_toast(ctx, message, is_error, duration_ms)` is the same call with `ERROR` when `is_error` is
+non-zero and `INFO` otherwise. `duration_ms == 0` means `2200 ms` (`VELUM_TOAST_DEFAULT_MS`). The
+string is copied, capped at 192 bytes and truncated on a UTF-8 boundary, so a long CJK message
+never ends in a broken sequence. Posting never opens the menu, never changes `velum_lifecycle()`
+and never changes `velum_is_capturing_input()`.
+
+**Tones.** Four, documented with their badge, glyph, rim and ink in §3b:
+`VELUM_TOAST_ICON_INFO` (`i`), `VELUM_TOAST_ICON_SUCCESS` (`✓`), `VELUM_TOAST_ICON_WARN` (`!`)
+and `VELUM_TOAST_ICON_ERROR` (`!`).
+
+**Anchor.** `velum_toast_anchor_t` names six positions: `TOP_CENTER` (the default), `TOP_LEFT`,
+`TOP_RIGHT`, `BOTTOM_CENTER`, `BOTTOM_LEFT` and `BOTTOM_RIGHT`. The default is the top centre
+because a phone player holds the two bottom corners: a notice there would sit under a thumb, and
+the bottom-left also collides with the drawer. Top anchors stack **downward** from the top margin
+and bottom anchors stack **upward** from the bottom margin, so the newest notice is always nearest
+the anchor edge. `set_toast_anchor(ctx, anchor)` changes it at runtime: an out-of-range value falls
+back to `TOP_CENTER`, a live notice keeps its dwell, its order and its fade and simply moves on the
+next frame, and an empty channel does not ask for a frame just because the anchor moved. Call it
+from the render thread, like `set_theme`.
+
+**Order and lifecycle.** Toasts are the highest Z-order layer: they are laid out last, above the
+panel, every overlay, the confirmation dialog, the info modal and the hint bar. Because the channel
+is outside the lifecycle state machine, `velum_request_close()` does **not** clear it: a notice
+already on screen keeps its remaining dwell, its push-up row and its fade while the menu closes.
+While the state is `CLOSED` the layout draws **only** the toast layer — no panel, no `VELUM_CMD_BACKDROP`
+scrim and no hint bar — and `velum_want_frame()` still asks for frames until the last pill has
+faded. That is what makes a combat toast possible: the player is in the game, the menu was never
+opened, and the host confirms a change without interrupting anything (§0.15, §7).
+
+The backend half of that frame is the closed-menu path: with no backdrop command in the draw list
+the target is **loaded** rather than cleared (`MTLLoadActionLoad`, `VK_ATTACHMENT_LOAD_OP_LOAD`
+through `rp_load`) so the host's own render survives underneath, and the blur chain is skipped —
+there is no frozen frame to blur. A host that hands over a game texture instead of a pre-rendered
+target gets that texture drawn sharp and un-dimmed, for the same reason: nothing is being scrimmed.
 
 ### `CLOSING_WAIT_RELEASE`
 

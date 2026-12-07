@@ -3659,6 +3659,9 @@ static void test_dlopen(void) {
                   "the appended chrome setters must be populated");
             CHECK(api->open_gamepad_test && api->set_gamepad_name,
                   "the appended controller-test entry points must be populated");
+            CHECK(api->post_toast_ex, "the appended typed toast entry point must be populated");
+            CHECK(api->set_toast_anchor,
+                  "the appended toast-anchor setter must be populated");
         }
         CHECK(get(VELUM_API_VERSION + 7) == NULL, "an unknown version must return NULL");
     }
@@ -4099,11 +4102,16 @@ static void test_widget_motion(void) {
     t.omega_modal = 18.0f;
     t.omega_toast = 16.0f;
     float keep = sg->x;
+    API()->post_toast(c, "Saved", 0, 4000);
+    const velum_toast_slot_t *ts = &c->toast_q.slots[c->toast_q.head];
+    float keep_a = ts->alpha.x;
     API()->set_theme(c, &t);
     CHECK(sg->omega == 20.0f, "set_theme must adopt omega_widget, got %.2f", sg->omega);
     CHECK(sg->x == keep, "set_theme must not teleport a widget, got %.4f", sg->x);
     CHECK(c->overlay_anim.omega == 18.0f, "set_theme must adopt omega_modal");
-    CHECK(c->toast_y.omega == 16.0f, "set_theme must adopt omega_toast");
+    CHECK(ts->alpha.omega == 16.0f, "set_theme must adopt omega_toast, got %.2f", ts->alpha.omega);
+    CHECK(ts->offset_y.omega == 16.0f, "the stack offset must adopt omega_toast too");
+    CHECK(ts->alpha.x == keep_a, "set_theme must not teleport a toast, got %.4f", ts->alpha.x);
 
     API()->destroy(c);
 }
@@ -4187,46 +4195,385 @@ static void test_overlay_and_modal_motion(void) {
     API()->destroy(c);
 }
 
-/* The toast enters, dwells and leaves on its own spring; its string survives the fade so no glyph
- * disappears mid-flight. */
+/* The toast channel is a stack, not a single string. These cases cover the queue's whole
+ * contract: entrance and dwell, the push-up of the older rows, the visible cap, out-of-order
+ * retirement, the four tones, UTF-8 truncation, survival across a menu close, and the guarantee
+ * that a toast never becomes something the player can click or focus. */
+/* The ring arithmetic the module keeps private, mirrored here so the cases can read slots by
+ * logical index (0 = oldest) instead of raw array position. */
+static const velum_toast_slot_t *slot_at_test(const velum_toast_queue_t *q, uint32_t i) {
+    return &q->slots[(q->head + i) % VELUM_TOAST_RING_CAP];
+}
+
+static uint32_t count_live_toasts(const velum_toast_queue_t *q) {
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < q->count; ++i)
+        if (!slot_at_test(q, i)->exiting) ++n;
+    return n;
+}
+
+/* The notice that was posted last: the one a case just added, whatever its array position. */
+static const velum_toast_slot_t *newest_toast(const velum_toast_queue_t *q) {
+    return q->count ? slot_at_test(q, q->count - 1u) : NULL;
+}
+
 static void test_toast_motion(void) {
     velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
     API()->set_schema(c, &g_schema);
     API()->open(c, g_now);
     advance_ms(c, 800);
 
+    /* One notice: it enters, dwells, then leaves and retires to 0 fps idle. */
     API()->post_toast(c, "Saved", 0, 1200);
-    CHECK(c->toast_y.x == 0.0f && c->toast_y.target == 1.0f,
+    CHECK(c->toast_q.count == 1, "one post must queue exactly one notice");
+    const velum_toast_slot_t *s0 = &c->toast_q.slots[c->toast_q.head];
+    CHECK(s0->alpha.x == 0.0f && s0->alpha.target == 1.0f,
           "a new toast must enter from nothing");
+    CHECK(s0->icon == VELUM_TOAST_ICON_INFO, "is_error 0 must map to INFO");
     advance_ms(c, 60);
     render_null(c, 1920, 1080);
-    CHECK(c->toast_y.x > 0.0f && c->toast_y.x < 1.0f,
-          "the toast must animate in, got %.3f", c->toast_y.x);
+    CHECK(s0->alpha.x > 0.0f && s0->alpha.x < 1.0f,
+          "the toast must animate in, got %.3f", s0->alpha.x);
     CHECK(find_text_cmd(c, "Saved", 1) != NULL, "the toast text must be drawn while it enters");
     advance_ms(c, 700);
-    CHECK(c->toast_y.x == 1.0f, "the toast must settle fully visible, got %.3f", c->toast_y.x);
+    CHECK(s0->alpha.x == 1.0f, "the toast must settle fully visible, got %.3f", s0->alpha.x);
 
-    /* Past its deadline it leaves on the same spring, and the string survives the fade. */
+    /* Past its deadline it leaves on the same spring and the string survives the fade. */
     advance_ms(c, 600);
     render_null(c, 1920, 1080);
-    CHECK(c->toast_until_ns <= g_now, "the deadline must have passed");
-    CHECK(c->toast[0] != 0, "the string must still exist while the toast fades");
-    CHECK(c->toast_y.x < 1.0f && c->toast_y.x > 0.0f,
-          "the toast must fade out smoothly, got %.3f", c->toast_y.x);
+    CHECK(s0->exiting, "the deadline must start the exit");
+    CHECK(s0->text[0] != 0, "the string must still exist while the toast fades");
+    CHECK(s0->alpha.x < 1.0f && s0->alpha.x > 0.0f,
+          "the toast must fade out smoothly, got %.3f", s0->alpha.x);
     CHECK(find_text_cmd(c, "Saved", 1) != NULL, "a fading toast must still be drawn");
 
     advance_ms(c, 800);
-    CHECK(c->toast[0] == 0, "a settled exit must clear the string");
-    CHECK(c->toast_y.x == 0.0f, "a settled exit must end at nothing");
+    CHECK(c->toast_q.count == 0, "a settled exit must retire the slot");
     CHECK(!API()->want_frame(c, g_now), "a finished toast must reach 0 fps idle");
 
-    /* Closing the menu takes an active toast with it: nothing may pop back on reopen. */
+    /* A stack: the newest owns the row nearest the anchor and every older one is pushed one
+     * stride further into the stack. */
+    API()->post_toast_ex(c, "First", VELUM_TOAST_ICON_INFO, 9000);
+    advance_ms(c, 400);
+    API()->post_toast_ex(c, "Second", VELUM_TOAST_ICON_SUCCESS, 9000);
+    advance_ms(c, 400);
+    API()->post_toast_ex(c, "Third", VELUM_TOAST_ICON_WARN, 9000);
+    const velum_toast_slot_t *a = &c->toast_q.slots[c->toast_q.head];
+    const velum_toast_slot_t *b = slot_at_test(&c->toast_q, 1);
+    const velum_toast_slot_t *d = slot_at_test(&c->toast_q, 2);
+    float stride = c->theme.type_body * 2.3f + c->theme.row_gap;
+    CHECK(c->toast_q.count == 3, "three posts must stack three notices, got %u", c->toast_q.count);
+    CHECK(fabsf(d->offset_y.target) < 1e-4f, "the newest must stay on the innermost row");
+    CHECK(fabsf(b->offset_y.target - stride) < 1e-4f,
+          "the second must be pushed one stride further, got %.2f", b->offset_y.target);
+    CHECK(fabsf(a->offset_y.target - 2.0f * stride) < 1e-4f,
+          "the oldest must be pushed two strides further, got %.2f", a->offset_y.target);
+    CHECK(a->offset_y.x > 0.0f && a->offset_y.x < 2.0f * stride,
+          "the push-up must animate, not teleport, got %.2f", a->offset_y.x);
+    advance_ms(c, 700);
+    render_null(c, 1920, 1080);
+    {   /* every row of the stack is drawn, one below the other on the default top anchor */
+        const velum_cmd_t *f1 = find_text_cmd(c, "First", 1);
+        const velum_cmd_t *f2 = find_text_cmd(c, "Second", 1);
+        const velum_cmd_t *f3 = find_text_cmd(c, "Third", 1);
+        CHECK(f1 && f2 && f3, "all three notices must be drawn at once");
+        if (f1 && f2 && f3)
+            CHECK(f1->y > f2->y && f2->y > f3->y,
+                  "older rows must sit below newer ones on the top anchor (%.1f %.1f %.1f)",
+                  f1->y, f2->y, f3->y);
+    }
+    API()->post_toast_ex(c, "Fourth", VELUM_TOAST_ICON_ERROR, 9000);
+    API()->post_toast_ex(c, "Fifth", VELUM_TOAST_ICON_INFO, 9000);
+    CHECK(count_live_toasts(&c->toast_q) == VELUM_TOAST_MAX_VISIBLE,
+          "a fifth notice must retire the oldest, live=%u", count_live_toasts(&c->toast_q));
+    CHECK(a->exiting, "the notice that leaves early must be the oldest live one");
+    advance_ms(c, 40);
+    render_null(c, 1920, 1080);
+    CHECK(find_text_cmd(c, "!" , 2) != NULL, "an ERROR notice must draw its badge glyph");
+    /* A burst never grows past the ring and always drains to nothing. */
+    for (int i = 0; i < 12; ++i) API()->post_toast_ex(c, "Burst", VELUM_TOAST_ICON_INFO, 300);
+    CHECK(c->toast_q.count <= VELUM_TOAST_RING_CAP, "the ring must cap at %u slots, got %u",
+          (unsigned)VELUM_TOAST_RING_CAP, c->toast_q.count);
+    advance_ms(c, 3000);
+    CHECK(c->toast_q.count == 0, "a burst must drain to nothing, got %u", c->toast_q.count);
+    CHECK(!API()->want_frame(c, g_now), "a drained stack must reach 0 fps idle");
+
+    /* Out-of-order retirement: the short one leaves first, the long one slides back to the row
+     * the short one was occupying. */
+    API()->post_toast_ex(c, "Long", VELUM_TOAST_ICON_INFO, 6000);
+    advance_ms(c, 300);
+    API()->post_toast_ex(c, "Short", VELUM_TOAST_ICON_SUCCESS, 400);
+    const velum_toast_slot_t *lo = &c->toast_q.slots[c->toast_q.head];
+    CHECK(c->toast_q.count == 2, "two notices must be alive");
+    CHECK(lo->offset_y.target > 1e-4f, "the older notice must start pushed up");
+    advance_ms(c, 1200);
+    CHECK(c->toast_q.count == 1, "the short notice must retire on its own, got %u",
+          c->toast_q.count);
+    CHECK(&c->toast_q.slots[c->toast_q.head] == lo, "the survivor must stay in its own slot");
+    CHECK(fabsf(lo->offset_y.target) < 1e-4f,
+          "the survivor must slide back to the bottom row, got %.2f", lo->offset_y.target);
+    CHECK(!lo->exiting, "the survivor must still be dwelling");
+    advance_ms(c, 700);
+    render_null(c, 1920, 1080);
+    CHECK(find_text_cmd(c, "Long", 1) != NULL, "the survivor must still be drawn");
+    API()->post_toast(c, "Boom", 1, 800);
+    render_null(c, 1920, 1080);
+    CHECK(c->toast_q.count == 2, "the error notice must be queued");
+    CHECK(slot_at_test(&c->toast_q, 1)->icon == VELUM_TOAST_ICON_ERROR,
+          "is_error 1 must map to ERROR");
+    advance_ms(c, 7000);
+    CHECK(c->toast_q.count == 0, "the stack must drain fully, got %u", c->toast_q.count);
+
+    /* UTF-8 truncation: 210 bytes of CJK is far past the cap, and the cut must land on a
+     * codepoint boundary rather than mid-sequence. */
+    char utf8_long[220];
+    memset(utf8_long, 0, sizeof utf8_long);
+    for (int i = 0; i < 70; ++i) memcpy(utf8_long + i * 3, "\xE4\xB8\xAD", 3);
+    API()->post_toast_ex(c, utf8_long, VELUM_TOAST_ICON_WARN, 5000);
+    const velum_toast_slot_t *ts = newest_toast(&c->toast_q);
+    CHECK(ts != NULL, "the truncated notice must be queued");
+    if (!ts) { API()->destroy(c); return; }
+    size_t len = strlen(ts->text);
+    CHECK(len == 189, "the cut must back up to a codepoint boundary (189), got %zu", len);
+    CHECK(len % 3u == 0, "a 3-byte CJK string must truncate on a 3-byte boundary, len=%zu", len);
+    int32_t chunks_ok = 1;
+    for (size_t k = 0; k + 3u <= len; k += 3u) {
+        if ((unsigned char)ts->text[k] != 0xE4u || (unsigned char)ts->text[k + 1] != 0xB8u ||
+            (unsigned char)ts->text[k + 2] != 0xADu)
+            chunks_ok = 0;
+    }
+    CHECK(chunks_ok, "every kept codepoint must be whole, no split continuation byte");
+    CHECK(ts->icon == VELUM_TOAST_ICON_WARN, "the WARN tone must be recorded");
+    advance_ms(c, 7000);
+    CHECK(c->toast_q.count == 0, "the truncated notice must retire too");
+
+    /* A toast survives the menu closing, and a closed menu still posts and draws one. */
     API()->post_toast(c, "Saved", 0, 4000);
     advance_ms(c, 200);
-    CHECK(c->toast[0] != 0, "the toast must be live before the close");
+    CHECK(c->toast_q.count == 1, "the toast must be live before the close");
     API()->request_close(c, g_now);
-    CHECK(c->toast[0] == 0, "closing must clear the toast");
-    CHECK(c->toast_y.x == 0.0f, "closing must snap the toast out of the way");
+    CHECK(c->toast_q.count == 1, "closing must not clear the toast channel");
+    advance_ms(c, 900);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSED, "the menu must finish closing");
+    CHECK(c->toast_q.count == 1, "the toast must outlive the menu, got %u", c->toast_q.count);
+    CHECK(!API()->is_capturing_input(c), "a closed menu must not capture input");
+
+    /* Combat: the menu is closed, nothing was opened, and a notice still renders on its own. */
+    API()->post_toast_ex(c, "Frame Generation: 2x", VELUM_TOAST_ICON_SUCCESS, 4000);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSED, "posting must never open the menu");
+    CHECK(API()->want_frame(c, g_now), "a closed menu owes frames while a toast is visible");
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+    CHECK(c->zone_n == 0, "a toast-only frame must add no hit zones, got %d", c->zone_n);
+    for (int32_t i = 0; i < c->cmd_n; ++i)
+        CHECK(c->cmds[i].kind != VELUM_CMD_BACKDROP,
+              "a toast-only frame must not dim the frame (cmd %d)", i);
+    CHECK(find_text_cmd(c, "Frame Generation: 2x", 1) != NULL,
+          "the combat toast must be drawn with the menu closed");
+    {   /* A short message must not be ellipsised by float32 ULP loss at a large x. */
+        const velum_cmd_t *k = find_text_cmd(c, "Frame Generation: 2x", 1);
+        float need = velum_text_estimate("Frame Generation: 2x", k ? k->size : 0.0f);
+        CHECK(k && k->max_w >= need + 0.5f,
+              "a fitting message must get headroom, max_w=%.2f need=%.2f",
+              k ? k->max_w : -1.0f, need);
+    }
+    CHECK(find_text_cmd(c, "Saved", 1) != NULL, "the earlier notice must still be drawn");
+    advance_ms(c, 6000);
+    render_null(c, 1920, 1080);
+    CHECK(c->toast_q.count == 0, "the combat stack must retire");
+    CHECK(!API()->want_frame(c, g_now), "a closed menu with no toast must reach 0 fps idle");
+
+    /* Zero focus preemption: the page, the focus row, the overlay and the selection are all
+     * exactly what they were before a burst of notices. */
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+    render_null(c, 1920, 1080);
+    int32_t zone_before = c->zone_n;
+    int32_t page_before = c->page, item_before = c->item;
+    int32_t overlay_before = c->overlay, sel_before = c->overlay_sel;
+    API()->post_toast_ex(c, "Applied", VELUM_TOAST_ICON_SUCCESS, 4000);
+    render_null(c, 1920, 1080);
+    advance_ms(c, 700);
+    render_null(c, 1920, 1080);
+    CHECK(c->zone_n == zone_before, "a toast must add no hit zones (%d -> %d)",
+          zone_before, c->zone_n);
+    CHECK(c->page == page_before && c->item == item_before,
+          "a toast must not move the page or the focus row");
+    CHECK(c->overlay == overlay_before && c->overlay_sel == sel_before,
+          "a toast must not move an overlay selection");
+    /* A press on the pill lands on whatever is underneath, never on the toast. */
+    const velum_cmd_t *msg = find_text_cmd(c, "Applied", 1);
+    const velum_cmd_t *pill = NULL;
+    for (int32_t i = c->cmd_n - 1; msg && i >= 0; --i) {
+        if (c->cmds[i].kind == VELUM_CMD_RECT && c->cmds[i].radius > c->cmds[i].h * 0.49f &&
+            c->cmds[i].h > 0.0f && c->cmds[i].w > c->cmds[i].h * 1.5f &&
+            msg->y >= c->cmds[i].y && msg->y <= c->cmds[i].y + c->cmds[i].h) {
+            pill = &c->cmds[i];
+            break;
+        }
+    }
+    CHECK(pill != NULL, "the toast pill must be emitted");
+    if (pill) {
+        velum_hit_t hit = velum_hit_test(c, pill->x + pill->w * 0.5f, pill->y + pill->h * 0.5f);
+        CHECK(hit.surface != VELUM_SURFACE_NONE || hit.part == VELUM_ZONE_NONE,
+              "a toast rect must never resolve to a toast surface");
+        CHECK(hit.part == VELUM_ZONE_NONE,
+              "a point on a toast must hit nothing (part=%d)", hit.part);
+    }
+
+    API()->destroy(c);
+}
+
+/* The stale-dt guard: a host that stalls for seconds before posting must not have that stall
+ * charged to the new notice's dwell, or a default 2.2 s toast would expire before it was drawn. */
+static void test_toast_stale_dt(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+
+    int64_t before = g_now;
+    g_now += 5000000000ll;   /* the host was busy for five seconds */
+    API()->post_toast(c, "Queued", 0, 2200);
+    (void)API()->want_frame(c, g_now);
+    CHECK(g_now != before, "the clock must have jumped");
+    const velum_toast_slot_t *s = &c->toast_q.slots[c->toast_q.head];
+    CHECK(s->elapsed < 0.1f, "a stalled frame must not be billed to a new toast, elapsed=%.3f",
+          s->elapsed);
+    CHECK(!s->exiting, "a new toast must not exit on the frame it was posted");
+    advance_ms(c, 400);
+    CHECK(c->toast_q.count == 1, "the toast must still be dwelling a moment later");
+    CHECK(!s->exiting, "the toast must still be dwelling");
+
+    API()->destroy(c);
+}
+
+/* Every anchor places the stack inside the safe insets, with the newest notice nearest the
+ * anchor edge: top anchors stack downward, bottom anchors upward. The default is the top centre,
+ * which keeps a phone's thumb zones and left drawer clear. */
+static void test_toast_anchors(void) {
+    static const velum_toast_anchor_t k_anchors[6] = {
+        VELUM_TOAST_ANCHOR_TOP_CENTER, VELUM_TOAST_ANCHOR_TOP_LEFT,
+        VELUM_TOAST_ANCHOR_TOP_RIGHT, VELUM_TOAST_ANCHOR_BOTTOM_CENTER,
+        VELUM_TOAST_ANCHOR_BOTTOM_LEFT, VELUM_TOAST_ANCHOR_BOTTOM_RIGHT
+    };
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    CHECK(c->toast_anchor == VELUM_TOAST_ANCHOR_TOP_CENTER,
+          "the built-in default anchor must be the top centre, got %d", (int)c->toast_anchor);
+
+    /* A host passing a name from its own config must never park the stack off-screen. */
+    API()->set_toast_anchor(c, (velum_toast_anchor_t)99);
+    CHECK(c->toast_anchor == VELUM_TOAST_ANCHOR_TOP_CENTER,
+          "an out-of-range anchor must fall back to the top centre, got %d", (int)c->toast_anchor);
+
+    /* Moving an empty stack must not ask for a frame: the anchor alone is not an animation. */
+    API()->set_toast_anchor(c, VELUM_TOAST_ANCHOR_BOTTOM_RIGHT);
+    CHECK(!API()->want_frame(c, g_now), "an anchor change with no notice must not want a frame");
+
+    for (size_t k = 0; k < sizeof k_anchors / sizeof k_anchors[0]; ++k) {
+        velum_toast_anchor_t anc = k_anchors[k];
+        int32_t is_top = (anc == VELUM_TOAST_ANCHOR_TOP_CENTER ||
+                          anc == VELUM_TOAST_ANCHOR_TOP_LEFT ||
+                          anc == VELUM_TOAST_ANCHOR_TOP_RIGHT);
+        int32_t is_left = (anc == VELUM_TOAST_ANCHOR_TOP_LEFT ||
+                           anc == VELUM_TOAST_ANCHOR_BOTTOM_LEFT);
+        int32_t is_right = (anc == VELUM_TOAST_ANCHOR_TOP_RIGHT ||
+                            anc == VELUM_TOAST_ANCHOR_BOTTOM_RIGHT);
+
+        API()->set_toast_anchor(c, anc);
+        API()->post_toast_ex(c, "Older", VELUM_TOAST_ICON_INFO, 6000);
+        advance_ms(c, 200);
+        API()->post_toast_ex(c, "Newer", VELUM_TOAST_ICON_SUCCESS, 6000);
+        advance_ms(c, 700);
+        render_null(c, 1920, 1080);
+
+        float s = c->ui_scale;
+        float avail_x0 = 96.0f + c->theme.pad_x * s;               /* render_null's ins_l */
+        float avail_x1 = 1920.0f - 96.0f - c->theme.pad_x * s;      /* render_null's ins_r */
+        float mid_x = 0.5f * (avail_x0 + avail_x1);
+
+        const velum_cmd_t *old_t = find_text_cmd(c, "Older", 1);
+        const velum_cmd_t *new_t = find_text_cmd(c, "Newer", 1);
+        CHECK(old_t && new_t, "both notices must be drawn at anchor %d", (int)anc);
+
+        /* The pill is the rounded rect that contains the newest message's baseline. */
+        const velum_cmd_t *pill = NULL;
+        for (int32_t i = c->cmd_n - 1; new_t && i >= 0; --i) {
+            if (c->cmds[i].kind == VELUM_CMD_RECT && c->cmds[i].h > 0.0f &&
+                c->cmds[i].radius > c->cmds[i].h * 0.49f &&
+                c->cmds[i].w > c->cmds[i].h * 1.5f &&
+                new_t->y >= c->cmds[i].y && new_t->y <= c->cmds[i].y + c->cmds[i].h) {
+                pill = &c->cmds[i];
+                break;
+            }
+        }
+        CHECK(pill != NULL, "the toast pill must be emitted at anchor %d", (int)anc);
+        if (!pill || !old_t || !new_t) { advance_ms(c, 7000); continue; }
+
+        if (is_left)
+            CHECK(fabsf(pill->x - avail_x0) < 0.5f,
+                  "a left anchor must align to the inset band, x=%.2f want=%.2f",
+                  pill->x, avail_x0);
+        else if (is_right)
+            CHECK(fabsf((pill->x + pill->w) - avail_x1) < 0.5f,
+                  "a right anchor must end at the inset band, right=%.2f want=%.2f",
+                  pill->x + pill->w, avail_x1);
+        else
+            CHECK(fabsf((pill->x + pill->w * 0.5f) - mid_x) < 0.5f,
+                  "a centre anchor must centre the pill, mid=%.2f want=%.2f",
+                  pill->x + pill->w * 0.5f, mid_x);
+
+        if (is_top) {
+            CHECK(pill->y < 200.0f, "a top anchor must stay near the top, y=%.2f", pill->y);
+            CHECK(old_t->y > new_t->y,
+                  "a top anchor must stack older rows below newer ones (%.2f vs %.2f)",
+                  old_t->y, new_t->y);
+        } else {
+            CHECK(pill->y > 1080.0f - 200.0f, "a bottom anchor must stay near the bottom, y=%.2f",
+                  pill->y);
+            CHECK(old_t->y < new_t->y,
+                  "a bottom anchor must stack older rows above newer ones (%.2f vs %.2f)",
+                  old_t->y, new_t->y);
+        }
+
+        /* Still no hit zone at any anchor: the layer is a display everywhere. */
+        CHECK(c->zone_n == 0, "a toast-only frame must add no hit zones at anchor %d", (int)anc);
+        advance_ms(c, 7000);
+        CHECK(c->toast_q.count == 0, "the stack must drain at anchor %d, got %u", (int)anc,
+              c->toast_q.count);
+    }
+
+    /* Moving the anchor mid-dwell relocates the stack without touching the notice's clock, its
+     * order or anything the menu owns: it is a layout read, not a queue mutation. */
+    API()->set_toast_anchor(c, VELUM_TOAST_ANCHOR_TOP_CENTER);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+    render_null(c, 1920, 1080);
+    API()->post_toast_ex(c, "Live", VELUM_TOAST_ICON_SUCCESS, 4000);
+    advance_ms(c, 300);
+    {
+        uint32_t count_before = c->toast_q.count;
+        float elapsed_before = newest_toast(&c->toast_q)->elapsed;
+        int32_t page_before = c->page, item_before = c->item;
+        int32_t overlay_before = c->overlay, sel_before = c->overlay_sel;
+        API()->set_toast_anchor(c, VELUM_TOAST_ANCHOR_BOTTOM_LEFT);
+        CHECK(c->toast_anchor == VELUM_TOAST_ANCHOR_BOTTOM_LEFT, "the anchor must be adopted");
+        CHECK(c->toast_q.count == count_before, "an anchor change must keep the queue");
+        CHECK(newest_toast(&c->toast_q)->elapsed == elapsed_before,
+              "an anchor change must not reset the dwell clock");
+        CHECK(c->page == page_before && c->item == item_before && c->overlay == overlay_before &&
+              c->overlay_sel == sel_before,
+              "an anchor change must not touch the page, focus or overlay");
+    }
+    advance_ms(c, 700);
+    render_null(c, 1920, 1080);
+    {
+        const velum_cmd_t *live = find_text_cmd(c, "Live", 1);
+        CHECK(live != NULL, "the moved notice must still be drawn");
+        if (live) CHECK(live->y > 1080.0f - 200.0f, "the moved notice must be at the new anchor");
+    }
 
     API()->destroy(c);
 }
@@ -5490,6 +5837,8 @@ int main(void) {
     test_widget_motion();
     test_overlay_and_modal_motion();
     test_toast_motion();
+    test_toast_stale_dt();
+    test_toast_anchors();
     test_lifecycle();
     test_focus_and_visibility();
     test_reset_and_restart();

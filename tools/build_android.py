@@ -35,6 +35,7 @@ CORE_SOURCES = (
     "src/velum_layout.c",
     "src/velum_widgets.c",
     "src/velum_overlay.c",
+    "src/velum_toast.c",
     "src/velum_padtest.c",
     "src/velum_info.c",
     "src/vk/velum_vk.c",

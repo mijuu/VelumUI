@@ -1,7 +1,7 @@
 /* Layout-private declarations: the draw list, the hit zones and the widget set.
  *
- * Only velum_layout.c, velum_widgets.c, velum_overlay.c and velum_padtest.c include this.
- * Core and input never see geometry: they call velum_hit_test() and read the rows table, so
+ * Only velum_layout.c, velum_widgets.c, velum_overlay.c, velum_toast.c and velum_padtest.c
+ * include this. Core and input never see geometry: they call velum_hit_test() and read the rows table, so
  * "what is drawn" and "what is clickable" cannot drift apart. */
 #ifndef VELUM_DRAW_H
 #define VELUM_DRAW_H
@@ -106,5 +106,13 @@ void velum_paint_slider(velum_context_t *c, const velum_item_t *it, int32_t focu
 float velum_paint_action_bar(velum_context_t *c, const velum_item_t *it, float x, float y,
                              float w, const velum_theme_t *t, float s, int32_t focused,
                              int32_t focus_index);
+
+/* ------------------------------------------------------------------------------------------ */
+/* Toasts (velum_toast.c): the non-blocking channel, drawn above everything else                */
+
+/* Paints at most VELUM_TOAST_MAX_VISIBLE pills at `ctx`'s anchor (top centre by default), the
+ * newest nearest the anchor edge. It adds no hit zones: a toast is never clickable and never
+ * takes focus. */
+void velum_toast_layout(velum_context_t *c, const velum_layout_t *L, const velum_theme_t *t);
 
 #endif /* VELUM_DRAW_H */

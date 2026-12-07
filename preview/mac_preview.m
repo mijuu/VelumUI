@@ -755,6 +755,9 @@ typedef struct {
     int cheats_loaded;      /* page 3 with a file imported */
     int cheats_detail;      /* loaded, focused on a row with a detail text, info modal open */
     int cheats_jump;        /* loaded, then one R2 section jump */
+    int toast_stack;        /* four staggered notices covering all four tones */
+    int toast_combat;       /* two notices over a closed menu: the combat case */
+    const char *toast_anchor;   /* top-center (default) | top-left | top-right | bottom-* */
     int w, h;
     const char *backend;    /* "metal" (default) or "vulkan": which renderer writes the PNG */
     int vk_dynamic;         /* 1 = ask for VK_KHR_dynamic_rendering, 0 = use a render pass */
@@ -894,6 +897,30 @@ static int parse_label_type(const char *name, velum_gamepad_type_t *out) {
     return -1;
 }
 
+/* -1 = unknown, so an interactive typo fails loudly instead of silently using the default. */
+static int parse_toast_anchor(const char *name, velum_toast_anchor_t *out) {
+    if (!name || !*name) return 0;
+    if (!strcmp(name, "top-center"))    { *out = VELUM_TOAST_ANCHOR_TOP_CENTER; return 1; }
+    if (!strcmp(name, "top-left"))      { *out = VELUM_TOAST_ANCHOR_TOP_LEFT; return 1; }
+    if (!strcmp(name, "top-right"))     { *out = VELUM_TOAST_ANCHOR_TOP_RIGHT; return 1; }
+    if (!strcmp(name, "bottom-center")) { *out = VELUM_TOAST_ANCHOR_BOTTOM_CENTER; return 1; }
+    if (!strcmp(name, "bottom-left"))   { *out = VELUM_TOAST_ANCHOR_BOTTOM_LEFT; return 1; }
+    if (!strcmp(name, "bottom-right"))  { *out = VELUM_TOAST_ANCHOR_BOTTOM_RIGHT; return 1; }
+    return -1;
+}
+
+static const char *toast_anchor_name(velum_toast_anchor_t anchor) {
+    switch (anchor) {
+        case VELUM_TOAST_ANCHOR_TOP_LEFT:      return "top-left";
+        case VELUM_TOAST_ANCHOR_TOP_RIGHT:     return "top-right";
+        case VELUM_TOAST_ANCHOR_BOTTOM_CENTER: return "bottom-center";
+        case VELUM_TOAST_ANCHOR_BOTTOM_LEFT:   return "bottom-left";
+        case VELUM_TOAST_ANCHOR_BOTTOM_RIGHT:  return "bottom-right";
+        case VELUM_TOAST_ANCHOR_TOP_CENTER:
+        default:                               return "top-center";
+    }
+}
+
 /* One press + release, each with its own frame, so the core drains both transitions. */
 static void press_btn(const velum_api_t *api, velum_context_t *ui, int64_t *now, uint32_t btn) {
     velum_gamepad_t pad;
@@ -979,8 +1006,8 @@ static void cheats_action(const velum_api_t *api, velum_context_t *ui, int64_t *
     if (!strcmp(id, "c_import") || !strcmp(id, "c_reimport")) {
         api->set_page(ui, "cheats", &g_page_cheats_loaded);
         cheats_refresh(api, ui);
-        api->post_toast(ui, g_zh ? "已导入金手指文件：6 条" : "Cheat file imported: 6 codes",
-                        0, 3000);
+        api->post_toast_ex(ui, g_zh ? "已导入金手指文件：6 条" : "Cheat file imported: 6 codes",
+                           VELUM_TOAST_ICON_SUCCESS, 3000);
     } else if (!strcmp(id, "c_disable_all")) {
         for (int i = 0; i < g_cheats_loaded_n; ++i) {
             velum_item_t *it = &g_cheats_loaded_items[i];
@@ -989,18 +1016,21 @@ static void cheats_action(const velum_api_t *api, velum_context_t *ui, int64_t *
             set_value_i(api, ui, it->id, 0);
         }
         cheats_refresh(api, ui);
-        api->post_toast(ui, g_zh ? "已禁用全部金手指" : "All cheats disabled", 0, 2200);
+        api->post_toast_ex(ui, g_zh ? "已禁用全部金手指" : "All cheats disabled",
+                           VELUM_TOAST_ICON_INFO, 2200);
     } else if (!strcmp(id, "c_clear")) {
         for (int i = 0; i < g_cheats_loaded_n; ++i) {
             velum_item_t *it = &g_cheats_loaded_items[i];
             if (it->focusable && it->kind == VELUM_ITEM_SWITCH) { it->value.i = 0; it->default_value.i = 0; }
         }
         api->set_page(ui, "cheats", &g_page_cheats_empty);
-        api->post_toast(ui, g_zh ? "已清除所有金手指" : "All cheats cleared", 1, 2600);
+        api->post_toast_ex(ui, g_zh ? "已清除所有金手指" : "All cheats cleared",
+                           VELUM_TOAST_ICON_WARN, 2600);
     } else if (!strcmp(id, "c_arrows")) {
         /* A one-shot code: it fires and switches itself back off. */
         set_value_i(api, ui, "c_arrows", 0);
-        api->post_toast(ui, g_zh ? "补满箭矢：已生效" : "Refill Arrows applied", 0, 2200);
+        api->post_toast_ex(ui, g_zh ? "补满箭矢：已生效" : "Refill Arrows applied",
+                           VELUM_TOAST_ICON_SUCCESS, 2200);
     }
     (void)now;
 }
@@ -1154,6 +1184,13 @@ static int run_headless(const opts_t *o) {
         }
         apply_chrome(api, ui, o->zh, o->long_labels, label_type);
         api->set_schema(ui, &g_schema);
+        /* Only touch the anchor when the command line asked for one, so the default snapshots
+         * exercise the library's own TOP_CENTER default with no host intervention. */
+        if (o->toast_anchor) {
+            velum_toast_anchor_t anchor = VELUM_TOAST_ANCHOR_TOP_CENTER;
+            (void)parse_toast_anchor(o->toast_anchor, &anchor);   /* validated in main */
+            api->set_toast_anchor(ui, anchor);
+        }
         /* The host answers value changes; the library only reports them. */
         api->set_on_change(ui, preview_on_change);
 
@@ -1169,11 +1206,17 @@ static int run_headless(const opts_t *o) {
         id<MTLCommandQueue> q = use_vk ? nil : [dev newCommandQueue];
 
         int64_t now = 1000000000ll;
-        api->open(ui, now);
+        /* A closed menu is the whole point of --toast-combat: nothing opens, and the notices are
+         * the only thing the library draws. */
+        if (!o->toast_combat) {
+            api->open(ui, now);
 
-        /* Settle the open spring, then optionally open an overlay. */
-        for (int i = 0; i < 120; ++i) {
-            now += 8000000ll;
+            /* Settle the open spring, then optionally open an overlay. */
+            for (int i = 0; i < 120; ++i) {
+                now += 8000000ll;
+                (void)api->want_frame(ui, now);
+            }
+        } else {
             (void)api->want_frame(ui, now);
         }
 
@@ -1242,10 +1285,49 @@ static int run_headless(const opts_t *o) {
         if (o->case_name) run_case(api, ui, &now, o->case_name);
 
         if (o->toast) {
-            api->post_toast(ui, g_zh ? "已导入金手指文件：5 项"
-                                        : "Cheat file imported: 5 cheats", 0, 4000);
+            api->post_toast_ex(ui, g_zh ? "已导入金手指文件：5 项"
+                                        : "Cheat file imported: 5 cheats",
+                               VELUM_TOAST_ICON_SUCCESS, 4000);
             /* 60 frames = 480 ms: fully entered, far inside the 4 s dwell. */
             settle_frames(api, ui, &now, 60);
+        }
+
+        if (o->toast_stack) {
+            /* Four notices, one of each tone, each given a full 8 ms frame so the stack has
+             * settled: the older rows must read as a column, not as one pill on top of another. */
+            static const velum_toast_icon_t tones[4] = {
+                VELUM_TOAST_ICON_INFO, VELUM_TOAST_ICON_SUCCESS,
+                VELUM_TOAST_ICON_WARN, VELUM_TOAST_ICON_ERROR
+            };
+            const char *msg[4];
+            if (g_zh) {
+                msg[0] = "已应用：帧生成 2x";
+                msg[1] = "着色器缓存已更新";
+                msg[2] = "温度偏高，已降至 720p";
+                msg[3] = "无法加载金手指文件";
+            } else {
+                msg[0] = "Applied: Frame Generation 2x";
+                msg[1] = "Shader cache updated";
+                msg[2] = "Thermal throttle: scaled to 720p";
+                msg[3] = "Failed to load cheat file";
+            }
+            for (int k = 0; k < 4; ++k) {
+                api->post_toast_ex(ui, msg[k], tones[k], 6000);
+                settle_frames(api, ui, &now, 12);
+            }
+            /* Long enough for every push-up spring to settle, far inside the dwell. */
+            settle_frames(api, ui, &now, 65);
+        }
+
+        if (o->toast_combat) {
+            /* The menu is CLOSED: these two are the only commands the library emits, and the
+             * backend must keep the live game frame underneath them. */
+            api->post_toast_ex(ui, g_zh ? "帧生成已设为 2x" : "Frame Generation: 2x",
+                               VELUM_TOAST_ICON_SUCCESS, 6000);
+            settle_frames(api, ui, &now, 12);
+            api->post_toast_ex(ui, g_zh ? "分辨率比例：85%" : "Resolution Scale: 85%",
+                               VELUM_TOAST_ICON_INFO, 6000);
+            settle_frames(api, ui, &now, 65);
         }
 
         velum_frame_t f;
@@ -1323,6 +1405,7 @@ static int run_headless(const opts_t *o) {
 static id<MTLDevice> g_dev;
 static int g_theme_flip = 0;
 static int g_layout_flip = 0;
+static velum_toast_anchor_t g_toast_anchor = VELUM_TOAST_ANCHOR_TOP_CENTER;
 static velum_layout_preset_t g_layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
 static id<MTLCommandQueue> g_q;
 static id<MTLTexture> g_game;
@@ -1760,6 +1843,25 @@ static void pad_poll(void) {
         case 'c': bit = VELUM_BTN_SELECT; break;
         case 'z': bit = VELUM_BTN_L3; break;
         case 'x': bit = VELUM_BTN_R3; break;
+        case '1': case '2': case '3': case '4': {
+            /* Post a notice without touching the menu: the channel works open or closed, which is
+             * the whole point. Keys 1-4 are INFO, SUCCESS, WARN, ERROR. */
+            velum_toast_icon_t tone = c == '1' ? VELUM_TOAST_ICON_INFO
+                                    : c == '2' ? VELUM_TOAST_ICON_SUCCESS
+                                    : c == '3' ? VELUM_TOAST_ICON_WARN
+                                               : VELUM_TOAST_ICON_ERROR;
+            g_api->post_toast_ex(g_ui, "Toast preview", tone, 2600);
+            return;
+        }
+        case '5': {
+            /* Walk the six anchors, so a host developer can see where the stack lands on a
+             * phone (top centre) and next to the thumb zones (the bottom corners). */
+            g_toast_anchor = (velum_toast_anchor_t)(((int)g_toast_anchor + 1) % 6);
+            g_api->set_toast_anchor(g_ui, g_toast_anchor);
+            g_api->post_toast_ex(g_ui, toast_anchor_name(g_toast_anchor), VELUM_TOAST_ICON_INFO,
+                                 2600);
+            return;
+        }
         case '\t': {
             /* Runtime theme swap: page, focus, overlay and toast all survive. */
             g_theme_flip = !g_theme_flip;
@@ -1785,6 +1887,7 @@ static void pad_poll(void) {
             g_api->set_schema(g_ui, &g_schema);
             g_api->set_on_change(g_ui, preview_on_change);
             apply_interactive_chrome();   /* the new context starts at GENERIC with no strings */
+            g_api->set_toast_anchor(g_ui, g_toast_anchor);   /* ...and at the default anchor */
             g_api->open(g_ui, g_now);
             return;
         }
@@ -1904,6 +2007,7 @@ static void pad_poll(void) {
     g_api->set_schema(g_ui, &g_schema);
     g_api->set_on_change(g_ui, preview_on_change);
     apply_interactive_chrome();
+    g_api->set_toast_anchor(g_ui, g_toast_anchor);
 
     g_now = 1000000000ll;
     g_api->open(g_ui, g_now);
@@ -2077,6 +2181,9 @@ int main(int argc, char **argv) {
             o.edge = 1;
         }
         else if (!strcmp(argv[i], "--toast")) o.toast = 1;
+        else if (!strcmp(argv[i], "--toast-stack")) { o.toast_stack = 1; o.toast = 0; }
+        else if (!strcmp(argv[i], "--toast-combat")) { o.toast_combat = 1; o.toast = 0; }
+        else if (!strcmp(argv[i], "--toast-anchor") && i + 1 < argc) o.toast_anchor = argv[++i];
         else if (!strcmp(argv[i], "--long")) o.long_labels = 1;
         else if ((!strcmp(argv[i], "--pad-type") || !strcmp(argv[i], "--type")) &&
                  i + 1 < argc) o.pad_type = argv[++i];
@@ -2097,6 +2204,10 @@ int main(int argc, char **argv) {
                    "options: --preset drawer|card --theme obsidian|slate --lang en|zh "
                    "--srgb 0|1 --modal --dropdown --paged --changed --stepper "
                    "--stepper-last --long-segmented --toast --long --size WxH\n"
+                   "  --toast-stack  four staggered notices, one of each tone\n"
+                   "  --toast-combat two notices over a closed menu (the combat case)\n"
+                   "  --toast-anchor top-center (default) | top-left | top-right | "
+                   "bottom-center | bottom-left | bottom-right\n"
                    "  --cheats-empty | --cheats-loaded | --cheats-detail | --cheats-jump"
                    "  page 3's cheat-file states\n"
                    "  --pad-type auto|generic|xbox|playstation|switch  hint labels only\n"
@@ -2115,7 +2226,8 @@ int main(int argc, char **argv) {
                    "  note: long-value/long-overlay stop before the 0.7 s dwell; "
                    "long-ticker/long-value-ticker scroll\n"
                    "keys: WASD/arrows move, Enter select, Esc back, R reset, Q/E category, "
-                   "[ ] page (L2/R2), M close, Tab theme, T layout\n");
+                   "[ ] page (L2/R2), M close, Tab theme, T layout, 1-4 toast tone, "
+                   "5 toast anchor\n");
             return 0;
         }
     }
@@ -2134,6 +2246,12 @@ int main(int argc, char **argv) {
                         "(auto|generic|xbox|playstation|switch)\n", o.pad_type);
         return 2;
     }
+    velum_toast_anchor_t toast_anchor = VELUM_TOAST_ANCHOR_TOP_CENTER;
+    if (parse_toast_anchor(o.toast_anchor, &toast_anchor) < 0) {
+        fprintf(stderr, "velum preview: unknown --toast-anchor '%s' (top-center|top-left|"
+                        "top-right|bottom-center|bottom-left|bottom-right)\n", o.toast_anchor);
+        return 2;
+    }
 
     if (headless) return run_headless(&o);
 
@@ -2141,6 +2259,7 @@ int main(int argc, char **argv) {
         g_case = o.case_name;
         g_edge = (o.edge || o.case_name != NULL) ? 1 : 0;
         g_zh = o.zh;
+        g_toast_anchor = toast_anchor;
         g_de = o.long_labels;
         if (o.long_labels) g_long_labels = "Bildwiederholungsrate und vertikale Synchronisation";
         g_pad_debug = o.pad_debug;
@@ -2151,7 +2270,7 @@ int main(int argc, char **argv) {
         }
         build_schema();
         printf("velum preview: keys  WASD/arrows move, Enter select, Esc back, R reset, "
-               "Q/E category, [ ] page, M close, Tab theme, T layout%s%s\n",
+               "Q/E category, [ ] page, M close, Tab theme, T layout, 1-4 toast, 5 anchor%s%s\n",
                g_case ? " · case " : "", g_case ? g_case : "");
         fflush(stdout);
         NSApplication *app = [NSApplication sharedApplication];

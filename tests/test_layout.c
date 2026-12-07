@@ -1045,6 +1045,47 @@ static void test_opaque_and_terminal_presets(void) {
     API()->destroy(c);
 }
 
+/* The page-body viewport: the first content-sized clip inside the panel. */
+static const velum_cmd_t *panel_clip(const velum_context_t *c, const velum_cmd_t *panel) {
+    if (!panel) return NULL;
+    for (int32_t i = 0; i < c->cmd_n; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind == VELUM_CMD_CLIP && k->h > 0.0f &&
+            k->w > panel->w * 0.3f && k->h > panel->h * 0.3f)
+            return k;
+    }
+    return NULL;
+}
+
+static void test_drawer_slide_moves_clip(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+    const velum_cmd_t *p1 = panel_cmd(c);
+    const velum_cmd_t *k1 = panel_clip(c, p1);
+    CHECK(p1 != NULL && k1 != NULL, "the open drawer must emit a panel and its content clip");
+    if (!p1 || !k1) { API()->destroy(c); return; }
+    float px1 = p1->x, cx1 = k1->x;
+
+    /* Half-way through the slide the panel and the viewport that clips its rows must move
+     * together; otherwise the rows are cut at the old box and the strip reads as a dark bar. */
+    velum_spring_snap(&c->panel, 0.6f);
+    render_null(c, 1920, 1080);
+    const velum_cmd_t *p2 = panel_cmd(c);
+    const velum_cmd_t *k2 = panel_clip(c, p2);
+    CHECK(p2 != NULL && k2 != NULL, "the sliding drawer must still emit a panel and a clip");
+    if (p2 && k2) {
+        float dpanel = p2->x - px1;
+        float dclip = k2->x - cx1;
+        CHECK(fabsf(dpanel) > 1.0f, "the half-closed drawer must slide, got %.2f", dpanel);
+        CHECK(fabsf(dpanel - dclip) < 0.5f,
+              "the content clip must slide with the panel, panel %.2f clip %.2f", dpanel, dclip);
+    }
+    API()->destroy(c);
+}
+
 /* set_theme swaps the palette live without resetting the session. */
 static void test_set_theme_preserves_state(void) {
     velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
@@ -1282,5 +1323,6 @@ void run_suite_layout(void) {
     test_set_theme_preserves_state();
     test_parchment_theme_and_surface_tokens();
     test_opaque_and_terminal_presets();
+    test_drawer_slide_moves_clip();
     test_large_page_viewport_culling();
 }

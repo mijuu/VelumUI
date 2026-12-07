@@ -839,7 +839,7 @@ static void layout_drawer(velum_context_t *c, velum_layout_t *L, const velum_the
     /* The whole drawer enters and leaves as one: it slides in from the left edge and fades with
      * the same progress that drives the glass and the dim. */
     velum_cmds_transform(c, panel_start, 0.0f, 0.0f, 1.0f,
-                         -(1.0f - open_t) * (total_w * 0.35f), 0.0f, open_t, 0);
+                         -(1.0f - open_t) * (total_w * 0.35f), 0.0f, open_t, 1);
 }
 
 static void layout_card(velum_context_t *c, velum_layout_t *L, const velum_theme_t *t,

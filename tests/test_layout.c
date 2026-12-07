@@ -856,6 +856,54 @@ static void test_theme_completion(void) {
     API()->destroy(c);
 }
 
+/* Literal-zero opt-ins: only the flagged group accepts 0; every other token still completes. */
+static void test_theme_literal_zero(void) {
+    velum_theme_t all;
+    memset(&all, 0, sizeof all);
+    all.flags = VELUM_THEME_LITERAL_RADIUS | VELUM_THEME_LITERAL_SHADOW | VELUM_THEME_LITERAL_GLOW;
+    velum_theme_complete(&all);
+    CHECK(all.radius_panel == 0.0f && all.radius_row == 0.0f && all.radius_modal == 0.0f,
+          "flagged radii stay at 0: %.1f/%.1f/%.1f",
+          all.radius_panel, all.radius_row, all.radius_modal);
+    CHECK(all.shadow_blur == 0.0f, "the flagged shadow stays 0, got %.1f", all.shadow_blur);
+    CHECK(all.glow_width == 0.0f, "the flagged glow stays 0, got %.1f", all.glow_width);
+    CHECK(all.type_body > 0.0f && all.pad_x > 0.0f && all.omega_panel > 0.0f,
+          "ungrouped tokens still complete");
+
+    /* One bit at a time: asking for hard corners must not blank the shadow or the focus rim. */
+    velum_theme_t radius_only;
+    memset(&radius_only, 0, sizeof radius_only);
+    radius_only.flags = VELUM_THEME_LITERAL_RADIUS;
+    velum_theme_complete(&radius_only);
+    CHECK(radius_only.radius_panel == 0.0f, "the radius group is literal");
+    CHECK(radius_only.shadow_blur > 0.0f && radius_only.glow_width > 0.0f,
+          "the unflagged groups still take defaults, shadow=%.1f glow=%.1f",
+          radius_only.shadow_blur, radius_only.glow_width);
+
+    /* flags == 0 is the old contract, byte for byte. */
+    velum_theme_t legacy;
+    memset(&legacy, 0, sizeof legacy);
+    velum_theme_complete(&legacy);
+    CHECK(legacy.radius_panel > 0.0f && legacy.shadow_blur > 0.0f && legacy.glow_width > 0.0f,
+          "flags == 0 keeps the historical zero-is-unset rule");
+
+    /* And the zero reaches the draw list: a square panel carries radius 0. */
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    velum_theme_t t;
+    velum_theme_builtin(&t, VELUM_THEME_CONSOLE_OBSIDIAN);
+    t.flags = VELUM_THEME_LITERAL_RADIUS;
+    t.radius_panel = 0.0f;
+    API()->set_theme(c, &t);
+    render_null(c, 1920, 1080);
+    const velum_cmd_t *k = panel_cmd(c);
+    CHECK(k != NULL, "the drawer must emit a panel rect");
+    if (k) CHECK(k->radius == 0.0f, "a square panel must reach the draw list, got %.2f", k->radius);
+    API()->destroy(c);
+}
+
 /* set_theme swaps the palette live without resetting the session. */
 static void test_set_theme_preserves_state(void) {
     velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
@@ -1087,6 +1135,7 @@ void run_suite_layout(void) {
     test_contrast_on_composited_panel();
     test_user_scale();
     test_theme_completion();
+    test_theme_literal_zero();
     test_set_theme_preserves_state();
     test_parchment_theme_and_surface_tokens();
     test_large_page_viewport_culling();

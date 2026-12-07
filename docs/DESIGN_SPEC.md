@@ -187,6 +187,25 @@ controller-test surface and follow the same rule: a zero value is filled from th
 default. `section_h`, `info_modal_w` and `info_modal_max_h` were appended after that for static
 page structure and the detail modal, with the same rule.
 
+### Zero semantics
+
+`velum_theme_t::flags` (appended, bits in `velum_theme_flag_t`) splits the numeric tokens into
+three groups. The split is the contract: a token's zero is one of these, never "whatever the
+call site happens to do".
+
+| Group | 0 means | Opt-in |
+|---|---|---|
+| Colors, `panel_grain`, `panel_vignette`, `panel_inner_border`, `shadow_alpha` | the literal zero: no tint, no grain, no rule, no shadow | none needed |
+| Shape and elevation: `radius_panel/row/modal`, `shadow_blur`, `glow_width` | unset, filled from the built-in default (the historical behaviour) | `VELUM_THEME_LITERAL_RADIUS`, `_SHADOW`, `_GLOW` makes 0 literal for that group |
+| Type sizes, line heights, springs, speeds, aspect ratios | unset, filled from the built-in default | never literal: 0 is invalid there (an unstable spring or invisible text) |
+
+The three shape bits are separate so a theme can ask for hard corners without losing its shadow.
+A theme that opts into one should start from `velum_theme_builtin()` and override, because the
+flag only changes that group's zeros, not the other fields in the group. `shadow_blur` 0 and
+`glow_width` 0 mean *no* shadow and *no* focus rim: the rect shader skips a shadow whose blur is
+0, and the rim width is derived from `glow_width`. A pre-flag theme (flags == 0) completes and
+renders exactly as it did before the field existed.
+
 Derived chrome composes the tokens above; it adds no geometry fields:
 
 | Element | Composition |
@@ -337,8 +356,8 @@ Unrelated to them, the derived-ink helpers are the only places that read `text_o
 these fields existed — which is the compatibility promise for the whole group.
 
 Because `velum_theme_complete()` treats `0` as "unset" for the geometry tokens, a true 0 dp corner
-cannot be requested through a custom theme; Parchment uses 12 / 8 / 14 dp, which stays clear of
-the fully-round pill controls while the inner rule curves concentrically along the same corners.
+needs the `VELUM_THEME_LITERAL_RADIUS` flag (see §3b). Parchment keeps 12 / 8 / 14 dp: it wants
+restrained corners, not square ones, and the inner rule curves concentrically along them.
 
 ## 4. Elevation
 

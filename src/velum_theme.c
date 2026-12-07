@@ -243,11 +243,19 @@ void velum_theme_complete(velum_theme_t *t) {
     if (!(t->type_caption > 0.0f)) t->type_caption = d.type_caption;
     if (!(t->line_title   > 0.0f)) t->line_title   = d.line_title;
     if (!(t->line_caption > 0.0f)) t->line_caption = d.line_caption;
-    if (!(t->radius_panel > 0.0f)) t->radius_panel = d.radius_panel;
-    if (!(t->radius_row   > 0.0f)) t->radius_row   = d.radius_row;
-    if (!(t->radius_modal > 0.0f)) t->radius_modal = d.radius_modal;
-    if (!(t->shadow_blur  > 0.0f)) t->shadow_blur  = d.shadow_blur;
-    if (!(t->glow_width   > 0.0f)) t->glow_width   = d.glow_width;
+    /* Shape and elevation groups may opt into a literal zero. Without the flag the historical
+     * "0 means unset" rule stays, which is what keeps every pre-flag theme byte-identical. */
+    if (!(t->flags & VELUM_THEME_LITERAL_RADIUS)) {
+        if (!(t->radius_panel > 0.0f)) t->radius_panel = d.radius_panel;
+        if (!(t->radius_row   > 0.0f)) t->radius_row   = d.radius_row;
+        if (!(t->radius_modal > 0.0f)) t->radius_modal = d.radius_modal;
+    }
+    if (!(t->flags & VELUM_THEME_LITERAL_SHADOW)) {
+        if (!(t->shadow_blur > 0.0f)) t->shadow_blur = d.shadow_blur;
+    }
+    if (!(t->flags & VELUM_THEME_LITERAL_GLOW)) {
+        if (!(t->glow_width > 0.0f)) t->glow_width = d.glow_width;
+    }
     if (!(t->pad_x > 0.0f)) t->pad_x = d.pad_x;
     if (!(t->pad_y > 0.0f)) t->pad_y = d.pad_y;
     if (!(t->row_height > 0.0f)) t->row_height = d.row_height;

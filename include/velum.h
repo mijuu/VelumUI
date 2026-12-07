@@ -71,6 +71,17 @@ typedef enum velum_font_style_t {
     VELUM_FONT_SERIF = 1    /* platform serif: Palatino/Songti/Hiragino Mincho on Apple, Noto Serif elsewhere */
 } velum_font_style_t;
 
+/* Appended zero-literal opt-ins. A custom theme keeps the historical "0 means unset" rule for
+ * every numeric token unless it sets the matching bit here; then that group accepts 0 as a real
+ * value. The bits are separate so a theme can ask for hard corners without losing its shadow.
+ * Type sizes, springs, speeds and aspect ratios are never zero-literal: 0 there is invalid, so
+ * they always take the built-in default. */
+typedef enum velum_theme_flag_t {
+    VELUM_THEME_LITERAL_RADIUS = 1u << 0,  /* radius_panel/row/modal: 0 = square corners */
+    VELUM_THEME_LITERAL_SHADOW = 1u << 1,  /* shadow_blur: 0 = no shadow */
+    VELUM_THEME_LITERAL_GLOW   = 1u << 2   /* glow_width: 0 = no focus rim */
+} velum_theme_flag_t;
+
 /* Every visual value the library uses. No other source of visual constants exists; see
  * docs/DESIGN_SPEC.md for the meaning and the default theme's values. Sizes are in dp. */
 typedef struct velum_theme_t {
@@ -156,6 +167,10 @@ typedef struct velum_theme_t {
     float panel_vignette;           /* 0..1 inner edge darkening on panels */
     float panel_inner_border;       /* dp inset of a concentric inner hairline; 0 = off */
     int32_t font_style;             /* velum_font_style_t */
+
+    /* Appended: velum_theme_flag_t bits. Zero keeps the historical zero-is-unset rule for the
+     * whole struct, so an older host's theme completes exactly as before. */
+    uint32_t flags;
 } velum_theme_t;
 
 /* ---------------------------------------------------------------------------------------------

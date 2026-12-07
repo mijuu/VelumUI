@@ -9,7 +9,8 @@
  *
  *   VELUM_FONT_CORETEXT   macOS / iOS. Pure C CoreText + CoreGraphics (no Objective-C). This is
  *                         what libvelum.dylib links, for the Metal backend and for MoltenVK.
- *   VELUM_FONT_FREETYPE   Android and Linux. FreeType over a prioritized chain of system faces
+ *   VELUM_FONT_FREETYPE   Android, Linux and Windows. FreeType over a prioritized chain of
+ *                         system faces
  *                         with locale-aware CJK selection. This is the shipping Android path.
  *   neither               No rasterizer. The library still lays out with its deterministic width
  *                         estimator, which is what the headless logic tests run on.

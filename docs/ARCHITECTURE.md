@@ -131,7 +131,7 @@ One module produces glyph bytes and one module caches and draws them; both backe
 | Build | Used by | Rasterizer |
 |---|---|---|
 | `VELUM_FONT_CORETEXT` | `libvelum.dylib` (Metal, and MoltenVK snapshots) | CoreText/CoreGraphics, pure C |
-| `VELUM_FONT_FREETYPE` | the Android `.so` (`tools/build_android.py --freetype`) | FreeType over a prioritized system-font chain |
+| `VELUM_FONT_FREETYPE` | the Android `.so` (`tools/build_android.py --freetype`), and the Linux / Windows builds | FreeType over a prioritized system-font chain |
 | neither | `libvelum.a` and `build/test_core` | the stub: measures, never draws |
 
 The FreeType branch is not a naive "open one font" fallback. `font_add_selected()` scores each

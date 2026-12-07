@@ -125,6 +125,34 @@ static void font_open_entries(velum_font_t *f, const font_entry *e, size_t n) {
     }
 }
 
+/* One regional Han face from the fixed Windows font directory. The directory is the OS
+ * location, not an environment lookup: the core never reads host state. Windows ships no
+ * fixed-pitch Han face, so mono uses this same proportional face. */
+#if defined(_WIN32)
+static void font_open_windows_cjk(velum_font_t *f, const char *locale, int32_t serif) {
+    const char *fam = cjk_family_for_locale(locale);
+    if (strcmp(fam, "TC") == 0) {
+        if (serif) font_add_selected(f, "C:/Windows/Fonts/mingliu.ttc", "MingLiU", NULL);
+        else font_add_selected(f, "C:/Windows/Fonts/msjh.ttc", "Microsoft JhengHei", NULL);
+    } else if (strcmp(fam, "JP") == 0) {
+        if (serif) {
+            font_add_selected(f, "C:/Windows/Fonts/yumin.ttf", "Yu Mincho", NULL);
+            font_add_selected(f, "C:/Windows/Fonts/msmincho.ttc", "MS Mincho", NULL);
+        } else {
+            font_add_selected(f, "C:/Windows/Fonts/YuGothR.ttc", "Yu Gothic", NULL);
+            font_add_selected(f, "C:/Windows/Fonts/meiryo.ttc", "Meiryo", NULL);
+            font_add_selected(f, "C:/Windows/Fonts/msgothic.ttc", "MS Gothic", NULL);
+        }
+    } else if (strcmp(fam, "KR") == 0) {
+        if (serif) font_add_selected(f, "C:/Windows/Fonts/batang.ttf", "Batang", NULL);
+        else font_add_selected(f, "C:/Windows/Fonts/malgun.ttf", "Malgun Gothic", NULL);
+    } else {
+        if (serif) font_add_selected(f, "C:/Windows/Fonts/simsun.ttc", "SimSun", NULL);
+        else font_add_selected(f, "C:/Windows/Fonts/msyh.ttc", "Microsoft YaHei", NULL);
+    }
+}
+#endif
+
 /* Closes the run that started at `start` and records where it begins and how long it is. */
 static void font_close_run(velum_font_t *f, int32_t style, int32_t start) {
     f->first[style] = start;
@@ -196,6 +224,22 @@ static void font_open_sans(velum_font_t *f, const char *locale) {
     font_add_selected(f, "/System/Library/Fonts/STHeiti Medium.ttc", "Heiti", NULL);
 
     for (i = 0; i < sizeof symbols / sizeof symbols[0]; ++i) font_add_any(f, symbols[i]);
+#elif defined(_WIN32)
+    /* Windows: Segoe UI for Latin, one regional Han face, then Segoe UI Symbol for the
+     * controller glyphs (‹ › ▾ ← → ✕ △ □ ○ ✦). */
+    static const font_entry latin[] = {
+        { "C:/Windows/Fonts/segoeui.ttf", "Segoe UI", "Regular" },
+        { "C:/Windows/Fonts/arial.ttf", "Arial", "Regular" },
+        { "C:/Windows/Fonts/tahoma.ttf", "Tahoma", "Regular" },
+    };
+    static const font_entry symbols[] = {
+        { "C:/Windows/Fonts/seguisym.ttf", "Segoe UI Symbol", NULL },
+        { "C:/Windows/Fonts/segoeui.ttf", "Segoe UI", NULL },
+    };
+    font_open_entries(f, latin, sizeof latin / sizeof latin[0]);
+    font_open_windows_cjk(f, locale, 0);
+    font_open_entries(f, symbols, sizeof symbols / sizeof symbols[0]);
+    (void)cjk_family;
 #else
     /* Linux: DejaVu for Latin, Noto for CJK and symbols. Enough for a developer desktop. */
     static const char *const paths[] = {
@@ -268,6 +312,30 @@ static void font_open_serif(velum_font_t *f, const char *locale, int32_t bold) {
     font_add_selected(f, "/System/Library/Fonts/ヒラギノ明朝 ProN.ttc", "Hiragino Mincho ProN",
                       mincho);
     font_open_entries(f, symbols, sizeof symbols / sizeof symbols[0]);
+#elif defined(_WIN32)
+    /* Times New Roman is the Windows serif; Georgia is the fallback. The Han face is chosen
+     * by locale (SimSun / MingLiU / Yu Mincho / Batang), and Segoe UI Symbol carries the
+     * controller glyphs a Latin serif lacks. */
+    static const font_entry latin_reg[] = {
+        { "C:/Windows/Fonts/times.ttf", "Times New Roman", "Regular" },
+        { "C:/Windows/Fonts/georgia.ttf", "Georgia", "Regular" },
+    };
+    static const font_entry latin_bold[] = {
+        { "C:/Windows/Fonts/timesbd.ttf", "Times New Roman", "Bold" },
+        { "C:/Windows/Fonts/georgiab.ttf", "Georgia", "Bold" },
+    };
+    static const font_entry symbols[] = {
+        { "C:/Windows/Fonts/seguisym.ttf", "Segoe UI Symbol", NULL },
+        { "C:/Windows/Fonts/segoeui.ttf", "Segoe UI", NULL },
+    };
+    font_open_entries(f, bold ? latin_bold : latin_reg,
+                      bold ? sizeof latin_bold / sizeof latin_bold[0]
+                           : sizeof latin_reg / sizeof latin_reg[0]);
+    font_open_windows_cjk(f, locale, 1);
+    font_open_entries(f, symbols, sizeof symbols / sizeof symbols[0]);
+    (void)cjk_family;
+    (void)hant;
+    (void)weight;
 #else
     static const font_entry latin_reg[] = {
         { "/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf", "DejaVu Serif", "Book" },
@@ -341,6 +409,25 @@ static void font_open_mono(velum_font_t *f, const char *locale, int32_t bold) {
     font_add_selected(f, "/System/Library/Fonts/PingFang.ttc", pingfang, NULL);
     font_add_selected(f, "/System/Library/Fonts/Hiragino Sans GB.ttc", "Hiragino Sans", NULL);
     font_open_entries(f, symbols, sizeof symbols / sizeof symbols[0]);
+#elif defined(_WIN32)
+    static const font_entry latin_reg[] = {
+        { "C:/Windows/Fonts/consola.ttf", "Consolas", "Regular" },
+        { "C:/Windows/Fonts/cour.ttf", "Courier New", "Regular" },
+    };
+    static const font_entry latin_bold[] = {
+        { "C:/Windows/Fonts/consolab.ttf", "Consolas", "Bold" },
+        { "C:/Windows/Fonts/courbd.ttf", "Courier New", "Bold" },
+    };
+    static const font_entry symbols[] = {
+        { "C:/Windows/Fonts/seguisym.ttf", "Segoe UI Symbol", NULL },
+        { "C:/Windows/Fonts/segoeui.ttf", "Segoe UI", NULL },
+    };
+    font_open_entries(f, bold ? latin_bold : latin_reg,
+                      bold ? sizeof latin_bold / sizeof latin_bold[0]
+                           : sizeof latin_reg / sizeof latin_reg[0]);
+    font_open_windows_cjk(f, locale, 0);
+    font_open_entries(f, symbols, sizeof symbols / sizeof symbols[0]);
+    (void)cjk_family;
 #else
     static const font_entry latin_reg[] = {
         { "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "DejaVu Sans Mono", "Book" },

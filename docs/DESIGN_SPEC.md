@@ -970,7 +970,7 @@ Han characters; leaving it NULL uses the platform default.
 |---|---|
 | `VELUM_FONT_SANS` (0, default) | the platform UI sans — the single-font path every theme used before the token existed |
 | `VELUM_FONT_SERIF` (1) | the platform serif, with a locale-aware Han/Mincho cascade |
-| `VELUM_FONT_MONO` (2) | the platform fixed-pitch face (Menlo on macOS, Noto Sans Mono / Roboto Mono on Android), with the sans cascade underneath |
+| `VELUM_FONT_MONO` (2) | the platform fixed-pitch face (Menlo on macOS, Consolas on Windows, Noto Sans Mono / Roboto Mono on Android), with the sans cascade underneath |
 
 The tier decides the weight inside the family, so a heading reads as a heading without any
 per-widget typography:
@@ -986,7 +986,8 @@ Palatino (`Palatino-Roman` / `Palatino-Bold`) for Latin, Songti (`STSongti-SC-*`
 `STSongti-TC-*`, chosen by `locale`) for Han, and Hiragino Mincho (`HiraMinProN-W3` / `-W6`) for
 kana; symbols (`‹ › ▾ ✕ △ ○`) resolve to the platform symbol font. The FreeType path mirrors that
 intent with the faces each platform ships (Noto Serif on Android, DejaVu Serif / Noto Serif on
-Linux, Palatino / Songti / Hiragino Mincho on macOS), and rasterizes through five face runs —
+Linux, Palatino / Songti / Hiragino Mincho on macOS, Times New Roman with SimSun / MingLiU /
+Yu Mincho / Batang on Windows), and rasterizes through five face runs —
 sans, serif, bold serif, mono, bold mono — trying the requested run and falling back toward sans,
 so a serif or mono theme never loses a glyph that the sans chain happens to carry.
 

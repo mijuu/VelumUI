@@ -19,7 +19,11 @@
  * Installed locations come first. A copy sitting in ~/Downloads still carries the
  * com.apple.quarantine attribute, and dyld's Gatekeeper check can block inside dlopen for minutes
  * on it — which looks exactly like a hang in the renderer. `brew install molten-vk` puts an
- * unquarantined build at /opt/homebrew/lib, and that is what this order prefers. */
+ * unquarantined build at /opt/homebrew/lib, and that is what this order prefers. On Android the
+ * platform loader is the only choice. */
+#if defined(__ANDROID__)
+static const char *const k_loader_paths[] = { "libvulkan.so" };
+#else
 static const char *const k_loader_paths[] = {
     "/opt/homebrew/lib/libMoltenVK.dylib",
     "/usr/local/lib/libMoltenVK.dylib",
@@ -27,6 +31,7 @@ static const char *const k_loader_paths[] = {
     "libvulkan.dylib",
     "/Users/raymond/Downloads/MoltenVK/MoltenVK/dylib/macOS/libMoltenVK.dylib",
 };
+#endif
 
 struct vk_host {
     void *lib;

@@ -11,26 +11,18 @@
 
 #include <stdlib.h>
 
-static char *info_dup(const char *s) {
-    if (!s) return NULL;
-    size_t n = strlen(s) + 1;
-    char *p = (char *)malloc(n);
-    if (p) memcpy(p, s, n);
-    return p;
-}
-
 void velum_info_free(velum_context_t *c) {
-    free(c->info_title);
-    free(c->info_body);
-    c->info_title = NULL;
-    c->info_body = NULL;
+    free(c->info.title);
+    free(c->info.body);
+    c->info.title = NULL;
+    c->info.body = NULL;
 }
 
 void velum_info_reset(velum_context_t *c) {
-    velum_spring_snap(&c->info_scroll, 0.0f);
-    c->info_scroll_target = 0.0f;
-    c->info_scroll_max = 0.0f;
-    c->info_view_h = 0.0f;
+    velum_spring_snap(&c->info.scroll, 0.0f);
+    c->info.scroll_target = 0.0f;
+    c->info.scroll_max = 0.0f;
+    c->info.view_h = 0.0f;
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -43,18 +35,18 @@ void velum_open_info_modal(velum_context_t *c, const char *title, const char *bo
     if (c->state == VELUM_STATE_CLOSED || c->state == VELUM_STATE_CLOSING_WAIT_RELEASE) return;
     if ((!title || !*title) && (!body || !*body)) return;
 
-    char *nt = info_dup((title && *title) ? title : velum_str(c, VELUM_STR_SETTINGS));
-    char *nb = info_dup(body);
+    char *nt = velum_dup_str((title && *title) ? title : velum_str(c, VELUM_STR_SETTINGS));
+    char *nb = velum_dup_str(body);
     if (!nt) { free(nb); return; }
-    free(c->info_title);
-    free(c->info_body);
-    c->info_title = nt;
-    c->info_body = nb;
+    free(c->info.title);
+    free(c->info.body);
+    c->info.title = nt;
+    c->info.body = nb;
 
     if (now_ns > c->now_ns) c->now_ns = now_ns;
     velum_info_reset(c);
     /* Host-initiated: no source row to keep lit. */
-    c->info_from_row = 0;
+    c->info.from_row = 0;
     velum_overlay_enter(c, VELUM_OVERLAY_INFO, NULL);
     velum_scroll_gesture_end(c);
     velum_row_ticker_clear(c);
@@ -72,7 +64,7 @@ int32_t velum_open_row_info(velum_context_t *c, int64_t now_ns) {
     if (c->overlay != VELUM_OVERLAY_INFO) return 0;
     /* The row that opened it keeps its detail chip lit while the modal is up, so the pair
      * reads as one gesture instead of two unrelated surfaces. */
-    c->info_from_row = 1;
+    c->info.from_row = 1;
     return 1;
 }
 
@@ -81,10 +73,10 @@ int32_t velum_open_row_info(velum_context_t *c, int64_t now_ns) {
  * ------------------------------------------------------------------------------------------- */
 
 static void info_scroll_to(velum_context_t *c, float target) {
-    target = velum_clampf(target, 0.0f, c->info_scroll_max);
-    if (target == c->info_scroll_target) return;
-    c->info_scroll_target = target;
-    velum_spring_set(&c->info_scroll, target);
+    target = velum_clampf(target, 0.0f, c->info.scroll_max);
+    if (target == c->info.scroll_target) return;
+    c->info.scroll_target = target;
+    velum_spring_set(&c->info.scroll, target);
     velum_sfx(c, VELUM_SFX_MOVE);
 }
 
@@ -93,11 +85,11 @@ static void info_gamepad(velum_context_t *c, uint32_t btn, uint32_t pressed, int
     float s = c->ui_scale > 0.0f ? c->ui_scale : 1.0f;
 
     if (pressed & VELUM_BTN_UP)
-        info_scroll_to(c, c->info_scroll_target - 3.0f * c->theme.line_caption * s);
+        info_scroll_to(c, c->info.scroll_target - 3.0f * c->theme.line_caption * s);
     else if (pressed & VELUM_BTN_DOWN)
-        info_scroll_to(c, c->info_scroll_target + 3.0f * c->theme.line_caption * s);
-    if (pressed & VELUM_BTN_L2) info_scroll_to(c, c->info_scroll_target - 0.85f * c->info_view_h);
-    if (pressed & VELUM_BTN_R2) info_scroll_to(c, c->info_scroll_target + 0.85f * c->info_view_h);
+        info_scroll_to(c, c->info.scroll_target + 3.0f * c->theme.line_caption * s);
+    if (pressed & VELUM_BTN_L2) info_scroll_to(c, c->info.scroll_target - 0.85f * c->info.view_h);
+    if (pressed & VELUM_BTN_R2) info_scroll_to(c, c->info.scroll_target + 0.85f * c->info.view_h);
 
     /* Reading a detail text is not a two-step flow: any face button or Back leaves it. */
     uint32_t leave = VELUM_BTN_A | VELUM_BTN_B | VELUM_BTN_Y;
@@ -109,7 +101,7 @@ static void info_gamepad(velum_context_t *c, uint32_t btn, uint32_t pressed, int
 
 static void info_on_scroll(velum_context_t *c, float scroll_dy) {
     float s = c->ui_scale > 0.0f ? c->ui_scale : 1.0f;
-    info_scroll_to(c, c->info_scroll_target + scroll_dy * 40.0f * s);
+    info_scroll_to(c, c->info.scroll_target + scroll_dy * 40.0f * s);
 }
 
 static void info_pointer_activate(velum_context_t *c, const velum_press_t *pr) {
@@ -125,12 +117,12 @@ static void info_pointer_activate(velum_context_t *c, const velum_press_t *pr) {
 
 static int32_t info_want_frame(velum_context_t *c, int64_t now_ns) {
     (void)now_ns;
-    return !velum_spring_rest(&c->info_scroll);
+    return !velum_spring_rest(&c->info.scroll);
 }
 
 static int32_t info_hints(const velum_context_t *c, const char *out[4]) {
     out[0] = velum_str(c, VELUM_STR_HINT_BACK);
-    if (c->info_scroll_max > 0.5f) {
+    if (c->info.scroll_max > 0.5f) {
         out[1] = velum_str(c, VELUM_STR_INFO_SCROLL);
         return 2;
     }
@@ -160,8 +152,8 @@ static void info_layout(velum_context_t *c, const velum_layout_t *L, const velum
     float footer = pad * 0.6f + t->button_h * s + pad * 0.8f;
 
     int32_t lines = 0;
-    if (c->info_body && *c->info_body)
-        lines = velum_paragraph_lines(c, c->info_body, body_w, 2, t->type_caption * s, 0);
+    if (c->info.body && *c->info.body)
+        lines = velum_paragraph_lines(c, c->info.body, body_w, 2, t->type_caption * s, 0);
 
     float max_mh = L->H - L->ins_t - L->ins_b - pad * 2.0f;
     float cap = t->info_modal_max_h * s;
@@ -175,10 +167,10 @@ static void info_layout(velum_context_t *c, const velum_layout_t *L, const velum
     float body_h = mh - header - footer;
     if (body_h < line_h) body_h = line_h;
     float total_h = (float)lines * line_h;
-    c->info_view_h = body_h;
-    c->info_scroll_max = total_h > body_h ? total_h - body_h : 0.0f;
-    c->info_scroll_target = velum_clampf(c->info_scroll_target, 0.0f, c->info_scroll_max);
-    velum_spring_set(&c->info_scroll, c->info_scroll_target);
+    c->info.view_h = body_h;
+    c->info.scroll_max = total_h > body_h ? total_h - body_h : 0.0f;
+    c->info.scroll_target = velum_clampf(c->info.scroll_target, 0.0f, c->info.scroll_max);
+    velum_spring_set(&c->info.scroll, c->info.scroll_target);
 
     M.x = L->ins_l + (L->W - L->ins_l - L->ins_r - mw) * 0.5f;
     M.y = L->ins_t + (L->H - L->ins_t - L->ins_b - mh) * 0.5f;
@@ -187,7 +179,7 @@ static void info_layout(velum_context_t *c, const velum_layout_t *L, const velum
     velum_paint_panel(c, &M, t, 1.0f, 1);
 
     velum_text(c, M.x + pad, M.y + pad * 0.85f, mw - pad * 2.0f,
-               (c->info_title && *c->info_title) ? c->info_title
+               (c->info.title && *c->info.title) ? c->info.title
                                                  : velum_str(c, VELUM_STR_SETTINGS),
                0, t->text_primary, 0);
 
@@ -197,23 +189,23 @@ static void info_layout(velum_context_t *c, const velum_layout_t *L, const velum
     /* One clip, one pop: the scissor is a single rect, so this must not nest inside another.
      * Nothing else in this surface pushes a clip. */
     float body_y = M.y + header;
-    if (lines > 0 && c->info_body) {
+    if (lines > 0 && c->info.body) {
         velum_clip_push(c, M.x + pad, body_y, body_w, body_h);
-        (void)velum_draw_paragraph_scrolled(c, M.x + pad, body_y, body_w, line_h, c->info_body,
-                                           2, t->text_secondary, c->info_scroll.x, body_h);
+        (void)velum_draw_paragraph_scrolled(c, M.x + pad, body_y, body_w, line_h, c->info.body,
+                                           2, t->text_secondary, c->info.scroll.x, body_h);
         velum_clip_pop(c);
     }
 
-    if (c->info_scroll_max > 0.5f) {
+    if (c->info.scroll_max > 0.5f) {
         float track_w = 2.0f * s;
         float track_x = M.x + mw - pad * 0.45f;
         float track_h = body_h;
         velum_rect_fill(c, track_x, body_y, track_w, track_h, track_w * 0.5f, t->hairline);
-        float frac = body_h / (body_h + c->info_scroll_max);
+        float frac = body_h / (body_h + c->info.scroll_max);
         float thumb_h = track_h * frac;
         if (thumb_h < 8.0f * s) thumb_h = 8.0f * s;
         float travel = track_h - thumb_h;
-        float pos = c->info_scroll_max > 0.0f ? c->info_scroll.x / c->info_scroll_max : 0.0f;
+        float pos = c->info.scroll_max > 0.0f ? c->info.scroll.x / c->info.scroll_max : 0.0f;
         pos = velum_clampf(pos, 0.0f, 1.0f);
         velum_rect_fill(c, track_x, body_y + travel * pos, track_w, thumb_h, track_w * 0.5f,
                         t->accent);

@@ -53,7 +53,7 @@ void velum_overlay_close(velum_context_t *c) {
     c->overlay_sel = 0;
     c->overlay_page = 0;
     c->overlay_action_idx = -1;
-    c->info_from_row = 0;
+    c->info.from_row = 0;
     velum_scroll_gesture_end(c);
     c->ticker_pending = 0;
     c->ticker_active = 0;

@@ -39,6 +39,8 @@ CORE_SOURCES = (
     "src/velum_padtest.c",
     "src/velum_info.c",
     "src/velum_atlas.c",
+    "src/velum_schema.c",
+    "src/velum_canvas.c",
     "src/velum_font.c",
     "src/vk/velum_vk.c",
     "src/vk/velum_vk_res.c",

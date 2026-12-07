@@ -23,7 +23,8 @@ BUILD   := build
 
 CORE_SRC := src/velum_spring.c src/velum_theme.c src/velum_core.c src/velum_input.c \
             src/velum_layout.c src/velum_widgets.c src/velum_overlay.c src/velum_toast.c \
-            src/velum_padtest.c src/velum_info.c src/velum_atlas.c
+            src/velum_padtest.c src/velum_info.c src/velum_atlas.c \
+            src/velum_schema.c src/velum_canvas.c
 CORE_OBJ := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE_SRC))
 VK_OBJ      := $(BUILD)/velum_vk.o $(BUILD)/velum_vk_res.o $(BUILD)/velum_vk_pipe.o
 FONT_CT     := $(BUILD)/velum_font_ct.o

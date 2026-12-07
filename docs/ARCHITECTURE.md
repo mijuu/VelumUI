@@ -231,9 +231,11 @@ One compilation unit each, all inside the single `libvelum`:
 
 | File | Owns | Must not |
 |---|---|---|
-| `velum_core.c` | context, schema copy, lifecycle, focus/value motion and the exported table | know draw commands, geometry or backend state |
+| `velum_core.c` | context, lifecycle, focus/value motion and the exported table | know draw commands, geometry or backend state |
+| `velum_schema.c` | owned copies of the host's schema, page replacement, per-item state | know draw commands, geometry or a surface |
 | `velum_input.c` | gamepad and pointer queues, root semantics, slider drag, touch/wheel scroll | re-derive geometry, or name a surface |
-| `velum_layout.c` | draw primitives, hit zones, paragraphs, panels, the two presets, hit testing | change page/focus/selection |
+| `velum_layout.c` | hit zones, row planning, the two presets, the page-transition transform, hit testing | change page/focus/selection, or emit a primitive inline |
+| `velum_canvas.c` | the draw primitives: rects, shadows, borders, text runs, clip push/pop, paragraphs, measure, the panel chrome | plan a row, decide focus, or know a widget kind |
 | `velum_widgets.c` | the closed set `ROW`/`SWITCH`/`SEGMENTED`/`SLIDER`/`DROPDOWN`/`PAGED_LIST`/`ACTION_BAR` paints | be extendable from the host |
 | `velum_overlay.c` | the option list, the confirm modal, the surface registry | know the root list's geometry |
 | `velum_toast.c` | the non-blocking notice channel: ring queue, dwell clock, push-up springs, the four tone badges and the anchored pill layout | add a hit zone, take focus, or be reachable from the surface registry |
@@ -250,9 +252,10 @@ One compilation unit each, all inside the single `libvelum`:
 
 `src/velum_internal.h` is the shared state and the cross-module contracts;
 `src/velum_draw.h` is layout-private (draw list, zones, widgets, surfaces) and is included only
-by `velum_layout.c`, `velum_widgets.c`, `velum_overlay.c`, `velum_toast.c`, `velum_padtest.c` and
-`velum_info.c`. Core and input therefore cannot emit a draw command, and layout cannot mutate
-state.
+by `velum_layout.c`, `velum_canvas.c`, `velum_widgets.c`, `velum_overlay.c`, `velum_toast.c`,
+`velum_padtest.c` and `velum_info.c`. Core and input therefore cannot emit a draw command, and
+layout cannot mutate state. `velum_canvas.c` is the only producer of a `velum_cmd_t`; layout
+holds the geometry and asks for it.
 
 ### 8.1a Surfaces
 

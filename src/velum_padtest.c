@@ -10,10 +10,10 @@
 #include <stdio.h>
 
 void velum_padtest_reset(velum_context_t *c) {
-    c->padtest_holding = 0;
-    c->padtest_hold_start_ns = 0;
-    c->padtest_hold_frac = 0.0f;
-    c->padtest_dirty = 0;
+    c->padtest.holding = 0;
+    c->padtest.hold_start_ns = 0;
+    c->padtest.hold_frac = 0.0f;
+    c->padtest.dirty = 0;
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -33,11 +33,11 @@ static void padtest_open(velum_context_t *c, int64_t now_ns) {
     velum_row_ticker_clear(c);
     c->ticker_pending = 0;
     c->ticker_active = 0;
-    c->padtest_holding = 0;
-    c->padtest_hold_start_ns = 0;
-    c->padtest_hold_frac = 0.0f;
+    c->padtest.holding = 0;
+    c->padtest.hold_start_ns = 0;
+    c->padtest.hold_frac = 0.0f;
     /* A new surface has nothing drawn yet: every reported value must be laid out once. */
-    c->padtest_dirty = 1;
+    c->padtest.dirty = 1;
     velum_press_clear(c);
     velum_sfx(c, VELUM_SFX_CONFIRM);
 }
@@ -53,29 +53,29 @@ void velum_open_gamepad_test(velum_context_t *c, int64_t now_ns) {
 /* The surface reads the pad as a value: a changed input buys one repaint, and a held back
  * button runs a clock until it fires. */
 static void padtest_on_pad_state(velum_context_t *c, int32_t pad_changed, int64_t now_ns) {
-    if (pad_changed) c->padtest_dirty = 1;
+    if (pad_changed) c->padtest.dirty = 1;
 
-    if (c->pad_live.buttons & VELUM_BTN_B) {
-        if (!c->padtest_holding) {
-            c->padtest_holding = 1;
-            c->padtest_hold_start_ns = now_ns;
-            c->padtest_hold_frac = 0.0f;
-            c->padtest_dirty = 1;
+    if (c->padtest.live.buttons & VELUM_BTN_B) {
+        if (!c->padtest.holding) {
+            c->padtest.holding = 1;
+            c->padtest.hold_start_ns = now_ns;
+            c->padtest.hold_frac = 0.0f;
+            c->padtest.dirty = 1;
         } else {
             float hold = c->theme.padtest_exit_hold > 0.0f ? c->theme.padtest_exit_hold : 1.0f;
-            float elapsed = (float)(now_ns - c->padtest_hold_start_ns) / 1e9f;
+            float elapsed = (float)(now_ns - c->padtest.hold_start_ns) / 1e9f;
             if (elapsed < 0.0f) elapsed = 0.0f;
-            c->padtest_hold_frac = velum_clampf(elapsed / hold, 0.0f, 1.0f);
+            c->padtest.hold_frac = velum_clampf(elapsed / hold, 0.0f, 1.0f);
             if (elapsed >= hold) {
                 velum_sfx(c, VELUM_SFX_BACK);
                 velum_overlay_close(c);
             }
         }
-    } else if (c->padtest_holding) {
-        c->padtest_holding = 0;
-        c->padtest_hold_start_ns = 0;
-        c->padtest_hold_frac = 0.0f;
-        c->padtest_dirty = 1;
+    } else if (c->padtest.holding) {
+        c->padtest.holding = 0;
+        c->padtest.hold_start_ns = 0;
+        c->padtest.hold_frac = 0.0f;
+        c->padtest.dirty = 1;
     }
 }
 
@@ -106,9 +106,9 @@ static int32_t padtest_hints(const velum_context_t *c, const char *out[4]) {
 /* Consuming the dirty flag is the paint itself: one change is one repaint. */
 static int32_t padtest_want_frame(velum_context_t *c, int64_t now_ns) {
     (void)now_ns;
-    if (c->padtest_dirty) { c->padtest_dirty = 0; return 1; }
+    if (c->padtest.dirty) { c->padtest.dirty = 0; return 1; }
     /* A held back button is a running timer until it fires. */
-    if (c->padtest_holding) return 1;
+    if (c->padtest.holding) return 1;
     return 0;
 }
 
@@ -174,7 +174,7 @@ static void padtest_layout(velum_context_t *c, const velum_layout_t *L,
     int32_t panel_start = c->cmd_n;
     velum_paint_panel(c, &M, t, 1.0f, 1);
 
-    const velum_gamepad_t *p = &c->pad_live;
+    const velum_gamepad_t *p = &c->padtest.live;
     uint32_t btn = p->buttons;
     velum_color_t ink = velum_ink_on_accent(t);
 
@@ -185,7 +185,7 @@ static void padtest_layout(velum_context_t *c, const velum_layout_t *L,
     /* --- header: the title, and what the host identified on the right --- */
     float cap = t->type_caption * s;
     float title_sz = t->type_title * s;
-    const char *name = c->gamepad_name[0] ? c->gamepad_name
+    const char *name = c->padtest.name[0] ? c->padtest.name
                        : is_ps ? "PlayStation"
                        : is_sw ? "Nintendo Switch"
                        : is_xb ? "Xbox" : "Generic";
@@ -247,16 +247,16 @@ static void padtest_layout(velum_context_t *c, const velum_layout_t *L,
     if (hint_w < 0.0f) hint_w = 0.0f;
     velum_text_px(c, hint_x, by + bh * 0.5f - cap * 0.52f, hint_w,
                   velum_str(c, VELUM_STR_PADTEST_HOLD_EXIT), 2,
-                  c->padtest_holding ? t->text_primary : t->text_secondary, 0, cap);
+                  c->padtest.holding ? t->text_primary : t->text_secondary, 0, cap);
     /* The bar exists only while the hold is running: state before decoration. */
-    if (c->padtest_hold_frac > 0.001f) {
+    if (c->padtest.hold_frac > 0.001f) {
         float tw = hint_w * 0.55f;
         float th = t->slider_track_h * s;
         float ty = by + bh * 0.5f + cap * 0.72f;
         if (ty + th > by + bh) ty = by + bh - th;
         if (tw > 0.0f) {
             velum_rect_fill(c, hint_x, ty, tw, th, th * 0.5f, t->surface_sunken);
-            velum_rect_fill(c, hint_x, ty, tw * c->padtest_hold_frac, th, th * 0.5f, t->accent);
+            velum_rect_fill(c, hint_x, ty, tw * c->padtest.hold_frac, th, th * 0.5f, t->accent);
         }
     }
 

@@ -1,8 +1,9 @@
 /* Layout-private declarations: the draw list, the hit zones and the widget set.
  *
- * Only velum_layout.c, velum_widgets.c, velum_overlay.c, velum_toast.c and velum_padtest.c
- * include this. Core and input never see geometry: they call velum_hit_test() and read the rows table, so
- * "what is drawn" and "what is clickable" cannot drift apart. */
+ * Only velum_canvas.c, velum_layout.c, velum_widgets.c, velum_overlay.c, velum_toast.c,
+ * velum_padtest.c and velum_info.c include this. Core and input never see geometry: they call
+ * velum_hit_test() and read the rows table, so "what is drawn" and "what is clickable" cannot
+ * drift apart. */
 #ifndef VELUM_DRAW_H
 #define VELUM_DRAW_H
 
@@ -27,7 +28,7 @@ struct velum_layout_t {
 #define VELUM_STEP_TARGET_DP  24.0f
 
 /* ------------------------------------------------------------------------------------------ */
-/* Draw list primitives (velum_layout.c)                                                       */
+/* Draw list primitives (velum_canvas.c)                                                       */
 
 velum_cmd_t *velum_cmd_push(velum_context_t *c, int32_t kind);
 void velum_rect_fill(velum_context_t *c, float x, float y, float w, float h, float r,
@@ -48,7 +49,7 @@ void velum_cmds_transform(velum_context_t *c, int32_t from, float cx, float cy, 
                           float dx, float dy, float alpha, int32_t scale_clips);
 
 /* ------------------------------------------------------------------------------------------ */
-/* Hit zones and shared measurement (velum_layout.c)                                            */
+/* Hit zones and shared measurement (velum_canvas.c)                                           */
 
 void velum_zone_add(velum_context_t *c, int32_t surface, int32_t part, int32_t item,
                     int32_t focus, int32_t index, float x, float y, float w, float h,
@@ -61,7 +62,7 @@ float velum_measure(velum_context_t *c, const char *s, int32_t tier, float size_
 float velum_item_pos(const velum_context_t *c, const velum_item_t *it, float fallback);
 
 /* ------------------------------------------------------------------------------------------ */
-/* Panels and paragraphs (velum_layout.c)                                                      */
+/* Panels and paragraphs (velum_canvas.c)                                                      */
 
 void velum_paint_panel(velum_context_t *c, const velum_layout_t *L, const velum_theme_t *t,
                        float open_t, int32_t modal_like);

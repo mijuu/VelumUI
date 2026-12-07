@@ -3704,13 +3704,13 @@ static void test_padtest_hold_exit(void) {
     pad(c, VELUM_BTN_B);
     advance_ms(c, 500);
     CHECK(c->overlay == 3, "a 500 ms hold must not close the test");
-    CHECK(c->padtest_holding == 1, "the hold must be running");
-    CHECK(c->padtest_hold_frac > 0.3f && c->padtest_hold_frac < 0.7f,
-          "the bar must report partial progress, got %.3f", c->padtest_hold_frac);
+    CHECK(c->padtest.holding == 1, "the hold must be running");
+    CHECK(c->padtest.hold_frac > 0.3f && c->padtest.hold_frac < 0.7f,
+          "the bar must report partial progress, got %.3f", c->padtest.hold_frac);
     CHECK(API()->want_frame(c, g_now) == 1, "a running hold must keep asking for frames");
 
     pad(c, 0);
-    CHECK(c->padtest_holding == 0 && c->padtest_hold_frac == 0.0f,
+    CHECK(c->padtest.holding == 0 && c->padtest.hold_frac == 0.0f,
           "releasing B must clear the hold progress");
     CHECK(c->overlay == 3, "a short hold must not close the test");
     CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN, "a short hold must keep the menu open");
@@ -3895,11 +3895,11 @@ static void test_padtest_old_gamepad_struct(void) {
 
     API()->submit_gamepad(c, (const velum_gamepad_t *)&old, g_now);
     (void)API()->want_frame(c, g_now);
-    CHECK(c->pad_live.lt == 0.0f && c->pad_live.rt == 0.0f,
+    CHECK(c->padtest.live.lt == 0.0f && c->padtest.live.rt == 0.0f,
           "an old pad struct must read its triggers as released, got %.2f/%.2f",
-          c->pad_live.lt, c->pad_live.rt);
-    CHECK(c->pad_live.lx > 0.4f && c->pad_live.lx < 0.6f,
-          "an old pad struct still carries its sticks, got %.2f", c->pad_live.lx);
+          c->padtest.live.lt, c->padtest.live.rt);
+    CHECK(c->padtest.live.lx > 0.4f && c->padtest.live.lx < 0.6f,
+          "an old pad struct still carries its sticks, got %.2f", c->padtest.live.lx);
     render_null(c, 1920, 1080);   /* the layout must not read the garbage either */
     CHECK(c->overlay == 3, "an old pad struct must not break the test surface");
     API()->destroy(c);
@@ -5421,48 +5421,48 @@ static void test_detail_and_info_modal(void) {
     /* Y opens it. */
     pad(c, VELUM_BTN_Y); pad(c, 0);
     CHECK(c->overlay == VELUM_OVERLAY_INFO, "Y must open the info modal, overlay=%d", c->overlay);
-    CHECK(c->info_from_row == 1,
+    CHECK(c->info.from_row == 1,
           "the modal opened from a row must remember its source");
-    CHECK(c->info_title && strcmp(c->info_title, "Infinite Stamina") == 0,
-          "the title must be the row label, got %s", c->info_title ? c->info_title : "(null)");
-    CHECK(c->info_body && strcmp(c->info_body, g_detail_buf) == 0,
+    CHECK(c->info.title && strcmp(c->info.title, "Infinite Stamina") == 0,
+          "the title must be the row label, got %s", c->info.title ? c->info.title : "(null)");
+    CHECK(c->info.body && strcmp(c->info.body, g_detail_buf) == 0,
           "the body must be a copy of the detail text");
 
     advance_ms(c, 400);
     render_null(c, 1920, 1080);
-    CHECK(c->info_scroll_max > 0.0f, "a long body must be scrollable, max=%.1f",
-          (double)c->info_scroll_max);
+    CHECK(c->info.scroll_max > 0.0f, "a long body must be scrollable, max=%.1f",
+          (double)c->info.scroll_max);
     CHECK(find_zone(c, VELUM_SURFACE_INFO, VELUM_ZONE_INFO_CLOSE, -1, -1) != NULL,
           "the info modal must expose its Close button");
     CHECK(find_text_cmd(c, velum_str(c, VELUM_STR_INFO_SCROLL), 2) != NULL,
           "an overflowing body must advertise the scroll hint");
 
     /* Scrolling: the d-pad by lines, the triggers by most of a viewport. */
-    float t0 = c->info_scroll_target;
+    float t0 = c->info.scroll_target;
     pad(c, VELUM_BTN_DOWN); pad(c, 0);
-    CHECK(c->info_scroll_target > t0, "Down must scroll the modal down");
-    float t1 = c->info_scroll_target;
+    CHECK(c->info.scroll_target > t0, "Down must scroll the modal down");
+    float t1 = c->info.scroll_target;
     pad(c, VELUM_BTN_R2); pad(c, 0);
-    CHECK(c->info_scroll_target > t1, "R2 must scroll the modal by most of a viewport");
-    float t2 = c->info_scroll_target;
+    CHECK(c->info.scroll_target > t1, "R2 must scroll the modal by most of a viewport");
+    float t2 = c->info.scroll_target;
     pad(c, VELUM_BTN_UP); pad(c, 0);
-    CHECK(c->info_scroll_target < t2, "Up must scroll back");
+    CHECK(c->info.scroll_target < t2, "Up must scroll back");
     pad(c, VELUM_BTN_L2); pad(c, 0);
-    CHECK(c->info_scroll_target <= t1, "L2 must scroll back by the same viewport step");
+    CHECK(c->info.scroll_target <= t1, "L2 must scroll back by the same viewport step");
     for (int i = 0; i < 40; ++i) { pad(c, VELUM_BTN_UP); pad(c, 0); }
-    CHECK(c->info_scroll_target == 0.0f, "scrolling up must clamp at the top, got %.2f",
-          (double)c->info_scroll_target);
+    CHECK(c->info.scroll_target == 0.0f, "scrolling up must clamp at the top, got %.2f",
+          (double)c->info.scroll_target);
 
     /* The wheel scrolls the modal, not the list underneath it. */
     float root_before = c->scroll_target;
     pt_event(c, VELUM_POINTER_SCROLL, 600.0f, 400.0f, 2.0f);
-    CHECK(c->info_scroll_target > 0.0f, "the wheel must scroll the info modal");
+    CHECK(c->info.scroll_target > 0.0f, "the wheel must scroll the info modal");
     CHECK(c->scroll_target == root_before, "the wheel must not reach the root list (%.1f vs %.1f)",
           (double)c->scroll_target, (double)root_before);
 
     /* It settles: no spring keeps asking for frames once the scroll comes to rest. */
     advance_ms(c, 1200);
-    CHECK(velum_spring_rest(&c->info_scroll), "the info scroll must reach rest");
+    CHECK(velum_spring_rest(&c->info.scroll), "the info scroll must reach rest");
     CHECK(!API()->want_frame(c, g_now), "a settled info modal must reach 0 fps idle");
 
     /* B dismisses it and the menu stays open. */
@@ -5470,7 +5470,7 @@ static void test_detail_and_info_modal(void) {
     CHECK(c->overlay == VELUM_OVERLAY_NONE, "B must pop the info modal");
     CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN, "B must keep the menu open");
     advance_ms(c, 900);
-    CHECK(c->info_title == NULL && c->info_body == NULL,
+    CHECK(c->info.title == NULL && c->info.body == NULL,
           "the strings must be freed once the closing fade has settled");
 
     /* A dismisses it too: reading is not a two-step flow. */
@@ -5527,18 +5527,18 @@ static void test_detail_and_info_modal(void) {
     if (zd) pt_click(c, zone_cx(zd), zone_cy(zd));
     CHECK(c->overlay == VELUM_OVERLAY_INFO,
           "tapping a disabled row's marker must open its details");
-    CHECK(c->info_from_row == 1,
+    CHECK(c->info.from_row == 1,
           "a marker tap must remember its source row too");
     pad(c, VELUM_BTN_B); pad(c, 0);
     advance_ms(c, 900);
 
     /* The host may open the modal itself, with text that belongs to no row. */
     API()->open_info_modal(c, "Host Title", "Host Body", g_now);
-    CHECK(c->overlay == VELUM_OVERLAY_INFO && c->info_title &&
-          strcmp(c->info_title, "Host Title") == 0,
+    CHECK(c->overlay == VELUM_OVERLAY_INFO && c->info.title &&
+          strcmp(c->info.title, "Host Title") == 0,
           "open_info_modal must push the surface");
-    CHECK(c->info_from_row == 0,
-          "a host-opened modal has no source row, got %d", c->info_from_row);
+    CHECK(c->info.from_row == 0,
+          "a host-opened modal has no source row, got %d", c->info.from_row);
     pad(c, VELUM_BTN_B); pad(c, 0);
     advance_ms(c, 900);
 
@@ -5547,7 +5547,7 @@ static void test_detail_and_info_modal(void) {
     API()->open_info_modal(c, "Late", "Late", g_now);
     CHECK(c->overlay == VELUM_OVERLAY_NONE,
           "a closing menu must ignore open_info_modal");
-    CHECK(c->info_title == NULL, "an ignored open must not leak its strings");
+    CHECK(c->info.title == NULL, "an ignored open must not leak its strings");
     API()->destroy(c);
 }
 

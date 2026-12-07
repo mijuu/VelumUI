@@ -1,15 +1,23 @@
 /* Internal state. Nothing here is public: hosts include only velum.h.
  *
  * Module map (one compilation unit each, all inside the single libvelum):
- *   core     context, schema, lifecycle, focus/value motion, the exported table
+ *   core     context, lifecycle, focus/value motion, the exported table
+ *   schema   owned copies of the host's schema and the incremental page/item updates
  *   input    gamepad/pointer queues and the root semantics; overlay input is delegated
- *   layout   draw list, hit zones, paragraphs, panels, the two presets
+ *   layout   hit zones, row planning, the two presets, the hit test
+ *   canvas   draw primitives: rects, text, clips, paragraphs, measure, panel chrome
  *   widgets  the closed widget set (switch, segmented, select, slider)
  *   overlay  the option list and the confirm modal, plus the surface registry
  *   toast    the non-blocking notice channel: ring queue, springs, badge and pill layout
  *   padtest  the controller test, a self-contained read-only surface
+ *   info     the read-only scrollable info modal
  *   theme    colors, text utilities, presets, struct_size-safe copies, chrome strings
  *   spring   the damped spring
+ *   font     glyph lookup: a CoreText or FreeType face, or a stub
+ *   atlas    glyph atlas, layout runs and quad emission, shared by both backends
+ *
+ * Backends live in src/metal/ and src/vk/ and see only velum_backend_vt: they own their own
+ * GPU state and resolve every entry point from the host's function pointers.
  *
  * A surface (overlay) is not a schema item: it registers a velum_surface_ops_t so the
  * lifecycle, input, want_frame and layout each ask the active surface instead of switching on
@@ -326,6 +334,44 @@ typedef struct velum_surface_ops_t {
  * Context
  * ------------------------------------------------------------------------------------------- */
 
+/* The controller test surface (overlay == 3): read-only, belongs to no schema item and holds no
+ * selection. `live` is the last submitted pad, so it can be compared to wake a frame and is also
+ * what the surface draws. `holding` runs the hold-to-exit timer whose progress `hold_frac` reports
+ * to the layout. */
+typedef struct velum_padtest_state_t {
+    char name[VELUM_PAD_NAME_MAX];
+    velum_gamepad_t live;
+    int32_t dirty;            /* the surface needs a frame: the pad or the timer moved */
+    int32_t holding;
+    int64_t hold_start_ns;
+    float hold_frac;          /* 0..1 progress of the hold-to-exit bar */
+} velum_padtest_state_t;
+
+/* The read-only info modal (overlay == 4). The strings are owned copies, freed once the closing
+ * surface has faded out. `from_row` is 1 when the surface was opened from the focused root row
+ * rather than by the host, so that row can keep its detail chip lit while the modal is up. */
+typedef struct velum_info_state_t {
+    char *title;
+    char *body;
+    velum_spring_t scroll;
+    float scroll_target;
+    float scroll_max;
+    float view_h;             /* viewport height from the last layout, for pointer clamping */
+    int32_t from_row;
+} velum_info_state_t;
+
+/* The host-facing queues. One mutex covers both: a gamepad snapshot slot and a ring of pointer
+ * events drained by the next submit. Kept apart from the rest of the context because every write
+ * goes through this lock, while the menu itself is single-threaded. */
+typedef struct velum_input_queue_t {
+    pthread_mutex_t mu;
+    velum_gamepad_t pad;
+    int32_t pad_valid;
+    int64_t pad_ns;
+    velum_pointer_t ptr[VELUM_MAX_PTR_EVENTS];
+    int32_t ptr_head, ptr_tail;
+} velum_input_queue_t;
+
 struct velum_context_t {
     velum_config_t cfg;
     velum_theme_t theme;
@@ -418,16 +464,8 @@ struct velum_context_t {
     velum_toast_queue_t toast_q;
     velum_toast_anchor_t toast_anchor;
 
-    /* The controller test (overlay == 3) is a read-only surface: it belongs to no schema item
-     * and holds no selection. `pad_live` is the last submitted pad, so it can be compared to
-     * wake a frame and is also what the surface draws. `padtest_holding` runs the hold-to-exit
-     * timer whose progress `padtest_hold_frac` reports to the layout. */
-    char gamepad_name[VELUM_PAD_NAME_MAX];
-    velum_gamepad_t pad_live;
-    int32_t padtest_dirty;
-    int32_t padtest_holding;
-    int64_t padtest_hold_start_ns;
-    float padtest_hold_frac;
+    /* The controller test (overlay == 3) is a read-only surface: see velum_padtest_state_t. */
+    velum_padtest_state_t padtest;
 
     uint32_t last_w, last_h;
     float last_dpi;
@@ -442,17 +480,8 @@ struct velum_context_t {
     void *plan_buf;
     uint32_t plan_cap;
 
-    /* The read-only info modal (overlay == 4). The strings are owned copies, freed once the
-     * closing surface has faded out. */
-    char *info_title;
-    char *info_body;
-    velum_spring_t info_scroll;
-    float info_scroll_target;
-    float info_scroll_max;
-    float info_view_h;
-    /* 1 when the surface was opened from the focused root row rather than by the host, so the
-     * row can keep its detail chip lit while the modal is up. */
-    int32_t info_from_row;
+    /* The read-only info modal (overlay == 4): see velum_info_state_t. */
+    velum_info_state_t info;
 
     velum_cmd_t cmds[VELUM_MAX_CMDS];
     int32_t cmd_n;
@@ -480,15 +509,26 @@ struct velum_context_t {
     float ins_l, ins_t, ins_r, ins_b;           /* safe insets, display pixels */
     int64_t now_ns;                             /* the time the host last reported */
 
-    pthread_mutex_t mu;
-    velum_gamepad_t q_pad;
-    int32_t q_pad_valid;
-    int64_t q_pad_ns;
-    velum_pointer_t q_ptr[VELUM_MAX_PTR_EVENTS];
-    int32_t q_ptr_head, q_ptr_tail;
+    /* The host's queues: see velum_input_queue_t. */
+    velum_input_queue_t inq;
 
     velum_backend_vt be;
 };
+
+/* schema.c — owned copies of the host's schema, plus the incremental updates */
+/* A heap copy of `s`, or NULL when `s` is NULL. Shared with info.c, which owns its strings the
+ * same way. */
+char *velum_dup_str(const char *s);
+/* Releases every string the schema owns: item fields, options, actions and page headers. The
+ * context keeps its pointers cleared, so a second call is safe. */
+void  velum_schema_free(velum_context_t *c);
+void  velum_set_schema(velum_context_t *c, const velum_schema_t *schema);
+/* Replaces one page's items in place, matched by page id: every other page, the focus row (by
+ * item id) and the scroll position survive. */
+void  velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t *page);
+/* Cheap per-row state: a disabled flag and a short right-hand badge. Never moves focus. */
+void  velum_set_item_state(velum_context_t *c, const char *item_id, int32_t disabled,
+                           const char *right_badge);
 
 /* core.c — schema and focus */
 void velum_page_span(const velum_context_t *c, uint32_t page, uint32_t *first, uint32_t *count);
@@ -524,6 +564,14 @@ void    velum_switch_page(velum_context_t *c, int32_t new_page, int32_t dir);
 void    velum_value_set(velum_context_t *c, velum_item_t *it, velum_value_t v);
 void    velum_step_item(velum_context_t *c, velum_item_t *it, int32_t dir);
 void    velum_row_ticker_clear(velum_context_t *c);
+/* The spring target for a widget's rendered state, in the widget's own range: 0..1 for a switch
+ * or slider, an option index for a segmented control or an action strip. schema.c seeds each
+ * item's spring with it, and core drives it afterwards. */
+float   velum_item_spring_target(const velum_item_t *it);
+/* 0 -> target now, or 1 -> snap instead of animating. */
+void    velum_sync_item_spring(velum_context_t *c, const velum_item_t *it, int32_t snap);
+/* Records the values the schema opened with, for needs_restart. */
+void    velum_snapshot_take(velum_context_t *c);
 /* The layout decides whether a SEGMENTED row shows pills or a select; input reads it back. */
 int32_t velum_row_select_form(const velum_context_t *c, const velum_item_t *it);
 
@@ -612,11 +660,15 @@ float velum_item_h_dp(velum_context_t *c, const velum_item_t *it, float col_w_px
  * layout adds those, so a focus change animates even when the list itself is not moving. */
 int32_t velum_focus_rect_dp(const velum_context_t *c, float *y_dp, float *h_dp);
 
-/* widgets.c — an ACTION_BAR strip. The bar is one focus stop; `value.i` is the selected button,
+/* core.c — an ACTION_BAR strip. The bar is one focus stop; `value.i` is the selected button,
  * and a disabled button is skipped rather than selected. None of these ever call on_change: the
- * strip is an action, not a value. */
+ * strip is an action, not a value. The strip is painted by widgets.c, but its semantics, like
+ * every other value's, belong to core. */
 void    velum_action_bar_step(velum_context_t *c, velum_item_t *it, int32_t dir);
 void    velum_action_bar_select(velum_context_t *c, velum_item_t *it, int32_t idx);
 void    velum_action_bar_activate(velum_context_t *c, velum_item_t *it, int32_t idx);
+/* The next enabled button from `from` in `dir`, or -1 when none is enabled. schema.c uses it to
+ * move a selection off a button that has just been disabled. */
+int32_t velum_action_bar_next(const velum_item_t *it, int32_t from, int32_t dir, uint32_t n);
 
 #endif /* VELUM_INTERNAL_H */

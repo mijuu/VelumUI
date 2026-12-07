@@ -149,8 +149,10 @@ void velum_atlas_destroy(velum_atlas_t *a) {
  * ------------------------------------------------------------------------------------------- */
 
 uint8_t velum_text_style_key(const velum_context_t *ctx, int32_t tier) {
-    if (!ctx || ctx->theme.font_style != VELUM_FONT_SERIF) return 0;
-    return (tier == 0) ? 2 : 1;
+    if (!ctx) return 0;
+    if (ctx->theme.font_style == VELUM_FONT_SERIF) return (tier == 0) ? 2 : 1;
+    if (ctx->theme.font_style == VELUM_FONT_MONO) return (tier == 0) ? 4 : 3;
+    return 0;
 }
 
 float velum_atlas_measure(velum_atlas_t *a, const velum_context_t *ctx, const char *s,

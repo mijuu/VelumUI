@@ -3,6 +3,7 @@
  * Shared fixtures live in test_harness.h; anything used only here is static below. */
 
 #include "test_harness.h"
+#include "../src/velum_atlas.h"
 
 /* Restart chips are the only rects with a zero-alpha fill and a border. */
 static int32_t collect_badges(velum_context_t *c, const velum_cmd_t *out[], int32_t cap) {
@@ -962,6 +963,42 @@ static void test_backdrop_blur_token(void) {
     API()->destroy(c);
 }
 
+/* Mono is a third family with two runs: a title takes the bold mono face, body and caption the
+ * regular one. Unknown values still complete to sans, never to a dead style key. */
+static void test_mono_font_style(void) {
+    velum_theme_t t;
+    memset(&t, 0, sizeof t);
+    t.font_style = VELUM_FONT_MONO;
+    velum_theme_complete(&t);
+    CHECK(t.font_style == VELUM_FONT_MONO, "mono must survive completion, got %d", t.font_style);
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    velum_theme_t m;
+    velum_theme_builtin(&m, VELUM_THEME_CONSOLE_OBSIDIAN);
+    m.font_style = VELUM_FONT_MONO;
+    API()->set_theme(c, &m);
+    CHECK(velum_text_style_key(c, 0) == 4,
+          "a mono title must use the bold mono run, got %d", velum_text_style_key(c, 0));
+    CHECK(velum_text_style_key(c, 1) == 3,
+          "mono body must use the regular mono run, got %d", velum_text_style_key(c, 1));
+    CHECK(velum_text_style_key(c, 2) == 3,
+          "mono caption must use the regular mono run, got %d", velum_text_style_key(c, 2));
+
+    velum_theme_t serif;
+    velum_theme_builtin(&serif, VELUM_THEME_PARCHMENT);
+    API()->set_theme(c, &serif);
+    CHECK(velum_text_style_key(c, 0) == 2 && velum_text_style_key(c, 1) == 1,
+          "serif keeps its own runs");
+
+    velum_theme_t u;
+    memset(&u, 0, sizeof u);
+    u.font_style = 99;
+    velum_theme_complete(&u);
+    CHECK(u.font_style == VELUM_FONT_SANS, "an unknown family must complete to sans, got %d",
+          u.font_style);
+    API()->destroy(c);
+}
+
 /* set_theme swaps the palette live without resetting the session. */
 static void test_set_theme_preserves_state(void) {
     velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
@@ -1195,6 +1232,7 @@ void run_suite_layout(void) {
     test_theme_completion();
     test_theme_literal_zero();
     test_backdrop_blur_token();
+    test_mono_font_style();
     test_set_theme_preserves_state();
     test_parchment_theme_and_surface_tokens();
     test_large_page_viewport_culling();

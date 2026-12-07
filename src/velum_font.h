@@ -48,6 +48,8 @@ void          velum_font_destroy(velum_font_t *f);
  *   0  platform sans          (the historical single-font path)
  *   1  platform serif         (VELUM_FONT_SERIF, regular weight)
  *   2  platform serif, bold   (VELUM_FONT_SERIF, title tier)
+ *   3  platform mono          (VELUM_FONT_MONO, regular weight)
+ *   4  platform mono, bold    (VELUM_FONT_MONO, title tier)
  * It is part of the cache key, so the same codepoint can live in the atlas twice at different
  * weights. Returns 1 on success, 0 when no face in the chain has the codepoint (or the build has
  * no rasterizer). On success `out` is filled and out->pixels is non-NULL for any glyph with ink;

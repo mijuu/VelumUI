@@ -64,11 +64,15 @@ typedef enum velum_layout_preset_t {
 typedef struct velum_color_t { float r, g, b, a; } velum_color_t;
 
 /* Typeface family hint. The library still owns glyph selection and the fallback chain: this
- * only switches the platform family (a UI sans, or the platform's serif/Mincho/Songti), so a
- * host never ships a font file to get a classical look. An explicit font_path overrides it. */
+ * only switches the platform family (a UI sans, the platform's serif/Mincho/Songti, or the
+ * platform's fixed-pitch face), so a host never ships a font file to get a classical or terminal
+ * look. An explicit font_path overrides it. */
 typedef enum velum_font_style_t {
     VELUM_FONT_SANS  = 0,   /* platform UI sans (default) */
-    VELUM_FONT_SERIF = 1    /* platform serif: Palatino/Songti/Hiragino Mincho on Apple, Noto Serif elsewhere */
+    VELUM_FONT_SERIF = 1,   /* platform serif: Palatino/Songti/Hiragino Mincho on Apple, Noto Serif elsewhere */
+    VELUM_FONT_MONO  = 2    /* platform fixed-pitch: Menlo on macOS, Noto Sans Mono elsewhere;
+                             * CJK and controller glyphs follow the sans cascade, because no
+                             * platform ships a fixed-pitch Han face */
 } velum_font_style_t;
 
 /* Appended zero-literal opt-ins. A custom theme keeps the historical "0 means unset" rule for

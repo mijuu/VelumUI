@@ -322,7 +322,8 @@ void velum_theme_complete(velum_theme_t *t) {
     if (!(t->panel_vignette > 0.0f)) t->panel_vignette = 0.0f;
     if (t->panel_vignette > 1.0f) t->panel_vignette = 1.0f;
     if (!(t->panel_inner_border > 0.0f)) t->panel_inner_border = 0.0f;
-    if (t->font_style != VELUM_FONT_SERIF) t->font_style = VELUM_FONT_SANS;
+    if (t->font_style != VELUM_FONT_SERIF && t->font_style != VELUM_FONT_MONO)
+        t->font_style = VELUM_FONT_SANS;
 
     t->struct_size = (uint32_t)sizeof *t;
 }

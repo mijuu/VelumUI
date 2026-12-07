@@ -31,11 +31,12 @@ struct velum_font_t {
     FT_Library lib;
     FT_Face    faces[VELUM_FONT_MAX_FACES];
     int32_t    n;
-    /* The faces live in three contiguous runs, one per style the theme can ask for. Rasterizing
-     * tries the requested run first and falls back toward the sans run, so a serif theme never
-     * loses a glyph that only the sans chain happens to carry. */
-    int32_t    first[3];
-    int32_t    count[3];
+    /* The faces live in contiguous runs, one per style the theme can ask for: sans, serif,
+     * bold serif, mono, bold mono. Rasterizing tries the requested run first and falls back
+     * toward the sans run, so a serif or mono theme never loses a glyph that only the sans
+     * chain happens to carry (Han and the controller glyphs, in practice). */
+    int32_t    first[5];
+    int32_t    count[5];
 };
 
 static int font_add(velum_font_t *f, const char *path, int32_t face_index) {
@@ -287,6 +288,85 @@ static void font_open_serif(velum_font_t *f, const char *locale, int32_t bold) {
 #endif
 }
 
+/* The mono chain: one fixed-pitch Latin face, then the sans cascade for everything it cannot
+ * cover. No platform ships a fixed-pitch Han face, so Han stays proportional here on purpose;
+ * a mono theme is a Latin idiom, and mixed widths beat a missing glyph. The controller glyphs
+ * come from the same symbol faces the sans run uses. */
+static void font_open_mono(velum_font_t *f, const char *locale, int32_t bold) {
+    const char *cjk_family = cjk_family_for_locale(locale);
+#if defined(__ANDROID__)
+    static const font_entry latin_reg[] = {
+        { "/system/fonts/NotoSansMono-Regular.ttf", "Noto Sans Mono", "Regular" },
+        { "/system/fonts/RobotoMono-Regular.ttf", "Roboto Mono", "Regular" },
+        { "/system/fonts/DroidSansMono.ttf", "Droid Sans Mono", "Regular" },
+        { "/system/fonts/CutiveMono.ttf", NULL, NULL },
+    };
+    static const font_entry latin_bold[] = {
+        { "/system/fonts/NotoSansMono-Bold.ttf", "Noto Sans Mono", "Bold" },
+        { "/system/fonts/RobotoMono-Bold.ttf", "Roboto Mono", "Bold" },
+    };
+    static const font_entry symbols[] = {
+        { "/system/fonts/NotoSansSymbols-Regular-Subsetted.ttf", NULL, NULL },
+        { "/system/fonts/NotoSansSymbols-Regular-Subsetted2.ttf", NULL, NULL },
+        { "/system/fonts/NotoSansSymbols2-Regular.ttf", NULL, NULL },
+        { "/system/fonts/NotoSansMath-Regular.ttf", NULL, NULL },
+        { "/system/fonts/DejaVuSans.ttf", NULL, NULL },
+    };
+    font_open_entries(f, bold ? latin_bold : latin_reg,
+                      bold ? sizeof latin_bold / sizeof latin_bold[0]
+                           : sizeof latin_reg / sizeof latin_reg[0]);
+    font_add_selected(f, "/system/fonts/NotoSansCJK-Regular.ttc", cjk_family, "Regular");
+    font_add_any(f, "/system/fonts/DroidSansFallback.ttf");
+    font_open_entries(f, symbols, sizeof symbols / sizeof symbols[0]);
+#elif defined(__APPLE__)
+    /* The FreeType verification build shares the shipping CoreText faces where it can: Menlo is
+     * the platform fixed-pitch Latin, PingFang the Han face, Apple Symbols the glyph set. */
+    static const font_entry latin_reg[] = {
+        { "/System/Library/Fonts/Menlo.ttc", "Menlo", "Regular" },
+        { "/System/Library/Fonts/Supplemental/Courier New.ttf", "Courier New", "Regular" },
+    };
+    static const font_entry latin_bold[] = {
+        { "/System/Library/Fonts/Menlo.ttc", "Menlo", "Bold" },
+        { "/System/Library/Fonts/Supplemental/Courier New Bold.ttf", "Courier New", "Bold" },
+    };
+    static const font_entry symbols[] = {
+        { "/System/Library/Fonts/Apple Symbols.ttf", NULL, NULL },
+        { "/System/Library/Fonts/Supplemental/Arial Unicode.ttf", NULL, NULL },
+    };
+    char pingfang[32];
+    snprintf(pingfang, sizeof pingfang, "PingFang %s", cjk_family);
+    font_open_entries(f, bold ? latin_bold : latin_reg,
+                      bold ? sizeof latin_bold / sizeof latin_bold[0]
+                           : sizeof latin_reg / sizeof latin_reg[0]);
+    font_add_selected(f, "/System/Library/Fonts/PingFang.ttc", pingfang, NULL);
+    font_add_selected(f, "/System/Library/Fonts/Hiragino Sans GB.ttc", "Hiragino Sans", NULL);
+    font_open_entries(f, symbols, sizeof symbols / sizeof symbols[0]);
+#else
+    static const font_entry latin_reg[] = {
+        { "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf", "DejaVu Sans Mono", "Book" },
+        { "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf", "Noto Sans Mono", "Regular" },
+    };
+    static const font_entry latin_bold[] = {
+        { "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf", "DejaVu Sans Mono", "Bold" },
+        { "/usr/share/fonts/truetype/noto/NotoSansMono-Bold.ttf", "Noto Sans Mono", "Bold" },
+    };
+    static const font_entry cjk[] = {
+        { "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", NULL, NULL },
+        { "/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc", NULL, NULL },
+    };
+    static const font_entry symbols[] = {
+        { "/usr/share/fonts/truetype/noto/NotoSansSymbols-Regular.ttf", NULL, NULL },
+        { "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf", NULL, NULL },
+    };
+    font_open_entries(f, bold ? latin_bold : latin_reg,
+                      bold ? sizeof latin_bold / sizeof latin_bold[0]
+                           : sizeof latin_reg / sizeof latin_reg[0]);
+    (void)cjk_family;   /* the collection's first face is the Sans SC family on this build */
+    font_open_entries(f, cjk, sizeof cjk / sizeof cjk[0]);
+    font_open_entries(f, symbols, sizeof symbols / sizeof symbols[0]);
+#endif
+}
+
 static void font_open_chain(velum_font_t *f, const char *locale, const char *font_path) {
     int32_t start = 0;
 
@@ -305,6 +385,16 @@ static void font_open_chain(velum_font_t *f, const char *locale, const char *fon
     if (font_path && *font_path) font_add_any(f, font_path);
     font_open_serif(f, locale, 1);
     font_close_run(f, 2, start);
+
+    start = f->n;
+    if (font_path && *font_path) font_add_any(f, font_path);
+    font_open_mono(f, locale, 0);
+    font_close_run(f, 3, start);
+
+    start = f->n;
+    if (font_path && *font_path) font_add_any(f, font_path);
+    font_open_mono(f, locale, 1);
+    font_close_run(f, 4, start);
 }
 
 velum_font_t *velum_font_create(const char *locale, const char *font_path) {
@@ -336,14 +426,15 @@ int velum_font_rasterize(velum_font_t *f, uint32_t cp, float size_px, int32_t st
     memset(out, 0, sizeof *out);
     if (size_px < 1.0f) size_px = 1.0f;
 
-    /* Try the run the theme asked for, then walk down to the sans run: a serif chain is a
-     * narrower set of faces, and text must not lose a glyph just because the serif face this
-     * platform shipped happens to be missing it. */
-    if (style_key < 0 || style_key > 2) style_key = 0;
-    int32_t tries[3];
+    /* Try the run the theme asked for, then walk down to the sans run: a serif or mono chain is
+     * a narrower set of faces, and text must not lose a glyph just because the face this platform
+     * shipped happens to be missing it. */
+    if (style_key < 0 || style_key > 4) style_key = 0;
+    int32_t tries[5];
     int32_t ntries = 0;
     tries[ntries++] = style_key;
     if (style_key == 2) tries[ntries++] = 1;   /* bold serif -> regular serif -> sans */
+    if (style_key == 4) tries[ntries++] = 3;   /* bold mono  -> regular mono  -> sans */
     if (style_key != 0) tries[ntries++] = 0;
 
     for (int32_t t = 0; t < ntries; ++t) {
@@ -463,12 +554,31 @@ void velum_font_destroy(velum_font_t *f) {
 
 int velum_font_available(void) { return 1; }
 
+/* The platform fixed-pitch face. CoreText's own cascade covers Han and the controller glyphs
+ * from the system fallback, which is exactly what a mono theme wants underneath: proportional
+ * Han rather than a box, because no platform ships a fixed-pitch Han face. */
+static CTFontRef ct_face_mono(velum_font_t *f, int32_t bold, float size) {
+    CFStringRef lang = NULL;
+    if (f && f->locale[0])
+        lang = CFStringCreateWithCString(NULL, f->locale, kCFStringEncodingUTF8);
+    CTFontRef out = CTFontCreateUIFontForLanguage(kCTFontUIFontUserFixedPitch, size, lang);
+    if (lang) CFRelease(lang);
+    if (out && bold) {
+        CTFontRef b = CTFontCreateCopyWithSymbolicTraits(out, 0, NULL,
+                                                         kCTFontTraitBold, kCTFontTraitBold);
+        if (b) { CFRelease(out); out = b; }
+    }
+    return out;
+}
+
 /* The face for one (style, size). Style 0 with no host face is the platform UI sans, created
- * exactly as it always was. Styles 1 and 2 are the platform serif at regular and bold weight,
- * with an explicit Han/Mincho cascade: a serif Latin family has no CJK of its own, and CoreText
- * only falls back past the list it is given. */
+ * exactly as it always was. Styles 1/2 are the platform serif at regular and bold weight, and
+ * styles 3/4 the platform fixed-pitch face; both non-sans families name an explicit cascade,
+ * because a Latin family has no CJK of its own and CoreText only falls back past the list it is
+ * given. */
 static CTFontRef ct_face(velum_font_t *f, int32_t style, float size) {
-    int32_t bold = (style == 2);
+    int32_t mono = (style >= 3);
+    int32_t bold = (style == 2 || style == 4);
     int32_t hant = 0, ja = 0;
     if (f) {
         hant = f->locale[0] && (strstr(f->locale, "zh-Hant") || strstr(f->locale, "zh-TW") ||
@@ -484,17 +594,23 @@ static CTFontRef ct_face(velum_font_t *f, int32_t style, float size) {
         if (lang) CFRelease(lang);
         return out;
     }
+    if (mono && (!f || !f->custom)) return ct_face_mono(f, bold, size);
 
-    const char *latin = bold ? "Palatino-Bold" : "Palatino-Roman";
-    const char *cjk = hant ? (bold ? "STSongti-TC-Bold" : "STSongti-TC-Regular")
-                      : ja   ? (bold ? "HiraMinProN-W6" : "HiraMinProN-W3")
-                             : (bold ? "STSongti-SC-Bold" : "STSongti-SC-Regular");
-    const char *mincho = bold ? "HiraMinProN-W6" : "HiraMinProN-W3";
+    const char *latin = mono ? (bold ? "Menlo-Bold" : "Menlo-Regular")
+                             : (bold ? "Palatino-Bold" : "Palatino-Roman");
+    const char *cjk = mono ? (hant ? "PingFang TC" : ja ? "Hiragino Sans" : "PingFang SC")
+                    : hant ? (bold ? "STSongti-TC-Bold" : "STSongti-TC-Regular")
+                    : ja   ? (bold ? "HiraMinProN-W6" : "HiraMinProN-W3")
+                           : (bold ? "STSongti-SC-Bold" : "STSongti-SC-Regular");
+    const char *second = mono ? "Hiragino Sans GB"
+                              : (bold ? "HiraMinProN-W6" : "HiraMinProN-W3");
+    const char *third = mono ? "Apple Symbols" : NULL;
 
-    CFMutableArrayRef cascade = CFArrayCreateMutable(NULL, 2, &kCFTypeArrayCallBacks);
+    CFMutableArrayRef cascade = CFArrayCreateMutable(NULL, 3, &kCFTypeArrayCallBacks);
     if (cascade) {
-        const char *names[2] = { cjk, mincho };
-        for (int32_t i = 0; i < 2; ++i) {
+        const char *names[3] = { cjk, second, third };
+        for (int32_t i = 0; i < 3; ++i) {
+            if (!names[i]) continue;
             CFStringRef s = CFStringCreateWithCString(NULL, names[i], kCFStringEncodingUTF8);
             if (!s) continue;
             CTFontDescriptorRef d = CTFontDescriptorCreateWithNameAndSize(s, size);

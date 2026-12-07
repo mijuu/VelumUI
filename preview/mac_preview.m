@@ -192,7 +192,7 @@ static void write_png(id<MTLTexture> tex, const char *path) {
  * appended capability flags. Kept in one place so the headless flag, the interactive start-up
  * and the runtime Tab cycle cannot drift apart. */
 static const char *const k_theme_names[] = {
-    "obsidian", "slate", "parchment", "blackout", "gunmetal"
+    "obsidian", "slate", "parchment", "blackout", "gunmetal", "phosphor"
 };
 enum { PREVIEW_THEME_COUNT = (int)(sizeof k_theme_names / sizeof k_theme_names[0]) };
 
@@ -282,12 +282,46 @@ static void preview_theme_gunmetal(velum_theme_t *t) {
     t->panel_vignette = 0.25f;
 }
 
+/* Phosphor: the terminal proof. Near-black, square, no shadow, a phosphor-green accent and the
+ * platform fixed-pitch face. CJK and the controller glyphs stay proportional through the sans
+ * cascade, which is the documented contract for mono. */
+static void preview_theme_phosphor(velum_theme_t *t) {
+    preview_preset(t, VELUM_THEME_CONSOLE_OBSIDIAN);
+    t->flags = VELUM_THEME_LITERAL_RADIUS | VELUM_THEME_LITERAL_SHADOW;
+    t->font_style = VELUM_FONT_MONO;
+    t->bg_dim = preview_color(0, 0, 0, 0.52f);
+    t->bg_vignette = preview_color(0, 0, 0, 0.55f);
+    t->surface = preview_color(5, 8, 6, 0.99f);
+    t->surface_raised = preview_color(10, 18, 12, 0.99f);
+    t->surface_sunken = preview_color(0, 0, 0, 0.90f);
+    t->hairline = preview_color(107, 255, 154, 0.10f);
+    t->hairline_strong = preview_color(107, 255, 154, 0.20f);
+    t->text_primary = preview_color(214, 255, 223, 1.0f);
+    t->text_secondary = preview_color(130, 201, 148, 1.0f);
+    t->text_disabled = preview_color(76, 122, 88, 1.0f);
+    t->accent = preview_color(57, 255, 136, 1.0f);
+    t->accent_soft = preview_color(57, 255, 136, 0.16f);
+    t->warn = preview_color(255, 209, 102, 1.0f);
+    t->danger = preview_color(255, 107, 107, 1.0f);
+    t->toast_bg = preview_color(4, 10, 6, 0.98f);
+    t->text_on_accent = preview_color(2, 16, 6, 1.0f);
+    t->control_thumb = preview_color(184, 255, 203, 1.0f);
+    t->radius_panel = t->radius_row = t->radius_modal = 0.0f;
+    t->shadow_blur = 0.0f;
+    t->shadow_alpha = 0.0f;
+    t->glow_width = 3.0f;
+    t->backdrop_blur = 0.7f;
+    t->panel_grain = 0.025f;
+    t->panel_vignette = 0.30f;
+}
+
 static void preview_theme_fill(int idx, velum_theme_t *t) {
     switch (idx) {
         case 1: preview_preset(t, VELUM_THEME_HORIZON_SLATE); break;
         case 2: preview_preset(t, VELUM_THEME_PARCHMENT); break;
         case 3: preview_theme_blackout(t); break;
         case 4: preview_theme_gunmetal(t); break;
+        case 5: preview_theme_phosphor(t); break;
         default: preview_preset(t, VELUM_THEME_CONSOLE_OBSIDIAN); break;
     }
 }
@@ -1785,7 +1819,7 @@ int main(int argc, char **argv) {
             printf("usage:\n"
                    "  interactive: %s [--edge] [--case CASE] [window options]\n"
                    "  headless:    %s --headless --out p.png [--case CASE] [options]\n"
-                   "options: --preset drawer|card --theme obsidian|slate|parchment|blackout|gunmetal --lang en|zh "
+                   "options: --preset drawer|card --theme obsidian|slate|parchment|blackout|gunmetal|phosphor --lang en|zh "
                    "--srgb 0|1 --modal --dropdown --paged --changed --stepper "
                    "--stepper-last --long-segmented --toast --long --size WxH\n"
                    "  --font PATH  optional primary face file (falls back to the platform chain)\n"

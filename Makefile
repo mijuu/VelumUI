@@ -220,6 +220,8 @@ snapshot: $(PREVIEW)
 		--preset drawer --theme blackout --lang zh --srgb 1 --size 2400x1080
 	$(PREVIEW) --headless --out $(SNAPDIR)/44_gunmetal_card_en.png \
 		--preset card --theme gunmetal --lang en --srgb 1 --size 1920x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/45_phosphor_drawer_en.png \
+		--preset drawer --theme phosphor --lang en --srgb 1 --size 2400x1080
 
 # The same scenarios, recorded by the Vulkan backend through MoltenVK. The flags are identical to
 # `snapshot` above, plus --backend vulkan, so a pixel diff measures the two renderers and nothing

@@ -348,7 +348,7 @@ when they were added:
 | `panel_grain` | no grain | 0..1 paper noise, two octaves, scaled in dp so its optical size is scale-invariant |
 | `panel_vignette` | no inner darkening | 0..1 darkening toward the panel's inner edge (squared falloff) |
 | `panel_inner_border` | no inner rule | inset in dp of a concentric hairline drawn just inside the panel edge |
-| `font_style` | `VELUM_FONT_SANS` | `VELUM_FONT_SERIF`; see §11 |
+| `font_style` | `VELUM_FONT_SANS` | `VELUM_FONT_SERIF` or `VELUM_FONT_MONO`; see §11 |
 
 Unrelated to them, the derived-ink helpers are the only places that read `text_on_accent` and
 `control_thumb`. `velum_ink_on_accent()` returns `text_on_accent` when it has alpha, else
@@ -946,14 +946,15 @@ Han characters; leaving it NULL uses the platform default.
 |---|---|
 | `VELUM_FONT_SANS` (0, default) | the platform UI sans — the single-font path every theme used before the token existed |
 | `VELUM_FONT_SERIF` (1) | the platform serif, with a locale-aware Han/Mincho cascade |
+| `VELUM_FONT_MONO` (2) | the platform fixed-pitch face (Menlo on macOS, Noto Sans Mono / Roboto Mono on Android), with the sans cascade underneath |
 
-The tier decides the weight inside the serif family, so a heading reads as a heading without any
+The tier decides the weight inside the family, so a heading reads as a heading without any
 per-widget typography:
 
-| Tier | Serif face |
+| Tier | Serif / mono face |
 |---|---|
-| title (`type_title`) | bold serif |
-| body, caption (`type_body`, `type_caption`) | regular serif |
+| title (`type_title`) | bold serif; bold mono |
+| body, caption (`type_body`, `type_caption`) | regular serif; regular mono |
 
 A serif Latin family carries no Han and no controller glyphs, so the serif path always names its
 fallbacks explicitly rather than relying on an implicit cascade. On Apple platforms the chain is
@@ -961,9 +962,14 @@ Palatino (`Palatino-Roman` / `Palatino-Bold`) for Latin, Songti (`STSongti-SC-*`
 `STSongti-TC-*`, chosen by `locale`) for Han, and Hiragino Mincho (`HiraMinProN-W3` / `-W6`) for
 kana; symbols (`‹ › ▾ ✕ △ ○`) resolve to the platform symbol font. The FreeType path mirrors that
 intent with the faces each platform ships (Noto Serif on Android, DejaVu Serif / Noto Serif on
-Linux, Palatino / Songti / Hiragino Mincho on macOS), and rasterizes through three face runs —
-sans, serif, bold serif — trying the requested run and falling back toward sans, so a serif theme
-never loses a glyph that the sans chain happens to carry.
+Linux, Palatino / Songti / Hiragino Mincho on macOS), and rasterizes through five face runs —
+sans, serif, bold serif, mono, bold mono — trying the requested run and falling back toward sans,
+so a serif or mono theme never loses a glyph that the sans chain happens to carry.
+
+Mono is a Latin idiom: no platform ships a fixed-pitch Han face, so Han and kana in a mono theme
+resolve through the sans cascade and stay proportional. Mixed widths are deliberate; the
+alternative would be a box. A host that needs uniform CJK advance can name a fixed-pitch CJK face
+through `font_path`.
 
 ### Host face (`font_path`)
 

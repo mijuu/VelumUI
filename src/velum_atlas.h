@@ -60,8 +60,8 @@ int  velum_atlas_init(velum_atlas_t *a, const char *locale, const char *font_pat
                       velum_atlas_upload_fn upload, void *upload_user);
 void velum_atlas_destroy(velum_atlas_t *a);
 
-/* The face family one text tier draws in: 0 sans, 1 serif, 2 serif bold. A title takes the bold
- * serif so a heading reads as a heading. */
+/* The face family one text tier draws in: 0 sans, 1 serif, 2 serif bold, 3 mono, 4 mono bold.
+ * A title takes the bold face of its family so a heading reads as a heading. */
 uint8_t velum_text_style_key(const velum_context_t *ctx, int32_t tier);
 
 float velum_atlas_measure(velum_atlas_t *a, const velum_context_t *ctx, const char *s,

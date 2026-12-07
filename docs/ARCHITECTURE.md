@@ -322,7 +322,8 @@ emit the same pixels, so a correctness fix here has to land in both at once.
 - DOWN records `surface + part + item + index` and focuses the root row it hits. UP activates only
   when it resolves to the same tuple; a drag or mismatch cancels without closing anything.
 - Slider track/knob drag; pager and stepper arrows; list opener; switch pill; segmented cells;
-  tab; root row-label A semantics; overlay row commit; modal buttons.
+  tab; root row-label focus (A semantics only for a plain ROW, which has no control column);
+  overlay row commit; modal buttons.
 - A vertical root drag beyond `button_gap` scrolls the list and cancels the tap. The drag starts
   from a row, a control or blank content, but not from the rail tab or a slider drag.
 - Independent controls (tab, row, switch, overlay row, pager arrow, modal button) carry at

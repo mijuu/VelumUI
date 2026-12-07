@@ -55,10 +55,12 @@ one is a bug, not a style opinion.
 9. **Hit testing is pure geometry.** The layout registers hit zones from the same rectangles it
    draws; a hit query never changes page, focus, selection or ticker state. Input consumes the
    result.
-10. **Pointer and gamepad share one semantic model.** A tap calls the same action as the gamepad;
-    there is no second state machine. DOWN locates and focuses, UP on the same target activates,
-    and a drag or target mismatch cancels. A vertical drag on the root list scrolls it; wheel and
-    touch pass either end through the same bounded rubber band and spring back.
+10. **Pointer and gamepad share one semantic model.** A tap on a control calls the same action as
+    the gamepad; there is no second state machine. DOWN locates and focuses, UP on the same target
+    activates, and a drag or target mismatch cancels. A tap on a row label only focuses the row:
+    it never changes a value, so a touch meant to focus or scroll cannot hit a switch. A vertical
+    drag on the root list scrolls it; wheel and touch pass either end through the same bounded
+    rubber band and spring back.
 11. **Every invariant is enforced.** Each rule above has a unit test or a snapshot in
    `build/snapshots`; a visual change updates the matching one in the same change.
 12. **Motion is spring, and it settles.** Every animated value (except the long-value ticker in
@@ -791,7 +793,7 @@ Root UP activation:
 | Part | Effect |
 |---|---|
 | tab | switch page, focus first row, scroll to top |
-| row label | the row's `A` semantics, except `SLIDER` is inert, a pill strip is Left/Right-only, and an `ACTION_BAR` label is inert (its buttons are the controls) |
+| row label | focus the row only. A widget with a control column (switch, segmented, slider, dropdown/paged list, `ACTION_BAR`) never activates from its label, so a tap near the text cannot change a value |
 | switch pill | toggle |
 | segmented cell | select that option |
 | stepper left / right | step one option |
@@ -799,6 +801,10 @@ Root UP activation:
 | slider track / knob | nothing (DOWN/MOVE already set the value) |
 | action button | select it on DOWN, fire it on UP; a disabled button records but never fires |
 | detail cue (`i` / `[Y] Details`) | focus the row, then open the info modal, **even when the row is disabled** |
+
+Every widget in the table has its own control column, so its label is a focus target and nothing
+else. A plain `ROW` (a confirm or action row) has no control column: the row itself is the
+button, so its label keeps the row's `A` semantics and a tap anywhere on it still activates.
 
 Touch targets: tabs, rows, switch pills, overlay rows, pager arrows and modal buttons reach at
 least 44 dp. Segmented cells get 44 dp of height and keep their equal cell width. The dense

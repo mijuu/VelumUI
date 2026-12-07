@@ -874,7 +874,13 @@ static void test_pointer_root(void) {
     CHECK(zrow0 != NULL, "the switch row must have a ROW zone");
     if (zrow0) pt_click(c, zone_cx(zrow0), zone_cy(zrow0));
     CHECK(c->item == 0, "a row label tap must focus it");
-    CHECK(c->items[0].value.i == 1, "a switch row label tap follows the row's A semantics");
+    CHECK(c->items[0].value.i == 0, "a switch label tap must not toggle the switch");
+    render_null(c, 1920, 1080);
+
+    /* Turn it back on from its own control so the slider row is visible again. */
+    z = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SWITCH, 0, -1);
+    if (z) pt_click(c, zone_cx(z), zone_cy(z));
+    CHECK(c->items[0].value.i == 1, "the pill must still toggle the switch");
     render_null(c, 1920, 1080);
 
     /* Segmented cell. */
@@ -930,7 +936,7 @@ static void test_pointer_root(void) {
     CHECK(c->overlay == 0, "a click outside the overlay must close the overlay");
     CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN, "closing an overlay must keep the menu open");
 
-    /* List opener and the row body both open the overlay. */
+    /* The list opener and the value open the overlay; the label only focuses the row. */
     render_null(c, 1920, 1080);
     const velum_zone_t *zo = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_LIST_OPENER, 3, -1);
     CHECK(zo != NULL, "the list opener must have a zone");
@@ -942,7 +948,11 @@ static void test_pointer_root(void) {
     const velum_zone_t *zrow3 = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 3, -1);
     CHECK(zrow3 != NULL, "the dropdown row must have a ROW zone");
     if (zrow3) pt_click(c, zone_cx(zrow3), zone_cy(zrow3));
-    CHECK(c->overlay == 1, "a dropdown row body tap must open the overlay");
+    CHECK(c->overlay == 0, "a dropdown label tap must not open the overlay");
+    const velum_zone_t *zvopen = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_VALUE, 3, -1);
+    CHECK(zvopen != NULL, "the stepper value must have a zone");
+    if (zvopen) pt_click(c, zone_cx(zvopen), zone_cy(zvopen));
+    CHECK(c->overlay == 1, "the stepper value must open the overlay");
 
     /* Commit an overlay row. */
     render_null(c, 1920, 1080);
@@ -1037,6 +1047,55 @@ static void test_pointer_root(void) {
     pt_click(c, 4.0f, 4.0f);
     CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSING_WAIT_RELEASE,
           "a click outside the root panel must close the menu");
+
+    API()->destroy(c);
+}
+
+/* A label tap only focuses. Every widget with a control column is inert from the label, so a
+ * touch near the text can never change a value by accident, while a plain ROW - whose only
+ * control is the row itself - keeps its A semantics. */
+static void test_pointer_label_inert(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+
+    /* Switch: focus moves, the value stays. */
+    const velum_zone_t *zrow = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 0, -1);
+    CHECK(zrow != NULL, "the switch row must have a ROW zone");
+    if (zrow) pt_click(c, zone_cx(zrow), zone_cy(zrow));
+    CHECK(c->item == 0 && c->items[0].value.i == 0,
+          "a switch label tap must focus without toggling (item=%d value=%d)",
+          c->item, c->items[0].value.i);
+
+    /* Segmented: the pills are the control. The switch is off, so the hidden slider means
+     * the segmented row is visible index 1 (raw item 2). */
+    zrow = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 2, -1);
+    CHECK(zrow != NULL, "the segmented row must have a ROW zone");
+    if (zrow) pt_click(c, zone_cx(zrow), zone_cy(zrow));
+    CHECK(c->item == 1 && c->items[2].value.i == 2,
+          "a segmented label tap must focus without selecting (item=%d value=%d)",
+          c->item, c->items[2].value.i);
+
+    /* Dropdown: the value/list opener opens the list, the label does not. */
+    zrow = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 3, -1);
+    CHECK(zrow != NULL, "the dropdown row must have a ROW zone");
+    if (zrow) pt_click(c, zone_cx(zrow), zone_cy(zrow));
+    CHECK(c->item == 2 && c->overlay == 0,
+          "a dropdown label tap must focus without opening (item=%d overlay=%d)",
+          c->item, c->overlay);
+
+    /* A plain ROW has no control column: the row itself is the button. */
+    render_null(c, 1920, 1080);
+    const velum_zone_t *ztab1 = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_TAB, -1, 1);
+    CHECK(ztab1 != NULL, "the second tab must have a zone");
+    if (ztab1) pt_click(c, zone_cx(ztab1), zone_cy(ztab1));
+    render_null(c, 1920, 1080);
+    zrow = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 5, -1);
+    CHECK(zrow != NULL, "the reset ROW must have a zone");
+    if (zrow) pt_click(c, zone_cx(zrow), zone_cy(zrow));
+    CHECK(c->overlay == 2, "a plain ROW label tap must still open its confirmation");
 
     API()->destroy(c);
 }
@@ -5847,6 +5906,7 @@ int main(void) {
     test_layout_and_hit();
     test_hit_zones();
     test_pointer_root();
+    test_pointer_label_inert();
     test_pointer_overlay_pager();
     test_focus_pill_not_clipped(VELUM_LAYOUT_DRAWER_LEFT);
     test_focus_pill_not_clipped(VELUM_LAYOUT_CARD_CENTER);

@@ -224,31 +224,17 @@ static void close_top_surface(velum_context_t *c, int64_t now) {
     }
 }
 
-/* A tap in the label area of a root row performs that row's A semantics, except that a SLIDER
- * is inert (its track/knob is the interactive part) and a pill strip stays Left/Right-only. */
+/* A tap in the label area of a root row only focuses it. Every widget that carries a value
+ * (switch, segmented, slider, dropdown/paged list) has its own control column, and activating
+ * from the label too would turn a tap meant to focus or scroll into a value change. A plain ROW
+ * has no control column, so the row itself is the button and its label keeps the A semantics. */
 static void pointer_activate_row(velum_context_t *c, velum_item_t *it) {
-    if (!it || it->disabled) return;
-    switch (it->kind) {
-        case VELUM_ITEM_DROPDOWN:
-        case VELUM_ITEM_PAGED_LIST:
-            velum_open_option_overlay(c, it);
-            break;
-        case VELUM_ITEM_SEGMENTED:
-            if (velum_row_select_form(c, it)) velum_open_option_overlay(c, it);
-            break;
-        case VELUM_ITEM_SWITCH:
-            velum_step_item(c, it, 1);
-            break;
-        case VELUM_ITEM_ROW:
-            if (it->confirm_title) {
-                velum_open_confirm_modal(c, it);
-            } else if (c->cfg.on_action && it->id) {
-                velum_sfx(c, VELUM_SFX_CONFIRM);
-                c->cfg.on_action(c->cfg.user, it->id);
-            }
-            break;
-        default:   /* SLIDER, ACTION_BAR: the label is not the control */
-            break;
+    if (!it || it->disabled || it->kind != VELUM_ITEM_ROW) return;
+    if (it->confirm_title) {
+        velum_open_confirm_modal(c, it);
+    } else if (c->cfg.on_action && it->id) {
+        velum_sfx(c, VELUM_SFX_CONFIRM);
+        c->cfg.on_action(c->cfg.user, it->id);
     }
 }
 

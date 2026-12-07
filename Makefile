@@ -13,7 +13,8 @@ CC      ?= clang
 BUILD   := build
 
 CORE_SRC := src/velum_spring.c src/velum_theme.c src/velum_core.c src/velum_input.c \
-            src/velum_layout.c src/velum_widgets.c src/velum_overlay.c src/velum_padtest.c
+            src/velum_layout.c src/velum_widgets.c src/velum_overlay.c src/velum_padtest.c \
+            src/velum_info.c
 CORE_OBJ := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE_SRC))
 VK_OBJ   := $(BUILD)/velum_vk_stub.o
 MTL_OBJ  := $(BUILD)/velum_metal.o
@@ -137,6 +138,14 @@ snapshot: $(PREVIEW)
 		--preset drawer --theme obsidian --lang zh --type playstation --pad-test --srgb 1 --size 2400x1080
 	$(PREVIEW) --headless --out $(SNAPDIR)/31_padtest_switch_card_en.png \
 		--preset card --theme slate --lang en --type switch --pad-test --pad-test-hold --srgb 1 --size 2560x1600
+	$(PREVIEW) --headless --out $(SNAPDIR)/32_cheats_empty_drawer_zh.png \
+		--preset drawer --theme obsidian --lang zh --cheats-empty --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/33_cheats_loaded_drawer_zh.png \
+		--preset drawer --theme obsidian --lang zh --cheats-loaded --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/34_cheats_loaded_card_en.png \
+		--preset card --theme slate --lang en --cheats-jump --srgb 1 --size 2560x1600
+	$(PREVIEW) --headless --out $(SNAPDIR)/35_info_modal_drawer_zh.png \
+		--preset drawer --theme obsidian --lang zh --cheats-detail --srgb 1 --size 2400x1080
 
 preview: $(PREVIEW)
 	$(PREVIEW)

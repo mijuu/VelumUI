@@ -457,14 +457,15 @@ static void padtest_layout(velum_context_t *c, const velum_layout_t *L,
  * ------------------------------------------------------------------------------------------- */
 
 const velum_surface_ops_t velum_surface_padtest = {
-    VELUM_SURFACE_PADTEST,
-    1,                      /* captures Menu: showing every button is the whole job */
-    padtest_on_close,
-    padtest_on_gamepad,
-    padtest_on_pad_state,
-    NULL,                   /* no DOWN-time selection: everything is a read-out */
-    padtest_pointer_activate,
-    padtest_want_frame,
-    padtest_hints,
-    padtest_layout
+    .hit_surface          = VELUM_SURFACE_PADTEST,
+    .captures_menu        = 1,    /* showing every button is the whole job */
+    .on_close             = padtest_on_close,
+    .on_gamepad           = padtest_on_gamepad,
+    .on_pad_state         = padtest_on_pad_state,
+    .on_pointer_down      = NULL, /* no DOWN-time selection: everything is a read-out */
+    .on_pointer_activate  = padtest_pointer_activate,
+    .on_scroll            = NULL,
+    .want_frame           = padtest_want_frame,
+    .hint_strings         = padtest_hints,
+    .layout               = padtest_layout
 };

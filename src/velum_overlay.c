@@ -7,6 +7,7 @@
 #include "velum_draw.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 /* ---------------------------------------------------------------------------------------------
  * Shared enter/close
@@ -35,17 +36,24 @@ void velum_overlay_close(velum_context_t *c) {
         if (ops && ops->on_close) ops->on_close(c);
         c->overlay_closing = c->overlay;
         c->overlay_closing_item = -1;
-        {
+        /* The info modal is not backed by a row: the closing surface draws from its own copy
+         * of the strings, so there is no item to re-derive and nothing may point into the list. */
+        if (c->overlay != VELUM_OVERLAY_INFO) {
             const velum_item_t *fit = velum_focused_item(c);
             if (fit) c->overlay_closing_item = (int32_t)(fit - c->items);
         }
         c->overlay_closing_sel = c->overlay_sel;
         c->overlay_closing_page = c->overlay_page;
+        /* The button a strip's confirmation belonged to outlives the state, so the fading panel
+         * still draws that button's title and body. */
+        c->overlay_closing_action_idx = c->overlay_action_idx;
         velum_spring_set(&c->overlay_anim, 0.0f);
     }
     c->overlay = VELUM_OVERLAY_NONE;
     c->overlay_sel = 0;
     c->overlay_page = 0;
+    c->overlay_action_idx = -1;
+    c->info_from_row = 0;
     velum_scroll_gesture_end(c);
     c->ticker_pending = 0;
     c->ticker_active = 0;
@@ -55,19 +63,64 @@ void velum_overlay_close(velum_context_t *c) {
     velum_row_ticker_reset(c);
 }
 
+/* Resolves what a confirmation is about. A strip button carries its own title, body and
+ * destructive flag; an ordinary ROW keeps its own on the item. Everything that reads or fires a
+ * confirmation goes through this, so a strip button and a row behave identically. */
+static void confirm_props(const velum_item_t *it, int32_t action_idx, const char **id,
+                          const char **title, const char **body, int32_t *destructive) {
+    const velum_action_btn_t *btn = NULL;
+    if (it && it->kind == VELUM_ITEM_ACTION_BAR && it->actions && action_idx >= 0 &&
+        (uint32_t)action_idx < it->action_count && (uint32_t)action_idx < VELUM_ACTION_BAR_MAX)
+        btn = &it->actions[action_idx];
+    if (id) *id = btn ? btn->id : (it ? it->id : NULL);
+    if (title) *title = btn ? btn->confirm_title : (it ? it->confirm_title : NULL);
+    if (body) *body = btn ? btn->confirm_body : (it ? it->confirm_body : NULL);
+    if (destructive)
+        *destructive = btn ? btn->destructive : (it ? it->confirm_destructive : 0);
+}
+
 void velum_confirm_fire(velum_context_t *c, const velum_item_t *it, int32_t confirmed) {
-    if (confirmed && c->cfg.on_action && it && it->id) {
-        velum_sfx(c, VELUM_SFX_CONFIRM);
-        c->cfg.on_action(c->cfg.user, it->id);
+    if (confirmed && c->cfg.on_action) {
+        const char *id = NULL;
+        confirm_props(it, c->overlay_action_idx, &id, NULL, NULL, NULL);
+        if (id && *id) {
+            velum_sfx(c, VELUM_SFX_CONFIRM);
+            /* Copied: on_action is allowed to replace the page, which frees this string. */
+            size_t n = strlen(id) + 1u;
+            char *copy = (char *)malloc(n);
+            if (copy) memcpy(copy, id, n);
+            c->cfg.on_action(c->cfg.user, copy ? copy : id);
+            free(copy);
+        }
     }
-    velum_overlay_close(c);
+    /* A host that already tore the surface down (set_page) must not be closed twice. */
+    if (c->overlay == VELUM_OVERLAY_CONFIRM) velum_overlay_close(c);
 }
 
 void velum_open_confirm_modal(velum_context_t *c, const velum_item_t *it) {
     if (!it) return;
+    c->overlay_action_idx = -1;
+    c->overlay_closing_action_idx = -1;
     velum_overlay_enter(c, VELUM_OVERLAY_CONFIRM, it);
     /* A destructive action opens on Cancel, so the default press is the safe one. */
     c->overlay_closing_sel = it->confirm_destructive ? 0 : 1;
+    c->overlay_sel = c->overlay_closing_sel;
+    velum_spring_snap(&c->overlay_sel_anim, (float)c->overlay_sel);
+    velum_row_ticker_clear(c);
+    velum_press_clear(c);
+    velum_sfx(c, VELUM_SFX_CONFIRM);
+}
+
+/* The same surface, opened for one button of an ACTION_BAR strip. */
+void velum_open_action_confirm(velum_context_t *c, const velum_item_t *it, int32_t btn_idx) {
+    if (!it || it->kind != VELUM_ITEM_ACTION_BAR || !it->actions || btn_idx < 0 ||
+        (uint32_t)btn_idx >= it->action_count || (uint32_t)btn_idx >= VELUM_ACTION_BAR_MAX)
+        return;
+    c->overlay_closing_action_idx = -1;
+    velum_overlay_enter(c, VELUM_OVERLAY_CONFIRM, it);
+    c->overlay_action_idx = btn_idx;
+    c->overlay_closing_action_idx = btn_idx;
+    c->overlay_closing_sel = it->actions[btn_idx].destructive ? 0 : 1;
     c->overlay_sel = c->overlay_closing_sel;
     velum_spring_snap(&c->overlay_sel_anim, (float)c->overlay_sel);
     velum_row_ticker_clear(c);
@@ -187,9 +240,10 @@ static void list_gamepad(velum_context_t *c, uint32_t btn, uint32_t pressed, int
         list_page(c, fit, (r2 || right) ? 1 : -1, now);
     } else if (pressed & VELUM_BTN_A) {
         velum_item_t *mit = (velum_item_t *)fit;
-        mit->value.i = c->overlay_sel;
+        velum_value_t nv = mit->value;
+        nv.i = c->overlay_sel;
         velum_sfx(c, VELUM_SFX_CONFIRM);
-        velum_value_set(c, mit, mit->value);
+        velum_value_set_user(c, mit, nv);
         velum_overlay_close(c);
     } else if (pressed & VELUM_BTN_B) {
         velum_sfx(c, VELUM_SFX_BACK);
@@ -213,9 +267,10 @@ static void list_pointer_activate(velum_context_t *c, const velum_press_t *pr) {
     int32_t n = (int32_t)it->option_count;
     if (pr->part == VELUM_ZONE_OVERLAY_ROW) {
         if (pr->index < 0 || pr->index >= n) return;
-        it->value.i = pr->index;
+        velum_value_t nv = it->value;
+        nv.i = pr->index;
         velum_sfx(c, VELUM_SFX_CONFIRM);
-        velum_value_set(c, it, it->value);
+        velum_value_set_user(c, it, nv);
         velum_overlay_close(c);
     } else if (pr->part == VELUM_ZONE_PAGER_PREV || pr->part == VELUM_ZONE_PAGER_NEXT) {
         list_page(c, it, pr->part == VELUM_ZONE_PAGER_NEXT ? 1 : -1, c->now_ns);
@@ -253,6 +308,12 @@ static void list_layout(velum_context_t *c, const velum_layout_t *L, const velum
         it = &c->items[c->overlay_closing_item];
     }
     if (!it) return;
+
+    /* Both forms of confirmation draw from the same four fields, resolved the same way. */
+    int32_t action_idx = interactive ? c->overlay_action_idx : c->overlay_closing_action_idx;
+    const char *c_title = NULL, *c_body = NULL;
+    int32_t c_destructive = 0;
+    confirm_props(it, action_idx, NULL, &c_title, &c_body, &c_destructive);
 
     int32_t cur_sel = interactive ? c->overlay_sel : c->overlay_closing_sel;
     int32_t cur_page = interactive ? c->overlay_page : c->overlay_closing_page;
@@ -481,6 +542,12 @@ static void confirm_layout(velum_context_t *c, const velum_layout_t *L, const ve
     }
     if (!it) return;
 
+    /* Both forms of confirmation draw from the same four fields, resolved the same way. */
+    int32_t action_idx = interactive ? c->overlay_action_idx : c->overlay_closing_action_idx;
+    const char *c_title = NULL, *c_body = NULL;
+    int32_t c_destructive = 0;
+    confirm_props(it, action_idx, NULL, &c_title, &c_body, &c_destructive);
+
     velum_layout_t M = *L;
     int32_t panel_start = c->cmd_n;
 
@@ -496,8 +563,8 @@ static void confirm_layout(velum_context_t *c, const velum_layout_t *L, const ve
     float line_h = t->line_caption * s;
     float tail = pad * 0.6f + t->button_h * s + pad * 0.8f;
     int32_t lines = 0;
-    if (it->confirm_body && *it->confirm_body)
-        lines = velum_paragraph_lines(c, it->confirm_body, body_w, 2, t->type_caption * s,
+    if (c_body && *c_body)
+        lines = velum_paragraph_lines(c, c_body, body_w, 2, t->type_caption * s,
                                       VELUM_PARAGRAPH_MAX_LINES);
 
     float mh = t->modal_h * s;
@@ -518,11 +585,11 @@ static void confirm_layout(velum_context_t *c, const velum_layout_t *L, const ve
     velum_paint_panel(c, &M, t, 1.0f, 1);
 
     velum_text(c, M.x + pad, M.y + pad * 0.9f, M.w - pad * 2.0f,
-               it->confirm_title ? it->confirm_title : velum_str(c, VELUM_STR_CONFIRM_TITLE),
+               c_title ? c_title : velum_str(c, VELUM_STR_CONFIRM_TITLE),
                0, t->text_primary, 0);
     if (lines > 0)
         (void)velum_draw_paragraph(c, M.x + body_x, M.y + title_block, body_w, line_h,
-                                   it->confirm_body, 2, t->text_secondary, lines);
+                                   c_body, 2, t->text_secondary, lines);
 
     const char *labels[2] = { velum_str(c, VELUM_STR_CANCEL), velum_str(c, VELUM_STR_CONFIRM) };
     float bh = t->button_h * s;
@@ -548,7 +615,7 @@ static void confirm_layout(velum_context_t *c, const velum_layout_t *L, const ve
             edge = velum_color_mix(&t->hairline, &t->accent, k);
             tc = velum_color_mix(&t->text_secondary, &t->text_primary, k);
         } else {
-            velum_color_t ccol = it->confirm_destructive ? t->danger : t->accent;
+            velum_color_t ccol = c_destructive ? t->danger : t->accent;
             velum_color_t outline = velum_color_mul_a(&ccol, 0.45f);
             fill = velum_color_mix(&t->surface_sunken, &ccol, sel_t);
             edge = velum_color_mix(&outline, &t->hairline_strong, sel_t);
@@ -578,27 +645,31 @@ static void confirm_layout(velum_context_t *c, const velum_layout_t *L, const ve
  * ------------------------------------------------------------------------------------------- */
 
 static const velum_surface_ops_t g_surface_list = {
-    VELUM_SURFACE_OVERLAY, 0,
-    NULL,
-    list_gamepad,
-    NULL,
-    list_pointer_down,
-    list_pointer_activate,
-    list_want_frame,
-    list_hints,
-    list_layout
+    .hit_surface          = VELUM_SURFACE_OVERLAY,
+    .captures_menu        = 0,
+    .on_close             = NULL,
+    .on_gamepad           = list_gamepad,
+    .on_pad_state         = NULL,
+    .on_pointer_down      = list_pointer_down,
+    .on_pointer_activate  = list_pointer_activate,
+    .on_scroll            = NULL,
+    .want_frame           = list_want_frame,
+    .hint_strings         = list_hints,
+    .layout               = list_layout
 };
 
 static const velum_surface_ops_t g_surface_confirm = {
-    VELUM_SURFACE_MODAL, 0,
-    NULL,
-    confirm_gamepad,
-    NULL,
-    confirm_pointer_down,
-    confirm_pointer_activate,
-    NULL,
-    confirm_hints,
-    confirm_layout
+    .hit_surface          = VELUM_SURFACE_MODAL,
+    .captures_menu        = 0,
+    .on_close             = NULL,
+    .on_gamepad           = confirm_gamepad,
+    .on_pad_state         = NULL,
+    .on_pointer_down      = confirm_pointer_down,
+    .on_pointer_activate  = confirm_pointer_activate,
+    .on_scroll            = NULL,
+    .want_frame           = NULL,
+    .hint_strings         = confirm_hints,
+    .layout               = confirm_layout
 };
 
 const velum_surface_ops_t *velum_overlay_ops(velum_overlay_kind_t kind) {
@@ -606,6 +677,7 @@ const velum_surface_ops_t *velum_overlay_ops(velum_overlay_kind_t kind) {
         case VELUM_OVERLAY_LIST:    return &g_surface_list;
         case VELUM_OVERLAY_CONFIRM: return &g_surface_confirm;
         case VELUM_OVERLAY_PADTEST: return &velum_surface_padtest;
+        case VELUM_OVERLAY_INFO:    return &velum_surface_info;
         case VELUM_OVERLAY_NONE:
         default:                    return NULL;
     }

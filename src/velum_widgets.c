@@ -235,3 +235,70 @@ void velum_paint_slider(velum_context_t *c, const velum_item_t *it, int32_t focu
     velum_text(c, tx + track_w + t->button_gap * s, y + h * 0.5f - t->type_caption * s * 0.52f,
                value_w, buf, 2, t->text_secondary, 2);
 }
+/* A strip of 1-4 verbs on one row. The strip is a single focus stop: the item owns the focus
+ * ring, and Left/Right (or a tap on a button) moves the cursor inside it, shown only by emphasis.
+ *
+ * A button is a control in its own right, so it keeps a real edge at rest. Its emphasis is the
+ * accent (or `danger` for a destructive verb) growing from the outline inwards as the cursor
+ * arrives, which is the same grammar as the segmented pill: nothing moves, only weight.
+ * `label` is not drawn here: a strip is a verb row, and any heading above it is a static item. */
+float velum_paint_action_bar(velum_context_t *c, const velum_item_t *it, float x, float y,
+                             float w, const velum_theme_t *t, float s, int32_t focused,
+                             int32_t focus_index) {
+    float bh = t->button_h * s;
+    uint32_t n = it->action_count;
+    if (n > VELUM_ACTION_BAR_MAX) n = VELUM_ACTION_BAR_MAX;
+    if (!n || !it->actions) return bh;
+
+    float gap = t->button_gap * s;
+    float bw = (w - gap * (float)(n - 1)) / (float)n;
+    if (bw <= 0.0f) return bh;
+    float pos = velum_clampf(velum_item_pos(c, it, (float)it->value.i), 0.0f, (float)n - 1.0f);
+    /* One button can afford the body tier; three or four share the row and take the caption. */
+    int32_t tier = (n == 1) ? 1 : 2;
+    float tsize = (tier == 1 ? t->type_body : t->type_caption) * s;
+    float inset = t->button_gap * s * 0.5f;
+    int32_t item = velum_item_index_of(c, it);
+
+    for (uint32_t i = 0; i < n; ++i) {
+        const velum_action_btn_t *btn = &it->actions[i];
+        float bx = x + (float)i * (bw + gap);
+        /* Registered even while disabled: the zone is how a tap is refused, and a strip whose
+         * buttons vanished from hit testing would look like it had a hole in it. */
+        velum_zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ACTION_BTN, item, focus_index,
+                       (int32_t)i, bx, y, bw, bh, VELUM_ZONE_PRIO_PART);
+
+        int32_t dis = it->disabled || btn->disabled;
+        float prox = (focused && !dis)
+                         ? velum_clampf(1.0f - fabsf(pos - (float)i), 0.0f, 1.0f)
+                         : 0.0f;
+        velum_color_t fill, edge, ink;
+        if (dis) {
+            fill = t->surface_sunken;
+            edge = t->hairline;
+            ink = t->text_disabled;
+        } else if (btn->destructive) {
+            fill = velum_color_mix(&t->surface_sunken, &t->danger, 0.10f + 0.14f * prox);
+            edge = velum_color_mix(&t->hairline_strong, &t->danger, 0.55f + 0.45f * prox);
+            ink = velum_color_mix(&t->danger, &t->text_primary, prox);
+        } else {
+            fill = velum_color_mix(&t->surface_raised, &t->accent_soft, prox);
+            edge = velum_color_mix(&t->hairline_strong, &t->accent, prox);
+            ink = t->text_primary;
+        }
+
+        velum_cmd_t *k = velum_cmd_push(c, VELUM_CMD_RECT);
+        if (!k) continue;
+        k->x = bx; k->y = y; k->w = bw; k->h = bh;
+        k->radius = t->radius_row * s;
+        k->fill = fill;
+        k->fill2 = fill;
+        /* The border thickens with the same progress the fill uses, so a focused button reads as
+         * pressed in rather than merely tinted. */
+        velum_border(k, edge, (1.0f + 0.5f * prox) * s);
+
+        velum_text(c, bx + inset, y + bh * 0.5f - tsize * 0.52f, bw - inset * 2.0f,
+                   btn->label, tier, ink, 1);
+    }
+    return bh;
+}

@@ -27,10 +27,12 @@
 #define VELUM_MAX_PTR_EVENTS 64
 #define VELUM_TOAST_MAX 192
 #define VELUM_PAD_NAME_MAX 64
-#define VELUM_MAX_ROWS 96
+#define VELUM_MAX_ROWS 256          /* rows drawn in one frame; larger pages are culled, not cut */
 #define VELUM_MAX_ZONES 1024
 #define VELUM_PARAGRAPH_MAX_LINES 3   /* a confirm body is clamped to this many lines (§11) */
-#define VELUM_TEXT_ARENA 8192   /* per-frame storage for strings longer than text_inline */
+#define VELUM_NOTE_MAX_LINES 6        /* an inline static note is clamped to this many lines */
+#define VELUM_ACTION_BAR_MAX 4        /* buttons in one VELUM_ITEM_ACTION_BAR strip */
+#define VELUM_TEXT_ARENA 16384  /* per-frame storage for strings longer than text_inline */
 /* A progress spring below this is visually at rest: used to decide whether a closing surface
  * is worth drawing at all. Below a quarter of a pixel, so it never pops. */
 #define VELUM_ANIM_SNAP 0.002f
@@ -113,6 +115,10 @@ typedef enum velum_string_kind_t {
     VELUM_STR_PADTEST_CLOSE,
     VELUM_STR_PADTEST_HOLD_EXIT,
     VELUM_STR_PADTEST_HINT,
+    VELUM_STR_HINT_DETAIL,
+    VELUM_STR_HINT_SECTION,
+    VELUM_STR_INFO_CLOSE,
+    VELUM_STR_INFO_SCROLL,
     VELUM_STR_COUNT
 } velum_string_kind_t;
 
@@ -135,7 +141,8 @@ typedef enum velum_surface_t {
     VELUM_SURFACE_ROOT = 1,
     VELUM_SURFACE_OVERLAY = 2,
     VELUM_SURFACE_MODAL = 3,
-    VELUM_SURFACE_PADTEST = 4
+    VELUM_SURFACE_PADTEST = 4,
+    VELUM_SURFACE_INFO = 5
 } velum_surface_t;
 
 typedef enum velum_zone_part_t {
@@ -154,7 +161,10 @@ typedef enum velum_zone_part_t {
     VELUM_ZONE_PAGER_PREV,
     VELUM_ZONE_PAGER_NEXT,
     VELUM_ZONE_MODAL_BUTTON,
-    VELUM_ZONE_PADTEST_CLOSE
+    VELUM_ZONE_PADTEST_CLOSE,
+    VELUM_ZONE_INFO_BTN,        /* the row's info marker: opens the detail modal */
+    VELUM_ZONE_INFO_CLOSE,      /* the info modal's Close button */
+    VELUM_ZONE_ACTION_BTN       /* one button of a VELUM_ITEM_ACTION_BAR strip */
 } velum_zone_part_t;
 
 typedef struct velum_zone_t {
@@ -250,7 +260,8 @@ typedef enum velum_overlay_kind_t {
     VELUM_OVERLAY_NONE    = 0,
     VELUM_OVERLAY_LIST    = 1,
     VELUM_OVERLAY_CONFIRM = 2,
-    VELUM_OVERLAY_PADTEST = 3
+    VELUM_OVERLAY_PADTEST = 3,
+    VELUM_OVERLAY_INFO    = 4
 } velum_overlay_kind_t;
 
 typedef struct velum_layout_t velum_layout_t;   /* defined in velum_draw.h, layout-private */
@@ -267,6 +278,8 @@ typedef struct velum_surface_ops_t {
     void    (*on_pad_state)(velum_context_t *c, int32_t pad_changed, int64_t now_ns);
     void    (*on_pointer_down)(velum_context_t *c, const velum_hit_t *hit);
     void    (*on_pointer_activate)(velum_context_t *c, const velum_press_t *pr);
+    /* A wheel or trackpad scroll while this surface is on top; the surface decides what scrolls. */
+    void    (*on_scroll)(velum_context_t *c, float scroll_dy);
     int32_t (*want_frame)(velum_context_t *c, int64_t now_ns);
     int32_t (*hint_strings)(const velum_context_t *c, const char *out[4]);
     void    (*layout)(velum_context_t *c, const velum_layout_t *L, const velum_theme_t *t,
@@ -288,6 +301,7 @@ struct velum_context_t {
     velum_lifecycle_t state;
     velum_gamepad_type_t gamepad_type;  /* chrome labels only, never semantics */
     int32_t chrome_dirty;               /* at least one frame is needed after a chrome swap */
+    velum_change_fn on_change;          /* user-driven value changes; NULL = not reported */
 
     velum_item_t *items;        /* owned flat copy of every page's items */
     velum_page_t *pages;        /* owned; items[i].items points into `items` */
@@ -342,6 +356,11 @@ struct velum_context_t {
     int32_t overlay_closing_item;
     int32_t overlay_closing_sel;
     int32_t overlay_closing_page;
+    /* Which button of a VELUM_ITEM_ACTION_BAR the confirmation belongs to; -1 when the surface
+     * was opened from an ordinary ROW. `overlay_closing_action_idx` survives the close so the
+     * fading surface still knows which button it is confirming. */
+    int32_t overlay_action_idx;
+    int32_t overlay_closing_action_idx;
 
     /* One spring per item, in the flat item array: switch thumb, slider fill, segmented
      * selection. Created with the schema, because the range is the item's own.
@@ -374,6 +393,28 @@ struct velum_context_t {
 
     uint32_t last_w, last_h;
     float last_dpi;
+    /* Root page metrics from the last layout, so input can answer "is there anything to jump
+     * to" without measuring text itself. */
+    float page_total_h, page_view_h;
+    float last_content_w;
+    int32_t page_has_sections;
+
+    /* One page's planned rows, rebuilt every layout and sized to that page. The buffer grows on
+     * demand, so a 400-row imported list is one allocation, not a hard-coded cap. */
+    void *plan_buf;
+    uint32_t plan_cap;
+
+    /* The read-only info modal (overlay == 4). The strings are owned copies, freed once the
+     * closing surface has faded out. */
+    char *info_title;
+    char *info_body;
+    velum_spring_t info_scroll;
+    float info_scroll_target;
+    float info_scroll_max;
+    float info_view_h;
+    /* 1 when the surface was opened from the focused root row rather than by the host, so the
+     * row can keep its detail chip lit while the modal is up. */
+    int32_t info_from_row;
 
     velum_cmd_t cmds[VELUM_MAX_CMDS];
     int32_t cmd_n;
@@ -416,6 +457,13 @@ void velum_page_span(const velum_context_t *c, uint32_t page, uint32_t *first, u
 int32_t velum_item_visible(const velum_context_t *c, const velum_item_t *it);
 int32_t velum_page_visible_focusable(const velum_context_t *c, uint32_t page);
 const velum_item_t *velum_find_item(const velum_context_t *c, const char *id, uint32_t *page, uint32_t *index);
+/* 1 when the page shows at least one visible section header: L2/R2 then jump between sections
+ * instead of by a viewport. */
+int32_t velum_page_has_sections(const velum_context_t *c, uint32_t page);
+/* One L2 (dir < 0) or R2 (dir > 0) press at the root. Returns 1 when focus moved. */
+int32_t velum_jump_section_or_page(velum_context_t *c, int32_t dir);
+/* A user-driven value change: velum_value_set plus the host's on_change callback. */
+void    velum_value_set_user(velum_context_t *c, velum_item_t *it, velum_value_t v);
 void    velum_advance(velum_context_t *c, int64_t now_ns);
 /* Lifecycle entry points the input surface and the api table both call. */
 void    velum_open(velum_context_t *c, int64_t now_ns);
@@ -463,6 +511,9 @@ void velum_overlay_close(velum_context_t *c);
 void velum_open_option_overlay(velum_context_t *c, const velum_item_t *it);
 void velum_open_confirm_modal(velum_context_t *c, const velum_item_t *it);
 void velum_confirm_fire(velum_context_t *c, const velum_item_t *it, int32_t confirmed);
+/* Opens the confirmation for one button of an ACTION_BAR item (or for the item itself when it
+ * carries its own confirm_title). */
+void velum_open_action_confirm(velum_context_t *c, const velum_item_t *it, int32_t btn_idx);
 /* Dims the frame and asks the active (or closing) surface to lay itself out. */
 void velum_layout_overlay(velum_context_t *c, const velum_layout_t *L, const velum_theme_t *t,
                           float open_t);
@@ -471,6 +522,15 @@ void velum_layout_overlay(velum_context_t *c, const velum_layout_t *L, const vel
 void velum_padtest_reset(velum_context_t *c);
 void velum_open_gamepad_test(velum_context_t *c, int64_t now_ns);
 extern const velum_surface_ops_t velum_surface_padtest;
+
+/* info.c */
+void velum_info_reset(velum_context_t *c);   /* drop the surface state, keep the strings */
+void velum_info_free(velum_context_t *c);    /* release the copied title and body */
+void velum_open_info_modal(velum_context_t *c, const char *title, const char *body,
+                           int64_t now_ns);
+/* Opens the details of the focused root row; 1 when the row had a detail_text. */
+int32_t velum_open_row_info(velum_context_t *c, int64_t now_ns);
+extern const velum_surface_ops_t velum_surface_info;
 
 /* theme.c */
 void velum_theme_builtin(velum_theme_t *t, velum_theme_preset_t preset);
@@ -485,9 +545,19 @@ void velum_row_ticker_reset(velum_context_t *c);
 /* The row's laid-out height in dp, from the theme's tokens and the row's content. Shared by
  * the layout and by core's focus-pill spring so both agree on every row. */
 float velum_row_h_dp(const velum_theme_t *t, const velum_item_t *it);
+/* Any item's laid-out height in dp, static or focusable. `col_w_px` is the column the item is
+ * laid out in, because a note wraps to its content width. Needs the context to measure. */
+float velum_item_h_dp(velum_context_t *c, const velum_item_t *it, float col_w_px, float s);
 /* The focused row's top and height in dp above the content origin. Returns 0 when the page
  * has no visible focusable item. There is no scroll or viewport in this measurement: the
  * layout adds those, so a focus change animates even when the list itself is not moving. */
 int32_t velum_focus_rect_dp(const velum_context_t *c, float *y_dp, float *h_dp);
+
+/* widgets.c — an ACTION_BAR strip. The bar is one focus stop; `value.i` is the selected button,
+ * and a disabled button is skipped rather than selected. None of these ever call on_change: the
+ * strip is an action, not a value. */
+void    velum_action_bar_step(velum_context_t *c, velum_item_t *it, int32_t dir);
+void    velum_action_bar_select(velum_context_t *c, velum_item_t *it, int32_t idx);
+void    velum_action_bar_activate(velum_context_t *c, velum_item_t *it, int32_t idx);
 
 #endif /* VELUM_INTERNAL_H */

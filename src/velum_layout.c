@@ -265,13 +265,16 @@ static const char *paragraph_line_end(velum_context_t *c, const char *p, float m
     return q;
 }
 
-/* How many lines `s` needs in a column of `max_w`, capped at `max_lines` (0 = no cap). */
+/* How many lines `s` needs in a column of `max_w`, capped at `max_lines` (0 = no cap).
+ * An explicit empty line (`\n\n`) is a line of its own: a paragraph break is spacing the author
+ * asked for, not something to collapse. */
 int32_t velum_paragraph_lines(velum_context_t *c, const char *s, float max_w, int32_t tier,
                               float size, int32_t max_lines) {
     if (!s || !*s) return 0;
     int32_t n = 0;
     const char *p = s;
     while (*p && (max_lines <= 0 || n < max_lines)) {
+        if (*p == '\n') { ++n; ++p; continue; }   /* blank line between paragraphs */
         const char *end = paragraph_line_end(c, p, max_w, tier, size);
         if (end == p) break;
         ++n;
@@ -296,6 +299,7 @@ int32_t velum_draw_paragraph(velum_context_t *c, float x, float y, float max_w, 
                  * c->ui_scale;
 
     while (*p && drawn < max_lines) {
+        if (*p == '\n') { ++drawn; ++p; continue; }   /* blank line between paragraphs */
         const char *line_end = paragraph_line_end(c, p, max_w, tier, size);
         int32_t last = (drawn == max_lines - 1);
 
@@ -330,8 +334,46 @@ int32_t velum_draw_paragraph(velum_context_t *c, float x, float y, float max_w, 
     return drawn;
 }
 
-/* ------------------------------------------------------------------------------------------ */
-/* Chrome                                                                                      */
+/* The scrolling form: every line is measured (so the caller can size its viewport from
+ * `velum_paragraph_lines`), but only the lines inside the viewport are emitted. Uncapped, so a
+ * long body can be read by scrolling instead of being cut. */
+int32_t velum_draw_paragraph_scrolled(velum_context_t *c, float x, float y, float max_w,
+                                      float line_h, const char *s, int32_t tier,
+                                      velum_color_t col, float scroll_px, float view_h) {
+    if (!s || !*s || view_h <= 0.0f) return 0;
+    int32_t laid = 0;
+    const char *p = s;
+    float size = (tier == 0 ? c->theme.type_title : tier == 1 ? c->theme.type_body
+                                                              : c->theme.type_caption)
+                 * c->ui_scale;
+
+    while (*p) {
+        if (*p == '\n') { ++laid; ++p; continue; }   /* blank line between paragraphs */
+        const char *line_end = paragraph_line_end(c, p, max_w, tier, size);
+        if (line_end == p) break;
+
+        float line_y = (float)laid * line_h - scroll_px;
+        /* Half a line of slack at each end, so a partially visible line still draws instead of
+         * popping in on the frame its top crosses the edge. */
+        if (line_y + line_h >= 0.0f && line_y <= view_h) {
+            char buf[512];
+            size_t len = (size_t)(line_end - p);
+            if (len >= sizeof buf) {
+                len = sizeof buf - 1;
+                while (len > 0 && ((unsigned char)p[len] & 0xC0u) == 0x80u) --len;
+            }
+            memcpy(buf, p, len);
+            buf[len] = 0;
+            while (len > 0 && buf[len - 1] == ' ') buf[--len] = 0;
+            velum_text(c, x, y + line_y, max_w, buf, tier, col, 0);
+        }
+        ++laid;
+        p = line_end;
+        while (*p == ' ') ++p;
+        if (*p == '\n') ++p;
+    }
+    return laid;
+}
 
 /* Only actions that currently do something are advertised. The root shows its four navigation
  * hints; a surface supplies its own set through hint_strings, so the bar never names a control
@@ -340,7 +382,7 @@ static void paint_hint_bar(velum_context_t *c, const velum_layout_t *L, const ve
                           float open_t) {
     float s = L->s;
     int32_t start = c->cmd_n;
-    const char *hints[4];
+    const char *hints[6];
     int32_t hn = 0;
 
     const velum_surface_ops_t *ops = velum_overlay_ops((velum_overlay_kind_t)c->overlay);
@@ -349,16 +391,26 @@ static void paint_hint_bar(velum_context_t *c, const velum_layout_t *L, const ve
     } else {
         hints[hn++] = velum_str(c, VELUM_STR_HINT_SELECT);
         hints[hn++] = velum_str(c, VELUM_STR_HINT_BACK);
-        hints[hn++] = velum_str(c, VELUM_STR_HINT_RESET);
+        /* A strip's cursor is not a value, so X would have nothing to reset: the hint would
+         * advertise a key that does nothing. */
+        const velum_item_t *fit = velum_focused_item(c);
+        int32_t strip = (fit && fit->kind == VELUM_ITEM_ACTION_BAR) ? 1 : 0;
+        if (!strip) hints[hn++] = velum_str(c, VELUM_STR_HINT_RESET);
         hints[hn++] = velum_str(c, VELUM_STR_HINT_CATEGORY);
+        /* Two extra actions appear only when they would do something: a focused row with a
+         * detail text, and a page with sections or more rows than fit. */
+        if (fit && fit->detail_text && *fit->detail_text)
+            hints[hn++] = velum_str(c, VELUM_STR_HINT_DETAIL);
+        if (c->page_has_sections || c->page_total_h > c->page_view_h + 1.0f)
+            hints[hn++] = velum_str(c, VELUM_STR_HINT_SECTION);
     }
     if (hn < 0) hn = 0;
-    if (hn > 4) hn = 4;
+    if (hn > 6) hn = 6;
 
     float size = t->type_caption * s;
     float gap = t->pad_x * s * 0.55f;
 
-    float widths[4];
+    float widths[6];
     float total = 0.0f;
     for (int32_t i = 0; i < hn; ++i) {
         widths[i] = velum_measure(c, hints[i], 2, size);
@@ -428,41 +480,142 @@ static void paint_toast(velum_context_t *c, const velum_layout_t *L, const velum
 /* ------------------------------------------------------------------------------------------ */
 /* Rows                                                                                        */
 
+/* A row is one line tall, or two when it carries a subtitle. A section header is a fixed
+ * heading band; a note grows with its wrapped body but stops at VELUM_NOTE_MAX_LINES. */
+float velum_row_h_dp(const velum_theme_t *t, const velum_item_t *it) {
+    /* A strip is exactly one button tall: it is a control, not a row with a value beside it. */
+    if (it->kind == VELUM_ITEM_ACTION_BAR) return t->button_h;
+    if (it->subtitle && *it->subtitle) return t->row_height + t->type_caption * 1.5f;
+    return t->row_height;
+}
+
+float velum_item_h_dp(velum_context_t *c, const velum_item_t *it, float col_w_px, float s) {
+    const velum_theme_t *t = &c->theme;
+    if (it->focusable) return velum_row_h_dp(t, it);
+    /* A heading and the metadata summary are both one fixed band. */
+    if (it->static_style == VELUM_STATIC_SECTION ||
+        it->static_style == VELUM_STATIC_SUMMARY)
+        return t->section_h;
+
+    /* A tip: a left bar, the inset, and the wrapped body. The bar and the text share the same
+     * left inset, so the body never sits under the rule. */
+    float pad_x = t->button_gap;
+    float pad_y = t->row_gap;
+    float inner_w = col_w_px - (pad_x + t->row_gap) * s;
+    if (inner_w < 20.0f * s) inner_w = 20.0f * s;
+    int32_t has_heading = (it->label && *it->label && it->subtitle && *it->subtitle);
+    const char *body = has_heading ? it->subtitle
+                     : (it->subtitle && *it->subtitle) ? it->subtitle : it->label;
+    int32_t lines = body ? velum_paragraph_lines(c, body, inner_w, 2, t->type_caption * s,
+                                                 VELUM_NOTE_MAX_LINES) : 0;
+    float h = pad_y * 2.0f + (has_heading ? t->line_caption + 4.0f : 0.0f)
+              + (float)lines * t->line_caption;
+    return h > t->section_h ? h : t->section_h;
+}
+
+/* The focused row's rect in dp above the content origin. Walks every visible item, so a
+ * non-focusable heading or note above the focused row takes its space as it is drawn. */
+int32_t velum_focus_rect_dp(const velum_context_t *c, float *y_dp, float *h_dp) {
+    if (!c || c->page_count == 0) return 0;
+    float s = c->ui_scale > 0.0f ? c->ui_scale : 1.0f;
+    float col_w = c->last_content_w > 0.0f ? c->last_content_w : c->theme.drawer_w * s;
+    uint32_t first, count;
+    velum_page_span(c, (uint32_t)c->page, &first, &count);
+    float y = 0.0f;
+    int32_t k = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const velum_item_t *it = &c->items[first + i];
+        if (!velum_item_visible(c, it)) continue;
+        float rh = velum_item_h_dp((velum_context_t *)c, it, col_w, s);
+        if (it->focusable) {
+            if (k == c->item) {
+                if (y_dp) *y_dp = y;
+                if (h_dp) *h_dp = rh;
+                return 1;
+            }
+            ++k;
+        }
+        y += rh + c->theme.row_gap;
+    }
+    return 0;
+}
+
 typedef struct rowplan_t {
-    int32_t vis_index;
+    int32_t vis_index;          /* focus index among focusable items; -1 for a static item */
     const velum_item_t *it;
     float y, h;
 } rowplan_t;
 
+/* Plans one page in a single linear pass. Static items take part: they are drawn, they take
+ * vertical space, and a run of them above the focused row is revealed together with it. */
 static int32_t plan_rows(velum_context_t *c, const velum_layout_t *L, const velum_theme_t *t,
-                         rowplan_t *out, int32_t cap, float *total_h,
-                         float *focus_y, float *focus_h) {
+                         rowplan_t **out, float *total_h, float *focus_y, float *focus_h,
+                         float *focus_lead_y) {
+    uint32_t first, count;
+    velum_page_span(c, (uint32_t)c->page, &first, &count);
+    if (count > c->plan_cap) {
+        void *p = realloc(c->plan_buf, (size_t)count * sizeof(rowplan_t));
+        if (!p) return 0;
+        c->plan_buf = p;
+        c->plan_cap = count;
+    }
+
     float s = L->s;
-    int32_t n = 0;
+    float gap = t->row_gap * s;
+    int32_t n = 0, vis = 0;
     float y = 0.0f;
+    int32_t in_lead = 0;
+    float lead_y = 0.0f;
     *focus_y = 0.0f;
     *focus_h = 0.0f;
+    *focus_lead_y = 0.0f;
 
-    for (int32_t i = 0; i < 128; ++i) {
-        const velum_item_t *it = velum_visible_item(c, c->page, i);
-        if (!it) break;
-        float rh = velum_row_h_dp(t, it) * s;
-        if (i == c->item) { *focus_y = y; *focus_h = rh; }
-        if (n < cap) {
-            out[n].vis_index = i;
-            out[n].it = it;
-            out[n].y = y;
-            out[n].h = rh;
-            ++n;
+    rowplan_t *rows = (rowplan_t *)c->plan_buf;
+    for (uint32_t i = 0; i < count; ++i) {
+        const velum_item_t *it = &c->items[first + i];
+        if (!velum_item_visible(c, it)) continue;
+        float rh = velum_item_h_dp(c, it, L->content_w, s) * s;
+
+        if (it->focusable) {
+            if (vis == c->item) {
+                *focus_y = y;
+                *focus_h = rh;
+                /* A heading block right above the focused row travels with it, so it cannot be
+                 * scrolled half out of view. */
+                *focus_lead_y = in_lead ? lead_y : y;
+            }
+            in_lead = 0;
+            if (rows) {
+                rows[n].vis_index = vis;
+                rows[n].it = it;
+                rows[n].y = y;
+                rows[n].h = rh;
+            }
+            ++vis;
+        } else {
+            if (!in_lead) { in_lead = 1; lead_y = y; }
+            if (rows) {
+                rows[n].vis_index = -1;
+                rows[n].it = it;
+                rows[n].y = y;
+                rows[n].h = rh;
+            }
         }
-        y += rh + t->row_gap * s;
+        ++n;
+        y += rh + gap;
     }
     *total_h = y;
+    /* Cached for input, which answers "is there anything to jump to" without measuring text. */
+    c->last_content_w = L->content_w;
+    c->page_total_h = y;
+    c->page_view_h = L->content_h;
+    c->page_has_sections = velum_page_has_sections(c, (uint32_t)c->page);
+    *out = rows;
     return n;
 }
 
 static void scroll_to_focus(velum_context_t *c, float total_h, float view_h,
-                            float focus_y, float focus_h, float gap) {
+                            float focus_y, float focus_h, float focus_lead_y, float gap) {
     float max_scroll = total_h - view_h;
     if (max_scroll < 0.0f) max_scroll = 0.0f;
     c->scroll_max = max_scroll;
@@ -473,14 +626,37 @@ static void scroll_to_focus(velum_context_t *c, float total_h, float view_h,
     /* A wheel gesture owns the scroll until the next key/pointer-down; letting focus-follow
      * pull the target back every frame makes the spring fight the wheel at the ends. */
     if (!c->wheel_mode) {
-        float top = focus_y - target;
-        if (top < gap) target = focus_y - gap;
-        else if (top + focus_h > view_h - gap) target = focus_y + focus_h - view_h + gap;
+        /* A lead-in block is revealed whole when it and the focused row fit the viewport;
+         * otherwise the row alone is kept in view. */
+        float reveal_top = (focus_y + focus_h - focus_lead_y <= view_h - gap * 2.0f)
+                               ? focus_lead_y : focus_y;
+        float top = reveal_top - target;
+        if (top < gap) target = reveal_top - gap;
+        if (focus_y + focus_h - target > view_h - gap)
+            target = focus_y + focus_h - view_h + gap;
     }
 
     if (target < 0.0f) target = 0.0f;
     if (target > max_scroll) target = max_scroll;
     c->scroll_target = target;
+}
+
+/* A hint string is "key  verb" ("Y  Details"). The row draws the key as its own keycap and the
+ * verb as plain text beside it, which is the grammar of a keyboard shortcut rather than a pill.
+ * Splitting happens on the first run of whitespace so a localized verb keeps its own spacing. */
+static void split_detail_hint(const char *str, char *key_out, size_t key_cap,
+                              const char **verb_out) {
+    *verb_out = NULL;
+    if (!str) { key_out[0] = '\0'; return; }
+    const char *p = str;
+    size_t n = 0;
+    while (*p && *p != ' ' && *p != '\t') {
+        if (n + 1 < key_cap) key_out[n++] = *p;
+        ++p;
+    }
+    key_out[n] = '\0';
+    while (*p == ' ' || *p == '\t') ++p;
+    if (*p) *verb_out = p;
 }
 
 static void draw_rows(velum_context_t *c, const velum_layout_t *L, const velum_theme_t *t,
@@ -496,7 +672,12 @@ static void draw_rows(velum_context_t *c, const velum_layout_t *L, const velum_t
      * It is placed here rather than per row so a focus change glides instead of cutting, and it
      * is emitted before the first row so it never lands on top of a widget. */
     int32_t have_pill = 0;
-    if (c->overlay == VELUM_OVERLAY_NONE && n > 0) {
+    /* The pill is the root's, so it is not drawn while a surface is on top. The one exception is
+     * the info modal opened from a row: it keeps the source row's pill visible but muted, so the
+     * pair reads as one gesture and the row is not orphaned behind a dimmed frame. */
+    int32_t pill_visible = (c->overlay == VELUM_OVERLAY_NONE) ||
+                           (c->overlay == VELUM_OVERLAY_INFO && c->info_from_row);
+    if (pill_visible && n > 0) {
         /* A page, schema or visibility change moves the rows under the pill; keep the target in
          * sync so the spring follows the row it should be on. The first frame after such a swap
          * has no rect to glide from, so it is placed rather than animated. */
@@ -513,20 +694,26 @@ static void draw_rows(velum_context_t *c, const velum_layout_t *L, const velum_t
             }
             have_pill = 1;
         }
-        if (have_pill) {
-            float pill_y = L->content_y + c->focus_y.x * s - L->scroll - t->focus_pad_y * s;
-            float pill_h = c->focus_h.x * s + t->focus_pad_y * 2.0f * s;
-            velum_cmd_t *pill = velum_cmd_push(c, VELUM_CMD_RECT);
-            if (pill) {
-                pill->x = cx - t->focus_pad_x * s;
-                pill->y = pill_y;
-                pill->w = cw + t->focus_pad_x * 2.0f * s;
-                pill->h = pill_h;
-                pill->radius = t->radius_row * s;
-                pill->fill = t->accent_soft;
-                pill->fill2 = t->accent_soft;
-                velum_border(pill, t->accent, t->glow_width * s * 0.55f);
-            }
+        /* An action strip draws its own emphasis inside its buttons; a second ring around the
+         * row would say the strip is a value being selected rather than a row of verbs. */
+        const velum_item_t *fit = velum_focused_item(c);
+        if (fit && fit->kind == VELUM_ITEM_ACTION_BAR) have_pill = 0;
+    }
+    if (have_pill && pill_visible) {
+        float pill_y = L->content_y + c->focus_y.x * s - L->scroll - t->focus_pad_y * s;
+        float pill_h = c->focus_h.x * s + t->focus_pad_y * 2.0f * s;
+        int32_t muted = (c->overlay == VELUM_OVERLAY_INFO);
+        velum_cmd_t *pill = velum_cmd_push(c, VELUM_CMD_RECT);
+        if (pill) {
+            pill->x = cx - t->focus_pad_x * s;
+            pill->y = pill_y;
+            pill->w = cw + t->focus_pad_x * 2.0f * s;
+            pill->h = pill_h;
+            pill->radius = t->radius_row * s;
+            pill->fill = muted ? velum_color_mul_a(&t->accent_soft, 0.55f) : t->accent_soft;
+            pill->fill2 = pill->fill;
+            velum_border(pill, muted ? velum_color_mul_a(&t->accent, 0.45f) : t->accent,
+                         t->glow_width * s * 0.55f);
         }
     }
 
@@ -537,12 +724,114 @@ static void draw_rows(velum_context_t *c, const velum_layout_t *L, const velum_t
         float rh = p->h;
         if (y + rh < L->content_y - rh || y > L->content_y + L->content_h + rh) continue;
 
+        /* Static presentation: a heading with a rule, a metadata line, or a tip. None of them
+         * is focusable, registers a hit zone, or takes a place in the rows table. */
+        if (!it->focusable) {
+            float cap = t->type_caption * s;
+            if (it->static_style == VELUM_STATIC_SECTION) {
+                float lc = t->line_caption * s;
+                velum_text(c, cx, y + rh - lc - 6.0f * s, cw, it->label, 2,
+                           t->text_secondary, 0);
+                velum_rect_fill(c, cx, y + rh - 2.0f * s, cw, 1.0f * s, 0.0f, t->hairline);
+            } else if (it->static_style == VELUM_STATIC_SUMMARY) {
+                /* One metadata line: what is loaded on the left, how much of it is live on the
+                 * right. The pill is state, so it is only drawn while the state is true. */
+                float lc = t->line_caption * s;
+                float label_w = cw;
+                int32_t has_pill = (it->right_badge && *it->right_badge) ? 1 : 0;
+                float pw = 0.0f, ph = 0.0f, px = 0.0f;
+                if (has_pill) {
+                    pw = velum_measure(c, it->right_badge, 2, cap) + t->badge_pad_x * s;
+                    ph = lc + 6.0f * s;
+                    px = cx + cw - pw;
+                    label_w = cw - pw - t->button_gap * s;
+                    if (label_w < 20.0f * s) label_w = 20.0f * s;
+                }
+                velum_text(c, cx, y + rh * 0.5f - lc * 0.5f - cap * 0.06f, label_w, it->label,
+                           2, t->text_secondary, 0);
+                if (has_pill) {
+                    velum_cmd_t *pill = velum_cmd_push(c, VELUM_CMD_RECT);
+                    if (pill) {
+                        pill->x = px; pill->y = y + (rh - ph) * 0.5f;
+                        pill->w = pw; pill->h = ph;
+                        pill->radius = ph * 0.5f;
+                        pill->fill = t->accent_soft;
+                        pill->fill2 = t->accent_soft;
+                        velum_border(pill, velum_color_mul_a(&t->accent, 0.5f), 1.0f * s);
+                    }
+                    velum_text(c, px, y + rh * 0.5f - cap * 0.52f, pw, it->right_badge, 2,
+                               t->accent, 1);
+                }
+            } else {
+                /* A tip is a left bar and text, not a box: a bordered panel reads as a control,
+                 * and a full-width tint reads as a selected row. The bar carries the tone and
+                 * the body stays on the page's own surface. */
+                int32_t warn = it->static_style == VELUM_STATIC_NOTE_WARN;
+                float pad_x = t->button_gap * s;
+                float pad_y = t->row_gap * s;
+                float bar_w = (warn ? 2.5f : 2.0f) * s;
+                if (warn) {
+                    velum_rect_fill(c, cx, y, cw, rh, t->radius_row * s,
+                                    velum_color_mul_a(&t->warn, 0.09f));
+                }
+                velum_rect_fill(c, cx, y + pad_y * 0.5f, bar_w, rh - pad_y, bar_w * 0.5f,
+                                warn ? t->warn : velum_color_mul_a(&t->accent, 0.55f));
+                int32_t has_heading = (it->label && *it->label && it->subtitle &&
+                                       *it->subtitle);
+                const char *body_s = has_heading ? it->subtitle
+                                   : (it->subtitle && *it->subtitle) ? it->subtitle
+                                                                     : it->label;
+                float tx = cx + pad_x;
+                float tw = cw - (pad_x + t->row_gap * s);
+                float ty = y + pad_y;
+                if (has_heading) {
+                    velum_text(c, tx, ty, tw, it->label, 2,
+                               warn ? t->warn : t->text_primary, 0);
+                    ty += t->line_caption * s + 4.0f * s;
+                }
+                if (body_s && *body_s)
+                    (void)velum_draw_paragraph(c, tx, ty, tw, t->line_caption * s, body_s, 2,
+                                               t->text_secondary, VELUM_NOTE_MAX_LINES);
+            }
+            continue;
+        }
+
+        /* A strip is its own row: the bar spans the content width and the row ring would only
+         * repeat what the buttons already say. */
+        if (it->kind == VELUM_ITEM_ACTION_BAR) {
+            int32_t bar_focused = (p->vis_index == c->item && c->overlay == VELUM_OVERLAY_NONE);
+            velum_paint_action_bar(c, it, cx, y, cw, t, s, bar_focused, p->vis_index);
+            velum_zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, (int32_t)(it - c->items),
+                           p->vis_index, 0, cx - 8.0f * s, y, cw + 16.0f * s, rh,
+                           VELUM_ZONE_PRIO_ROW);
+            if (c->row_n < VELUM_MAX_ROWS) {
+                c->rows[c->row_n].x = cx - 8.0f * s;
+                c->rows[c->row_n].y = y;
+                c->rows[c->row_n].w = cw + 16.0f * s;
+                c->rows[c->row_n].h = rh;
+                c->rows[c->row_n].focusable = 1;
+                c->rows[c->row_n].first = (int32_t)(it - c->items);
+                c->rows[c->row_n].count = 1;
+                c->rows[c->row_n].page = 0;
+                c->rows[c->row_n].vis_index = p->vis_index;
+                c->rows[c->row_n].select_form = 0;
+                c->row_n++;
+            }
+            continue;
+        }
+
         int32_t focused = (p->vis_index == c->item && c->overlay == VELUM_OVERLAY_NONE);
 
         velum_color_t label_col = it->disabled ? t->text_disabled : t->text_primary;
         float body = t->type_body * s;
         float two_line = (it->subtitle && *it->subtitle) ? 1 : 0;
-        float ly = two_line ? y + rh * 0.14f : y + rh * 0.5f - body * 0.52f;
+        /* Two lines are centred as one block, not as a line plus a stray offset: the label and
+         * its subtitle share a single optical centre, which is what makes a two-line row read
+         * level with the switch opposite it. */
+        float cap = t->type_caption * s;
+        float sub_off = body * 1.18f;
+        float block_h = sub_off + cap;
+        float ly = two_line ? y + (rh - block_h) * 0.5f : y + rh * 0.5f - body * 0.52f;
 
         float right_w;
         switch (it->kind) {
@@ -551,6 +840,15 @@ static void draw_rows(velum_context_t *c, const velum_layout_t *L, const velum_t
             case VELUM_ITEM_SEGMENTED: right_w = cw * 0.50f; break;
             case VELUM_ITEM_DROPDOWN:
             case VELUM_ITEM_PAGED_LIST: right_w = cw * 0.42f; break;
+            case VELUM_ITEM_ROW:
+                /* A row's right column is exactly as wide as its badge: a reserved 32% would
+                 * leave the label short of a short badge and make the column look hollow. */
+                right_w = (it->right_badge && *it->right_badge)
+                              ? velum_measure(c, it->right_badge, 1, body) + t->pad_x * s
+                              : 0.0f;
+                if (right_w > 0.0f && right_w < 60.0f * s) right_w = 60.0f * s;
+                if (right_w > cw * 0.32f) right_w = cw * 0.32f;
+                break;
             default: right_w = cw * 0.32f; break;
         }
         if (right_w > cw * 0.58f) right_w = cw * 0.58f;
@@ -592,12 +890,113 @@ static void draw_rows(velum_context_t *c, const velum_layout_t *L, const velum_t
             if (label_max < 12.0f * s) label_max = 12.0f * s;
         }
 
+        /* The detail cue sits on the label's own line, immediately after the title: it is a
+         * shortcut legend for the row, not a control. It is drawn as a rounded-square keycap
+         * holding only the key, with the verb as plain text beside it, so it can never be
+         * mistaken for the pill-shaped switch in the control column. At rest it is a quiet `i`
+         * in the same square, so an unfocused page is not peppered with fake controls.
+         *
+         * The focused cue's width is reserved even at rest: the title's truncation point must
+         * not move when focus arrives or departs. */
+        int32_t show_info = (it->detail_text && *it->detail_text) ? 1 : 0;
+        int32_t modal_open = (c->overlay == VELUM_OVERLAY_INFO && c->info_from_row &&
+                              p->vis_index == c->item);
+        int32_t row_active = focused || modal_open;
+        float chip_h = t->line_caption * s;
+        float chip_r = 4.0f * s;
+        float kv_gap = 4.0f * s;
+        float title_gap = 8.0f * s;
+        char key_buf[32];
+        const char *verb = NULL;
+        float key_w = chip_h, verb_w = 0.0f, cue_w = chip_h, chip_x = cx;
+        float slot_r = show_badge ? badge_x - gap : cx + label_w;
+        if (show_info) {
+            split_detail_hint(velum_str(c, VELUM_STR_HINT_DETAIL), key_buf, sizeof key_buf,
+                              &verb);
+            float key_pad = verb ? 8.0f * s : 12.0f * s;
+            key_w = velum_measure(c, key_buf, 2, cap) + key_pad;
+            if (key_w < chip_h) key_w = chip_h;
+            /* The cue may never eat the title: 45% of the label column is its whole budget. */
+            float cue_budget = label_w * 0.45f;
+            if (key_w > cue_budget) key_w = cue_budget;
+            if (verb) {
+                float avail = cue_budget - key_w - kv_gap;
+                float raw_w = velum_measure(c, verb, 2, cap);
+                if (avail >= 12.0f * s) {
+                    verb_w = raw_w < avail ? raw_w : avail;
+                } else {
+                    verb = NULL;   /* The key alone still says there is a key to press. */
+                }
+            }
+            float active_w = key_w + (verb ? kv_gap + verb_w : 0.0f);
+            cue_w = row_active ? active_w : chip_h;
+            float room = (slot_r - cx) - active_w - gap;
+            if (room < 12.0f * s) room = 12.0f * s;
+            label_max = room;
+        }
+
         float wx = cx + cw - right_w;
 
         velum_text(c, cx, ly, label_max, it->label, 1, label_col, 0);
         if (two_line)
-            velum_text(c, cx, ly + body * 1.14f, label_w, it->subtitle, 2,
+            velum_text(c, cx, ly + sub_off, label_w, it->subtitle, 2,
                        it->disabled ? t->text_disabled : t->text_secondary, 0);
+
+        if (show_info) {
+            float vis_lw = (it->label && *it->label) ? velum_measure(c, it->label, 1, body) : 0.0f;
+            if (vis_lw > label_max) vis_lw = label_max;
+            chip_x = vis_lw > 0.0f ? cx + vis_lw + title_gap : cx;
+            if (chip_x + cue_w > slot_r) chip_x = slot_r - cue_w;
+            if (chip_x < cx) chip_x = cx;
+            float chip_y = ly + body * 0.52f - chip_h * 0.5f;
+
+            if (row_active) {
+                /* A keycap, not a pill: surface_sunken well, a square corner, and no capsule. */
+                velum_cmd_t *key = velum_cmd_push(c, VELUM_CMD_RECT);
+                if (key) {
+                    key->x = chip_x; key->y = chip_y; key->w = key_w; key->h = chip_h;
+                    key->radius = chip_r;
+                    key->fill = t->surface_sunken;
+                    key->fill2 = key->fill;
+                    velum_border(key, modal_open ? t->accent
+                                      : (it->disabled ? t->hairline : t->hairline_strong),
+                                 1.0f * s);
+                }
+                velum_text(c, chip_x, chip_y + chip_h * 0.5f - cap * 0.52f, key_w, key_buf, 2,
+                           modal_open ? t->accent
+                                      : (it->disabled ? t->text_secondary : t->text_primary),
+                           1);
+                if (verb && verb_w > 0.0f)
+                    velum_text(c, chip_x + key_w + kv_gap,
+                               chip_y + chip_h * 0.5f - cap * 0.52f, verb_w, verb, 2,
+                               modal_open ? t->accent : t->text_secondary, 0);
+            } else {
+                /* Quiet at rest: the same square with a bare `i` and no fill. */
+                velum_cmd_t *dot = velum_cmd_push(c, VELUM_CMD_RECT);
+                if (dot) {
+                    dot->x = chip_x; dot->y = chip_y; dot->w = chip_h; dot->h = chip_h;
+                    dot->radius = chip_r;
+                    dot->fill = velum_color_mul_a(&t->hairline_strong, 0.0f);
+                    dot->fill2 = dot->fill;
+                    velum_border(dot, it->disabled ? t->hairline : t->hairline_strong, 1.0f * s);
+                }
+                velum_text(c, chip_x, chip_y + chip_h * 0.5f - cap * 0.52f, chip_h, "i", 2,
+                           it->disabled ? t->text_disabled : t->text_secondary, 1);
+            }
+
+            /* The touch target is the platform minimum, anchored at the cue's left edge so a tap
+             * just after the title still opens the detail, and stopped at the control column. */
+            float zw = cue_w + 8.0f * s;
+            if (zw < VELUM_TOUCH_MIN_DP * s) zw = VELUM_TOUCH_MIN_DP * s;
+            float zh = rh > VELUM_TOUCH_MIN_DP * s ? rh : VELUM_TOUCH_MIN_DP * s;
+            float zx = chip_x - 4.0f * s;
+            float zlim = wx - zw;
+            if (zx > zlim) zx = zlim;
+            if (zx < cx) zx = cx;
+            velum_zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_INFO_BTN,
+                           (int32_t)(it - c->items), p->vis_index, 0, zx,
+                           y + rh * 0.5f - zh * 0.5f, zw, zh, VELUM_ZONE_PRIO_PART);
+        }
 
         /* A restart badge belongs to the row, not to its widget: any kind can need one. */
         if (show_badge) {
@@ -776,10 +1175,11 @@ static void layout_drawer(velum_context_t *c, velum_layout_t *L, const velum_the
     L->content_h = L->y + L->h - pad * 0.9f - L->content_y;
     if (L->content_h < 0.0f) L->content_h = 0.0f;
 
-    rowplan_t rows[128];
-    float total_h = 0.0f, focus_y = 0.0f, focus_h = 0.0f;
-    int32_t n = plan_rows(c, L, t, rows, 128, &total_h, &focus_y, &focus_h);
-    scroll_to_focus(c, total_h, L->content_h, focus_y, focus_h, t->row_gap * s);
+    rowplan_t *rows = NULL;
+    float total_h = 0.0f, focus_y = 0.0f, focus_h = 0.0f, focus_lead_y = 0.0f;
+    int32_t n = plan_rows(c, L, t, &rows, &total_h, &focus_y, &focus_h, &focus_lead_y);
+    scroll_to_focus(c, total_h, L->content_h, focus_y, focus_h, focus_lead_y,
+                    t->row_gap * s);
     L->scroll = c->scroll.x;
 
     /* The viewport must clear the focus pill's own pad and ring, or the first and last row
@@ -882,10 +1282,11 @@ static void layout_card(velum_context_t *c, velum_layout_t *L, const velum_theme
     L->content_h = L->y + L->h - pad * 0.9f - L->content_y;
     if (L->content_h < 0.0f) L->content_h = 0.0f;
 
-    rowplan_t rows[128];
-    float total_h = 0.0f, focus_y = 0.0f, focus_h = 0.0f;
-    int32_t n = plan_rows(c, L, t, rows, 128, &total_h, &focus_y, &focus_h);
-    scroll_to_focus(c, total_h, L->content_h, focus_y, focus_h, t->row_gap * s);
+    rowplan_t *rows = NULL;
+    float total_h = 0.0f, focus_y = 0.0f, focus_h = 0.0f, focus_lead_y = 0.0f;
+    int32_t n = plan_rows(c, L, t, &rows, &total_h, &focus_y, &focus_h, &focus_lead_y);
+    scroll_to_focus(c, total_h, L->content_h, focus_y, focus_h, focus_lead_y,
+                    t->row_gap * s);
     L->scroll = c->scroll.x;
 
     velum_clip_content_push(c, L, t);

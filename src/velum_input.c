@@ -43,6 +43,7 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
     const int32_t r1 = (pressed & VELUM_BTN_R1) != 0;
     const int32_t l2 = (pressed & VELUM_BTN_L2) != 0;
     const int32_t r2 = (pressed & VELUM_BTN_R2) != 0;
+    const int32_t y = (pressed & VELUM_BTN_Y) != 0;
     const int32_t menu = (pressed & VELUM_BTN_MENU) != 0;
 
     /* Any gamepad action ends a wheel gesture; focus-follow may re-centre the list. */
@@ -102,22 +103,38 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
     }
 
     velum_item_t *it = (velum_item_t *)velum_focused_item(c);
+
+    /* Details are read-only, so a disabled row still shows them. Y comes before every value
+     * action, but after the navigation branches above. */
+    if (y) {
+        velum_open_row_info(c, now);
+        return;
+    }
     if (!it) return;
 
+    /* Shoulders at the root: section jump when the page has sections, one viewport otherwise.
+     * A flat page that fits on screen keeps the old meaning for a PAGED_LIST row. */
     if (l2 || r2) {
-        if (it->kind == VELUM_ITEM_PAGED_LIST) velum_step_item(c, it, r2 ? 1 : -1);
+        if (velum_page_has_sections(c, (uint32_t)c->page) ||
+            c->page_total_h > c->page_view_h + 1.0f) {
+            velum_jump_section_or_page(c, r2 ? 1 : -1);
+        } else if (it->kind == VELUM_ITEM_PAGED_LIST && !it->disabled) {
+            velum_step_item(c, it, r2 ? 1 : -1);
+        }
         return;
     }
 
     if (left || right) {
         if (it->disabled) return;
-        velum_step_item(c, it, right ? 1 : -1);
+        if (it->kind == VELUM_ITEM_ACTION_BAR) velum_action_bar_step(c, it, right ? 1 : -1);
+        else velum_step_item(c, it, right ? 1 : -1);
         return;
     }
 
     if (x) {
-        if (it->has_default && !it->disabled) {
-            velum_value_set(c, it, it->default_value);
+        /* A strip's selection is a cursor, not a default: X has nothing to reset. */
+        if (it->kind != VELUM_ITEM_ACTION_BAR && it->has_default && !it->disabled) {
+            velum_value_set_user(c, it, it->default_value);
             velum_post_toast(c, velum_str(c, VELUM_STR_RESET_TOAST), 0, 1200);
             velum_sfx(c, VELUM_SFX_TICK);
         }
@@ -146,6 +163,8 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
                 velum_open_confirm_modal(c, it);
             }
             else if (c->cfg.on_action && it->id) { velum_sfx(c, VELUM_SFX_CONFIRM); c->cfg.on_action(c->cfg.user, it->id); }
+        } else if (it->kind == VELUM_ITEM_ACTION_BAR) {
+            velum_action_bar_activate(c, it, it->value.i);
         } else {
             velum_step_item(c, it, 1);
         }
@@ -190,7 +209,7 @@ static void slider_set_from_x(velum_context_t *c, velum_item_t *it, float x) {
         velum_value_t nv = it->value;
         nv.f = v;
         nv.i = (int32_t)v;
-        velum_value_set(c, it, nv);
+        velum_value_set_user(c, it, nv);
         velum_sfx(c, VELUM_SFX_TICK);
     }
 }
@@ -228,7 +247,7 @@ static void pointer_activate_row(velum_context_t *c, velum_item_t *it) {
                 c->cfg.on_action(c->cfg.user, it->id);
             }
             break;
-        default:   /* SLIDER: no activation from the label */
+        default:   /* SLIDER, ACTION_BAR: the label is not the control */
             break;
     }
 }
@@ -243,8 +262,20 @@ static void pointer_activate(velum_context_t *c, const velum_press_t *pr) {
             return;
         }
         velum_item_t *it = velum_item_at(c, pr->item);
+        /* Details open even on a disabled row: nothing here changes a value. */
+        if (pr->part == VELUM_ZONE_INFO_BTN) {
+            if (pr->focus >= 0 && pr->focus != c->item) {
+                c->item = pr->focus;
+                velum_sync_focus_spring(c, 0);
+            }
+            velum_open_row_info(c, c->now_ns);
+            return;
+        }
         if (!it || it->disabled) return;
         switch (pr->part) {
+            case VELUM_ZONE_ACTION_BTN:
+                velum_action_bar_activate(c, it, pr->index);
+                break;
             case VELUM_ZONE_STEP_LEFT:
                 velum_step_item(c, it, -1);
                 break;
@@ -262,8 +293,9 @@ static void pointer_activate(velum_context_t *c, const velum_press_t *pr) {
                 int32_t n = (int32_t)it->option_count;
                 int32_t v = pr->index;
                 if (v >= 0 && v < n && v != it->value.i) {
-                    it->value.i = v;
-                    velum_value_set(c, it, it->value);
+                    velum_value_t nv = it->value;
+                    nv.i = v;
+                    velum_value_set_user(c, it, nv);
                     velum_sfx(c, VELUM_SFX_TICK);
                 }
                 break;
@@ -344,6 +376,10 @@ static void pointer_down(velum_context_t *c, const velum_pointer_t *p) {
         velum_sync_focus_spring(c, 0);
         velum_row_ticker_reset(c);
     }
+    /* A press inside a strip moves its cursor immediately, so the button under the finger is the
+     * one that lights up and the one a release fires. */
+    if (hit.part == VELUM_ZONE_ACTION_BTN)
+        velum_action_bar_select(c, velum_item_at(c, hit.item), hit.index);
     if (hit.part == VELUM_ZONE_SLIDER_TRACK || hit.part == VELUM_ZONE_SLIDER_KNOB) {
         velum_item_t *it = velum_item_at(c, hit.item);
         const velum_zone_t *track = zone_find_track(c, hit.item);
@@ -418,8 +454,16 @@ static void pointer_up(velum_context_t *c, const velum_pointer_t *p, int64_t now
  * released once the stream idles, and same-direction momentum after the release stays
  * hard-clamped. A longer pause is a new gesture. */
 static void handle_scroll(velum_context_t *c, const velum_pointer_t *p, int64_t now) {
-    /* Scrolling only applies to the root list; an overlay/modal owns its own input. */
-    if (c->overlay != VELUM_OVERLAY_NONE || p->scroll_dy == 0.0f) return;
+    /* An active surface owns the wheel: a list ticker ignores it, the info modal scrolls. */
+    if (c->overlay != VELUM_OVERLAY_NONE) {
+        if (p->scroll_dy != 0.0f) {
+            const velum_surface_ops_t *ops =
+                velum_overlay_ops((velum_overlay_kind_t)c->overlay);
+            if (ops && ops->on_scroll) ops->on_scroll(c, p->scroll_dy);
+        }
+        return;
+    }
+    if (p->scroll_dy == 0.0f) return;
     c->wheel_mode = 1;
     int64_t delay_ns = (int64_t)(c->theme.scroll_over_delay * 1e9f);
     int64_t since = now - c->wheel_last_ns;

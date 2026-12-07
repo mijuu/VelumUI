@@ -65,6 +65,80 @@ uint32_t velum_total_visible_focusable(const velum_context_t *c) {
     return n;
 }
 
+/* A page "has sections" when a visible section header is followed by a focusable item and
+ * another focusable item exists before it, i.e. L2/R2 really can jump between blocks. A lone
+ * heading at the top of a flat page is not a jump target. */
+int32_t velum_page_has_sections(const velum_context_t *c, uint32_t page) {
+    uint32_t first, count;
+    velum_page_span(c, page, &first, &count);
+    int32_t seen_focus = 0;
+    int32_t pending_heading = 0;
+    int32_t sections = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const velum_item_t *it = &c->items[first + i];
+        if (!velum_item_visible(c, it)) continue;
+        if (!it->focusable) {
+            if (it->static_style == VELUM_STATIC_SECTION) pending_heading = 1;
+            continue;
+        }
+        if (pending_heading && seen_focus) ++sections;
+        pending_heading = 0;
+        seen_focus = 1;
+    }
+    return sections > 0;
+}
+
+/* L2/R2 at the root: the next (dir > 0) or previous (dir < 0) section's first focusable row,
+ * or, on a flat page that is taller than its viewport, one viewport of rows. Both clamp, so a
+ * held shoulder key never wraps and never strands focus. */
+int32_t velum_jump_section_or_page(velum_context_t *c, int32_t dir) {
+    if (!c || c->page_count == 0) return 0;
+    int32_t n = velum_page_visible_focusable(c, (uint32_t)c->page);
+    if (n <= 0) return 0;
+
+    uint32_t first, count;
+    velum_page_span(c, (uint32_t)c->page, &first, &count);
+    int32_t target = -1;
+    if (velum_page_has_sections(c, (uint32_t)c->page)) {
+        int32_t k = 0;
+        int32_t pending_heading = 0;
+        for (uint32_t i = 0; i < count; ++i) {
+            const velum_item_t *it = &c->items[first + i];
+            if (!velum_item_visible(c, it)) continue;
+            if (!it->focusable) {
+                if (it->static_style == VELUM_STATIC_SECTION) pending_heading = 1;
+                continue;
+            }
+            int32_t start = (k == 0) || pending_heading;
+            pending_heading = 0;
+            if (start) {
+                if (dir > 0 && k > c->item) { target = k; break; }
+                if (dir < 0 && k < c->item) target = k;
+            }
+            ++k;
+        }
+        if (target < 0) target = dir > 0 ? n - 1 : 0;
+        /* At the very top a previous jump must stay put, not fall to row 0 of the same block. */
+        if (dir < 0 && target == c->item) target = 0;
+    } else {
+        float s = c->ui_scale > 0.0f ? c->ui_scale : 1.0f;
+        float stride_dp = c->theme.row_height + c->theme.row_gap;
+        int32_t stride = stride_dp > 0.0f
+                             ? (int32_t)(c->page_view_h / (stride_dp * s)) : n;
+        if (stride < 1) stride = 1;
+        target = c->item + dir * stride;
+        if (target < 0) target = 0;
+        if (target >= n) target = n - 1;
+    }
+
+    if (target < 0 || target >= n || target == c->item) return 0;
+    c->item = target;
+    velum_sync_focus_spring(c, 0);
+    velum_row_ticker_reset(c);
+    velum_sfx(c, VELUM_SFX_MOVE);
+    return 1;
+}
+
 const velum_item_t *velum_find_item(const velum_context_t *c, const char *id, uint32_t *page_out, uint32_t *index_out) {
     if (!id) return NULL;
     for (uint32_t i = 0; i < c->item_total; ++i) {
@@ -104,8 +178,7 @@ velum_item_t *velum_item_at(velum_context_t *c, int32_t index) {
     return &c->items[index];
 }
 
-/* Keeps focus valid after visibility flips or a page change. */
-void velum_clamp_focus(velum_context_t *c) {
+/* Keeps focus valid after visibility flips or a page change. */void velum_clamp_focus(velum_context_t *c) {
     if (c->page_count == 0) { c->page = 0; c->item = 0; return; }
     if (c->page < 0) c->page = 0;
     if ((uint32_t)c->page >= c->page_count) c->page = (int32_t)c->page_count - 1;
@@ -122,29 +195,24 @@ void velum_clamp_focus(velum_context_t *c) {
  * tracks the row's own position above the content origin, so a focus move glides even while
  * the list itself is scrolling, and a wheel gesture does not make the pill chase the spring
  * that is already following it.
+ *
+ * The item heights and the focus rect live in layout.c, next to the text measurement they need.
  * ------------------------------------------------------------------------------------------- */
 
-float velum_row_h_dp(const velum_theme_t *t, const velum_item_t *it) {
-    if (it && it->subtitle && *it->subtitle) return t->row_height + t->type_caption * 1.5f;
-    return t->row_height;
-}
-
-int32_t velum_focus_rect_dp(const velum_context_t *c, float *y_dp, float *h_dp) {
+/* A focusable row's height never depends on the column width, so the pre-layout fallback is
+ * exact for it. A static note wraps, so its height is only known once layout has measured the
+ * real content width (card and drawer are different widths). */
+static int32_t page_has_wrapped_note(const velum_context_t *c) {
     uint32_t first, count;
     velum_page_span(c, (uint32_t)c->page, &first, &count);
-    float y = 0.0f;
-    int32_t k = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const velum_item_t *it = &c->items[first + i];
-        if (!it->focusable || !velum_item_visible(c, it)) continue;
-        float rh = velum_row_h_dp(&c->theme, it);
-        if (k == c->item) {
-            if (y_dp) *y_dp = y;
-            if (h_dp) *h_dp = rh;
-            return 1;
-        }
-        y += rh + c->theme.row_gap;
-        ++k;
+        if (it->focusable || !velum_item_visible(c, it)) continue;
+        /* Only the two tip styles wrap, so only they make the height width-dependent. */
+        if (it->static_style != VELUM_STATIC_NOTE &&
+            it->static_style != VELUM_STATIC_NOTE_WARN)
+            continue;
+        if (it->label && *it->label) return 1;
     }
     return 0;
 }
@@ -154,6 +222,13 @@ int32_t velum_focus_rect_dp(const velum_context_t *c, float *y_dp, float *h_dp) 
  * from. Every other focus or visibility change sets the target and lets the spring run. */
 void velum_sync_focus_spring(velum_context_t *c, int32_t snap) {
     float y_dp = 0.0f, h_dp = 0.0f;
+    /* Before the first layout there is no measured content width, and a wrapped note would be
+     * measured at the wrong height. Leave focus invalid: the first draw_rows snaps the pill to
+     * the exact rect it just measured, instead of gliding in from a wrong guess. */
+    if (c->last_content_w <= 0.0f && page_has_wrapped_note(c)) {
+        c->focus_valid = 0;
+        return;
+    }
     if (!velum_focus_rect_dp(c, &y_dp, &h_dp)) {
         c->focus_valid = 0;
         velum_spring_snap(&c->focus_y, 0.0f);
@@ -181,6 +256,7 @@ static float item_spring_target(const velum_item_t *it) {
                                : 0.0f;
         }
         case VELUM_ITEM_SEGMENTED: return (float)it->value.i;
+        case VELUM_ITEM_ACTION_BAR: return (float)it->value.i;
         default: return 0.0f;
     }
 }
@@ -216,6 +292,8 @@ static void snapshot_take(velum_context_t *c) {
 int32_t velum_item_pending_restart(const velum_context_t *c, const velum_item_t *it) {
     if (!c || !it || !c->snapshot_valid) return 0;
     if (it->apply_mode != VELUM_APPLY_RESTART_REQUIRED) return 0;
+    /* An action strip is a set of verbs, not a value the game reads back. */
+    if (it->kind == VELUM_ITEM_ACTION_BAR) return 0;
     if (it < c->items || it >= c->items + c->item_total) return 0;
     size_t i = (size_t)(it - c->items);
     return memcmp(&it->value, &c->snapshot[i], sizeof(velum_value_t)) != 0;
@@ -262,7 +340,11 @@ void velum_switch_page(velum_context_t *c, int32_t new_page, int32_t dir) {
 /* layout.c changes focus from a pointer hit and must restart the dwell too. */
 void velum_row_ticker_reset(velum_context_t *c) { row_ticker_reset(c); }
 
-void velum_value_set(velum_context_t *c, velum_item_t *it, velum_value_t v) {
+/* The one value writer. `notify` is 0 for a host call (set_value) and 1 for a press, a step, a
+ * drag or a reset. The id is copied before the callback runs, because a host is allowed to
+ * replace the page from inside on_change and that frees the item this call is holding. */
+static void value_set_ex(velum_context_t *c, velum_item_t *it, velum_value_t v, int32_t notify) {
+    int32_t changed = memcmp(&it->value, &v, sizeof v) != 0;
     it->value = v;
     /* A dependency may have flipped: a now-hidden item must not keep focus. */
     velum_clamp_focus(c);
@@ -271,45 +353,142 @@ void velum_value_set(velum_context_t *c, velum_item_t *it, velum_value_t v) {
     sync_item_spring(c, it, 0);
     velum_sync_focus_spring(c, 0);
     row_ticker_reset(c);
+    if (!notify || !changed || !c->on_change) return;
+    if (!it->id || !*it->id) return;
+    /* Copied, not borrowed: the callback may call set_page, which frees the item's own strings
+     * before it returns. One allocation per user-initiated change is nothing next to a frame. */
+    char *id = dup_str(it->id);
+    if (!id) return;
+    c->on_change(c->cfg.user, id, v);
+    free(id);
 }
 
+void velum_value_set(velum_context_t *c, velum_item_t *it, velum_value_t v) {
+    value_set_ex(c, it, v, 0);
+}
+
+void velum_value_set_user(velum_context_t *c, velum_item_t *it, velum_value_t v) {
+    value_set_ex(c, it, v, 1);
+}
 void velum_server_set_value(velum_context_t *c, const velum_item_t *it, velum_value_t v) {
     velum_value_set(c, (velum_item_t *)it, v);
 }
 
 void velum_step_item(velum_context_t *c, velum_item_t *it, int32_t dir) {
+    /* Every branch computes the *next* value and hands it to velum_value_set_user, which
+     * compares it against the current one: a step that clamps to where it already is therefore
+     * reports nothing, and the host's on_change sees exactly the changes the user made. */
+    velum_value_t nv = it->value;
+    int32_t moved = 0;
     switch (it->kind) {
         case VELUM_ITEM_SWITCH:
-            it->value.i = !it->value.i;
-            velum_sfx(c, VELUM_SFX_TICK);
+            nv.i = nv.i ? 0 : 1;
+            moved = 1;
             break;
         case VELUM_ITEM_SEGMENTED:
         case VELUM_ITEM_DROPDOWN:
         case VELUM_ITEM_PAGED_LIST: {
             int32_t n = (int32_t)it->option_count;
             if (n <= 0) break;
-            int32_t v = it->value.i + dir;
-            if (v < 0) v = 0;
-            if (v >= n) v = n - 1;
-            if (v != it->value.i) { it->value.i = v; velum_sfx(c, VELUM_SFX_TICK); }
+            int32_t k = nv.i + dir;
+            if (k < 0) k = 0;
+            if (k >= n) k = n - 1;
+            nv.i = k;
+            moved = 1;
             break;
         }
         case VELUM_ITEM_SLIDER: {
             float step = it->step_f > 0.0f ? it->step_f : 1.0f;
-            float v = it->value.f + (float)dir * step;
-            if (v < it->min_f) v = it->min_f;
-            if (v > it->max_f) v = it->max_f;
-            if (v != it->value.f) {
-                it->value.f = v;
-                it->value.i = (int32_t)v;
-                velum_sfx(c, VELUM_SFX_TICK);
-            }
+            float f = it->value.f + (float)dir * step;
+            if (f < it->min_f) f = it->min_f;
+            if (f > it->max_f) f = it->max_f;
+            nv.f = f;
+            nv.i = (int32_t)f;
+            moved = 1;
             break;
         }
         default:
             break;
     }
-    velum_value_set(c, it, it->value);
+    if (!moved) return;
+    if (memcmp(&nv, &it->value, sizeof nv) != 0) velum_sfx(c, VELUM_SFX_TICK);
+    velum_value_set_user(c, it, nv);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Action bar (VELUM_ITEM_ACTION_BAR)
+ *
+ * One focus stop holding up to four verbs. Moving inside the strip and firing a button are not
+ * value changes: the strip's `value.i` is a cursor, not a setting, so none of these ever call
+ * on_change. The host hears only on_action, and only from a button that actually fired.
+ * ------------------------------------------------------------------------------------------- */
+
+static int32_t action_bar_ready(const velum_item_t *it, uint32_t *n) {
+    if (!it || it->kind != VELUM_ITEM_ACTION_BAR || !it->actions || it->action_count == 0)
+        return 0;
+    uint32_t c = it->action_count;
+    if (c > VELUM_ACTION_BAR_MAX) c = VELUM_ACTION_BAR_MAX;
+    if (n) *n = c;
+    return 1;
+}
+
+static int32_t action_bar_next(const velum_item_t *it, int32_t from, int32_t dir, uint32_t n) {
+    for (int32_t k = from + dir; k >= 0 && k < (int32_t)n; k += dir)
+        if (!it->actions[k].disabled) return k;
+    return -1;
+}
+
+void velum_action_bar_step(velum_context_t *c, velum_item_t *it, int32_t dir) {
+    uint32_t n = 0;
+    if (!action_bar_ready(it, &n) || it->disabled) return;
+    int32_t cur = it->value.i;
+    if (cur < 0) cur = 0;
+    if (cur >= (int32_t)n) cur = (int32_t)n - 1;
+    int32_t k = action_bar_next(it, cur, dir > 0 ? 1 : -1, n);
+    /* Every button may be disabled: then the strip keeps its selection and says nothing. */
+    if (k < 0 || k == cur) return;
+    it->value.i = k;
+    sync_item_spring(c, it, 0);
+    velum_sfx(c, VELUM_SFX_MOVE);
+    c->chrome_dirty = 1;
+}
+
+void velum_action_bar_select(velum_context_t *c, velum_item_t *it, int32_t idx) {
+    uint32_t n = 0;
+    if (!action_bar_ready(it, &n) || it->disabled) return;
+    if (idx < 0 || idx >= (int32_t)n) return;
+    if (it->actions[idx].disabled || it->value.i == idx) return;
+    it->value.i = idx;
+    sync_item_spring(c, it, 0);
+    velum_sfx(c, VELUM_SFX_MOVE);
+    c->chrome_dirty = 1;
+}
+
+void velum_action_bar_activate(velum_context_t *c, velum_item_t *it, int32_t idx) {
+    uint32_t n = 0;
+    if (!action_bar_ready(it, &n) || it->disabled) return;
+    if (idx < 0 || idx >= (int32_t)n) return;
+    const velum_action_btn_t *btn = &it->actions[idx];
+    if (btn->disabled) return;
+    /* A press always leaves the cursor on the button that fired, so a confirm or a host repaint
+     * comes back to the same verb. */
+    if (it->value.i != idx) {
+        it->value.i = idx;
+        sync_item_spring(c, it, 0);
+        c->chrome_dirty = 1;
+    }
+    if (btn->confirm_title) {
+        velum_open_action_confirm(c, it, idx);
+        return;
+    }
+    if (!c->cfg.on_action || !btn->id || !*btn->id) return;
+    /* Copied first: the host may replace the page from inside on_action, which frees the
+     * button id this call is holding. */
+    char *id = dup_str(btn->id);
+    if (!id) return;
+    velum_sfx(c, VELUM_SFX_CONFIRM);
+    c->cfg.on_action(c->cfg.user, id);
+    free(id);
 }
 
 /* The layout decides whether a SEGMENTED row shows pills or a select; input must act on the
@@ -350,6 +529,9 @@ void velum_open(velum_context_t *c, int64_t now_ns) {
     c->overlay_page_dir = 1;
     c->overlay_closing = VELUM_OVERLAY_NONE;
     c->overlay_closing_item = -1;
+    c->overlay_action_idx = -1;
+    c->overlay_closing_action_idx = -1;
+    c->info_from_row = 0;
     c->prev_btn = 0;
     c->repeat_count = 0;
     c->next_repeat_ns = 0;
@@ -379,11 +561,17 @@ void velum_request_close(velum_context_t *c, int64_t now_ns) {
     c->overlay = VELUM_OVERLAY_NONE;
     c->overlay_closing = VELUM_OVERLAY_NONE;
     c->overlay_closing_item = -1;
+    c->overlay_action_idx = -1;
+    c->overlay_closing_action_idx = -1;
+    c->info_from_row = 0;
     velum_scroll_gesture_end(c);
     c->ticker_pending = 0;
     c->ticker_active = 0;
     velum_row_ticker_clear(c);
     velum_padtest_reset(c);
+    /* The modal cannot finish its fade once the menu is leaving, so its strings go now. */
+    velum_info_free(c);
+    velum_info_reset(c);
     /* A pad held during the close must not look held on the next open. */
     memset(&c->pad_live, 0, sizeof c->pad_live);
     c->pad_live.struct_size = (uint32_t)sizeof c->pad_live;
@@ -482,7 +670,8 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
         c->prev_btn = btn;
 
         /* Held-direction repeat, with acceleration after eight steps. */
-        if (c->state == VELUM_STATE_OPEN && c->overlay == VELUM_OVERLAY_NONE) {
+        if (c->state == VELUM_STATE_OPEN &&
+            (c->overlay == VELUM_OVERLAY_NONE || c->overlay == VELUM_OVERLAY_INFO)) {
             uint32_t nav = btn & (VELUM_BTN_UP | VELUM_BTN_DOWN);
             if (nav && c->next_repeat_ns && now_ns >= c->next_repeat_ns) {
                 uint32_t one = nav;
@@ -523,14 +712,19 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
     velum_spring_step(&c->overlay_anim, dt);
     velum_spring_step(&c->overlay_sel_anim, dt);
     velum_spring_step(&c->overlay_page_anim, dt);
+    velum_spring_step(&c->info_scroll, dt);
     for (uint32_t i = 0; c->item_springs && i < c->item_total; ++i)
         velum_spring_step(&c->item_springs[i], dt);
     /* A surface that has finished fading out stops being drawn. */
     if (c->overlay == VELUM_OVERLAY_NONE && c->overlay_closing != VELUM_OVERLAY_NONE &&
         velum_spring_rest(&c->overlay_anim)) {
         velum_spring_snap(&c->overlay_anim, 0.0f);
+        /* The info modal keeps its strings alive for the whole fade, so they are released
+         * only here, once nothing can still be drawing them. */
+        if (c->overlay_closing == VELUM_OVERLAY_INFO) velum_info_free(c);
         c->overlay_closing = VELUM_OVERLAY_NONE;
         c->overlay_closing_item = -1;
+        c->overlay_closing_action_idx = -1;
     }
 
     /* Toast: it enters on its spring, lives for the caller's duration, then leaves on the same
@@ -716,9 +910,12 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
                            0.0f);
     velum_spring_init_unit(&c->overlay_page_anim, c->theme.omega_focus, c->theme.zeta_focus,
                            1.0f);
+    velum_spring_init(&c->info_scroll, c->theme.omega_scroll, c->theme.zeta_scroll, 0.0f);
     c->page_dir = 1;
     c->overlay_page_dir = 1;
     c->overlay_closing_item = -1;
+    c->overlay_action_idx = -1;
+    c->overlay_closing_action_idx = -1;
     c->pad_live.struct_size = (uint32_t)sizeof c->pad_live;
     c->cmd_n = 0;
     c->row_n = 0;
@@ -743,28 +940,110 @@ static void ctx_destroy(velum_context_t *c) {
     free(c->pages);
     free(c->title);
     free(c->subtitle);
+    free(c->plan_buf);
+    velum_info_free(c);
     pthread_mutex_destroy(&c->mu);
     free(c);
+}
+
+/* Release everything one item owns. The item struct itself stays put: it may live inside the
+ * context's flat array, which the caller resizes separately. */
+static void item_free_fields(velum_item_t *it) {
+    free((void *)it->id);
+    free((void *)it->label);
+    free((void *)it->subtitle);
+    free((void *)it->right_badge);
+    free((void *)it->visible_if_id);
+    free((void *)it->confirm_title);
+    free((void *)it->confirm_body);
+    free((void *)it->detail_text);
+    if (it->actions) {
+        for (uint32_t k = 0; k < it->action_count; ++k) {
+            free((void *)it->actions[k].id);
+            free((void *)it->actions[k].label);
+            free((void *)it->actions[k].confirm_title);
+            free((void *)it->actions[k].confirm_body);
+        }
+        free((void *)it->actions);
+    }
+    if (it->options) {
+        for (uint32_t k = 0; k < it->option_count; ++k) free((void *)it->options[k]);
+        free((void *)it->options);
+    }
+    memset(it, 0, sizeof *it);
+}
+
+/* Deep copy one item from a host descriptor. `struct_size` is honoured, so a short descriptor
+ * from an older header reads its appended fields as zero rather than past its own end. */
+static int32_t item_clone(velum_item_t *di, const velum_item_t *si) {
+    velum_copy_struct(di, sizeof *di, si, si->struct_size);
+    di->struct_size = (uint32_t)sizeof *di;
+    di->id = dup_str(di->id);
+    di->label = dup_str(di->label);
+    di->subtitle = dup_str(di->subtitle);
+    di->right_badge = dup_str(di->right_badge);
+    di->visible_if_id = dup_str(di->visible_if_id);
+    di->confirm_title = dup_str(di->confirm_title);
+    di->confirm_body = dup_str(di->confirm_body);
+    di->detail_text = dup_str(di->detail_text);
+    if (di->options && di->option_count) {
+        uint32_t option_count = di->option_count;
+        const char *const *option_src = di->options;
+        const char **opts = (const char **)calloc(option_count, sizeof *opts);
+        if (opts) {
+            for (uint32_t o = 0; o < option_count; ++o) opts[o] = dup_str(option_src[o]);
+        }
+        di->options = opts;
+    } else {
+        di->options = NULL;
+        di->option_count = 0;
+    }
+    if (di->actions && di->action_count) {
+        uint32_t n = di->action_count;
+        if (n > VELUM_ACTION_BAR_MAX) n = VELUM_ACTION_BAR_MAX;
+        const velum_action_btn_t *src = di->actions;
+        velum_action_btn_t *btns = (velum_action_btn_t *)calloc(n, sizeof *btns);
+        if (btns) {
+            for (uint32_t b = 0; b < n; ++b) {
+                /* Each button carries its own struct_size, so a host may append fields to one
+                 * button without upgrading the rest. */
+                velum_copy_struct(&btns[b], sizeof btns[b], &src[b], src[b].struct_size);
+                btns[b].struct_size = (uint32_t)sizeof btns[b];
+                btns[b].id = dup_str(btns[b].id);
+                btns[b].label = dup_str(btns[b].label);
+                btns[b].confirm_title = dup_str(btns[b].confirm_title);
+                btns[b].confirm_body = dup_str(btns[b].confirm_body);
+            }
+            di->actions = btns;
+            di->action_count = n;
+        } else {
+            di->actions = NULL;
+            di->action_count = 0;
+        }
+        /* The selection must start on a button that can actually fire. */
+        if (di->actions && di->action_count) {
+            int32_t sel = di->value.i;
+            if (sel < 0) sel = 0;
+            if (sel >= (int32_t)di->action_count) sel = (int32_t)di->action_count - 1;
+            if (di->actions[sel].disabled) {
+                for (uint32_t b = 0; b < di->action_count; ++b) {
+                    if (!di->actions[b].disabled) { sel = (int32_t)b; break; }
+                }
+            }
+            di->value.i = sel;
+        }
+    } else {
+        di->actions = NULL;
+        di->action_count = 0;
+    }
+    return 1;
 }
 
 static void schema_free(velum_context_t *c) {
     free(c->item_springs);
     c->item_springs = NULL;
     if (c->items) {
-        for (uint32_t i = 0; i < c->item_total; ++i) {
-            velum_item_t *it = &c->items[i];
-            free((void *)it->id);
-            free((void *)it->label);
-            free((void *)it->subtitle);
-            free((void *)it->right_badge);
-            free((void *)it->visible_if_id);
-            free((void *)it->confirm_title);
-            free((void *)it->confirm_body);
-            if (it->options) {
-                for (uint32_t k = 0; k < it->option_count; ++k) free((void *)it->options[k]);
-                free((void *)it->options);
-            }
-        }
+        for (uint32_t i = 0; i < c->item_total; ++i) item_free_fields(&c->items[i]);
         free(c->items);
         c->items = NULL;
     }
@@ -834,32 +1113,10 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s) {
         dst->items = NULL;
 
         for (uint32_t i = 0; i < src->item_count; ++i, ++k) {
-            const velum_item_t *si = &src->items[i];
-            velum_item_t *di = &c->items[k];
             /* An item from an older header may end before the appended fields. Everything is
              * read back from the sanitised copy, so a short descriptor is never read past its
              * declared end. */
-            velum_copy_struct(di, sizeof *di, si, si->struct_size);
-            di->struct_size = (uint32_t)sizeof *di;
-            di->id = dup_str(di->id);
-            di->label = dup_str(di->label);
-            di->subtitle = dup_str(di->subtitle);
-            di->right_badge = dup_str(di->right_badge);
-            di->visible_if_id = dup_str(di->visible_if_id);
-            di->confirm_title = dup_str(di->confirm_title);
-            di->confirm_body = dup_str(di->confirm_body);
-            if (di->options && di->option_count) {
-                uint32_t option_count = di->option_count;
-                const char *const *option_src = di->options;
-                const char **opts = (const char **)calloc(option_count, sizeof *opts);
-                if (opts) {
-                    for (uint32_t o = 0; o < option_count; ++o) opts[o] = dup_str(option_src[o]);
-                }
-                di->options = opts;
-            } else {
-                di->options = NULL;
-                di->option_count = 0;
-            }
+            item_clone(&c->items[k], &src->items[i]);
         }
     }
     velum_clamp_focus(c);
@@ -896,6 +1153,8 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s) {
     c->ticker_pending = 0;
     c->ticker_active = 0;
     velum_padtest_reset(c);
+    velum_info_free(c);
+    velum_info_reset(c);
     velum_scroll_gesture_end(c);
     c->scroll_max = 0.0f;
     velum_press_clear(c);
@@ -904,6 +1163,220 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s) {
 void velum_set_schema(velum_context_t *c, const velum_schema_t *schema) {
     if (!c) return;
     schema_replace(c, schema);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Incremental host updates
+ *
+ * A cheat file can be re-imported while the menu is open, which would otherwise mean a whole
+ * set_schema: every other page's items would be re-cloned, focus would jump to row 0, and any
+ * overlay would be torn down. These three calls edit the live schema in place instead.
+ * ------------------------------------------------------------------------------------------- */
+
+void velum_set_on_change(velum_context_t *c, velum_change_fn fn) {
+    if (!c) return;
+    c->on_change = fn;
+}
+
+/* The focus index of `id` among the page's visible focusable items, or -1. */
+static int32_t page_focus_index_of(const velum_context_t *c, uint32_t page, const char *id) {
+    if (!id) return -1;
+    uint32_t first, count;
+    velum_page_span(c, page, &first, &count);
+    int32_t k = 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        const velum_item_t *it = &c->items[first + i];
+        if (!velum_item_visible(c, it)) continue;
+        if (!it->focusable) continue;
+        if (it->id && strcmp(it->id, id) == 0) return k;
+        ++k;
+    }
+    return -1;
+}
+
+/* Replaces one page's items in place, keeping every other page, the focus row (matched by id,
+ * so a re-import does not throw the user back to the top) and the scroll position. */
+void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t *page) {
+    if (!c || !page_id || !page || c->page_count == 0) return;
+    int32_t target_p = -1;
+    for (uint32_t p = 0; p < c->page_count; ++p) {
+        if (c->pages[p].id && strcmp(c->pages[p].id, page_id) == 0) { target_p = (int32_t)p; break; }
+    }
+    if (target_p < 0) return;
+
+    uint32_t old_first = 0, old_count = 0;
+    velum_page_span(c, (uint32_t)target_p, &old_first, &old_count);
+    uint32_t new_count = page->items ? page->item_count : 0;
+    int32_t delta = (int32_t)new_count - (int32_t)old_count;
+    uint32_t new_total = c->item_total - old_count + new_count;
+    int32_t on_this_page = (c->page == target_p);
+
+    /* Captured before the old slice is released: the strings it points at die with it. */
+    char *keep_id = NULL;
+    if (on_this_page) {
+        const velum_item_t *f = velum_focused_item(c);
+        if (f && f->id) keep_id = dup_str(f->id);
+    }
+
+    velum_item_t *items = (velum_item_t *)calloc(new_total ? new_total : 1, sizeof *items);
+    velum_spring_t *springs =
+        (velum_spring_t *)calloc(new_total ? new_total : 1, sizeof *springs);
+    velum_value_t *snap = NULL;
+    if (c->snapshot_valid)
+        snap = (velum_value_t *)calloc(new_total ? new_total : 1, sizeof *snap);
+    if (!items || !springs || (c->snapshot_valid && !snap)) {
+        free(items); free(springs); free(snap); free(keep_id);
+        return;
+    }
+
+    /* Prefix: pages before this one, untouched. */
+    for (uint32_t i = 0; i < old_first; ++i) {
+        items[i] = c->items[i];
+        springs[i] = c->item_springs[i];
+        if (snap) snap[i] = c->snapshot[i];
+    }
+    /* The replaced page: cloned from the host's descriptors. */
+    for (uint32_t i = 0; i < new_count; ++i) {
+        uint32_t d = old_first + i;
+        memset(&items[d], 0, sizeof items[d]);
+        item_clone(&items[d], &page->items[i]);
+        velum_spring_init_unit(&springs[d], c->theme.omega_widget, c->theme.zeta_widget,
+                               item_spring_target(&items[d]));
+        /* A page swap is not a user edit: the new rows start unmodified. */
+        if (snap) snap[d] = items[d].value;
+    }
+    /* Suffix: pages after this one, shifted by delta. */
+    for (uint32_t i = old_first + old_count; i < c->item_total; ++i) {
+        uint32_t d = (uint32_t)((int32_t)i + delta);
+        items[d] = c->items[i];
+        springs[d] = c->item_springs[i];
+        if (snap) snap[d] = c->snapshot[i];
+    }
+
+    /* Release only the slice that was actually replaced. */
+    for (uint32_t i = 0; i < old_count; ++i) item_free_fields(&c->items[old_first + i]);
+    free(c->items);
+    free(c->item_springs);
+    free(c->snapshot);
+    c->items = items;
+    c->item_springs = springs;
+    c->snapshot = snap;
+    if (!snap) c->snapshot_valid = 0;
+    c->item_total = new_total;
+
+    if (page->title) {
+        free((void *)c->pages[target_p].title);
+        c->pages[target_p].title = dup_str(page->title);
+    }
+    if (page->glyph) {
+        free((void *)c->pages[target_p].glyph);
+        c->pages[target_p].glyph = dup_str(page->glyph);
+    }
+    c->pages[target_p].item_count = new_count;
+
+    /* A closing overlay may have been captured from an item that no longer exists. */
+    if (c->overlay_closing_item >= 0) {
+        if (c->overlay_closing_item >= (int32_t)old_first &&
+            c->overlay_closing_item < (int32_t)(old_first + old_count)) {
+            c->overlay_closing = VELUM_OVERLAY_NONE;
+            c->overlay_closing_item = -1;
+            c->overlay_closing_action_idx = -1;
+        } else if (c->overlay_closing_item >= (int32_t)(old_first + old_count)) {
+            c->overlay_closing_item += delta;
+        }
+    }
+
+    if (on_this_page) {
+        /* An option list or a confirm built from a replaced row is stale by construction. */
+        if (c->overlay == VELUM_OVERLAY_LIST || c->overlay == VELUM_OVERLAY_CONFIRM) {
+            velum_overlay_close(c);
+            c->overlay_closing = VELUM_OVERLAY_NONE;
+            c->overlay_closing_item = -1;
+            c->overlay_action_idx = -1;
+            c->overlay_closing_action_idx = -1;
+            c->info_from_row = 0;
+        }
+        int32_t kept = page_focus_index_of(c, (uint32_t)target_p, keep_id);
+        if (kept >= 0) {
+            c->item = kept;
+        } else {
+            c->item = 0;
+            velum_clamp_focus(c);
+            /* The focused row is gone: start the page from the top rather than from a scroll
+             * offset that now belongs to different content. */
+            c->scroll_target = 0.0f;
+            velum_spring_snap(&c->scroll, 0.0f);
+            velum_spring_snap(&c->page_anim, 0.0f);
+            c->page_dir = 1;
+            velum_spring_set(&c->page_anim, 1.0f);
+        }
+        c->focus_valid = 0;
+        velum_sync_focus_spring(c, 1);
+        row_ticker_reset(c);
+        velum_scroll_gesture_end(c);
+        velum_press_clear(c);
+    }
+    free(keep_id);
+    c->chrome_dirty = 1;
+}
+
+/* Cheap per-row state: a disabled flag and a short right-hand badge. Never moves focus. */
+void velum_set_item_state(velum_context_t *c, const char *item_id, int32_t disabled,
+                          const char *right_badge) {
+    if (!c || !item_id) return;
+    const velum_item_t *found = velum_find_item(c, item_id, NULL, NULL);
+    if (!found) {
+        /* A button id is not an item id: a strip is patched through its own buttons, so the
+         * host can grey out one verb ("Disable all" with nothing enabled) without rebuilding
+         * the page it is drawing. */
+        if (!*item_id || disabled < 0) return;
+        for (uint32_t i = 0; i < c->item_total; ++i) {
+            velum_item_t *bar = &c->items[i];
+            if (bar->kind != VELUM_ITEM_ACTION_BAR || !bar->actions) continue;
+            uint32_t n = bar->action_count;
+            if (n > VELUM_ACTION_BAR_MAX) n = VELUM_ACTION_BAR_MAX;
+            for (uint32_t b = 0; b < n; ++b) {
+                velum_action_btn_t *btn = (velum_action_btn_t *)&bar->actions[b];
+                if (!btn->id || strcmp(btn->id, item_id) != 0) continue;
+                int32_t d = disabled ? 1 : 0;
+                if (btn->disabled == d) return;
+                btn->disabled = d;
+                /* A selection may not sit on a button that can no longer fire. */
+                if (d && bar->value.i == (int32_t)b) {
+                    int32_t next = action_bar_next(bar, -1, 1, n);
+                    if (next >= 0) bar->value.i = next;
+                    sync_item_spring(c, bar, 0);
+                }
+                c->chrome_dirty = 1;
+                return;
+            }
+        }
+        return;
+    }
+    velum_item_t *it = (velum_item_t *)found;
+    int32_t changed = 0;
+    if (disabled >= 0) {
+        int32_t d = disabled ? 1 : 0;
+        if (it->disabled != d) { it->disabled = d; changed = 1; }
+    }
+    if (right_badge) {
+        const char *cur = it->right_badge ? it->right_badge : "";
+        if (strcmp(cur, right_badge) != 0) {
+            char *copy = *right_badge ? dup_str(right_badge) : NULL;
+            if (copy || !*right_badge) {
+                free((void *)it->right_badge);
+                it->right_badge = copy;
+                changed = 1;
+            }
+        }
+    }
+    if (!changed) return;
+    /* Disabling the focused row does not move focus, but the pill and the ticker must agree. */
+    if (it == velum_focused_item(c)) {
+        velum_sync_focus_spring(c, 0);
+        row_ticker_reset(c);
+    }
+    c->chrome_dirty = 1;
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -932,6 +1405,8 @@ void velum_set_theme(velum_context_t *c, const velum_theme_t *theme) {
     c->overlay_sel_anim.zeta = c->theme.zeta_focus;
     c->overlay_page_anim.omega = c->theme.omega_focus;
     c->overlay_page_anim.zeta = c->theme.zeta_focus;
+    c->info_scroll.omega = c->theme.omega_scroll;
+    c->info_scroll.zeta = c->theme.zeta_scroll;
     c->scroll.omega = c->theme.omega_scroll; c->scroll.zeta = c->theme.zeta_scroll;
     c->scroll_band_s.omega = c->theme.omega_scroll_band;
     c->scroll_band_s.zeta = c->theme.zeta_scroll_band;
@@ -1008,7 +1483,11 @@ static const velum_api_t g_api = {
     velum_set_gamepad_type,
     velum_set_strings,
     velum_open_gamepad_test,
-    velum_set_gamepad_name
+    velum_set_gamepad_name,
+    velum_set_on_change,
+    velum_set_page,
+    velum_set_item_state,
+    velum_open_info_modal
 };
 
 VELUM_EXPORT const velum_api_t *velum_get_api(uint32_t version) {

@@ -150,24 +150,26 @@ One compilation unit each, all inside the single `libvelum`:
 | `velum_core.c` | context, schema copy, lifecycle, focus/value motion and the exported table | know draw commands, geometry or backend state |
 | `velum_input.c` | gamepad and pointer queues, root semantics, slider drag, touch/wheel scroll | re-derive geometry, or name a surface |
 | `velum_layout.c` | draw primitives, hit zones, paragraphs, panels, the two presets, hit testing | change page/focus/selection |
-| `velum_widgets.c` | the closed set `ROW`/`SWITCH`/`SEGMENTED`/`SLIDER`/`DROPDOWN`/`PAGED_LIST` paints | be extendable from the host |
+| `velum_widgets.c` | the closed set `ROW`/`SWITCH`/`SEGMENTED`/`SLIDER`/`DROPDOWN`/`PAGED_LIST`/`ACTION_BAR` paints | be extendable from the host |
 | `velum_overlay.c` | the option list, the confirm modal, the surface registry | know the root list's geometry |
 | `velum_padtest.c` | the controller test surface, start to finish | mutate the schema |
+| `velum_info.c` | the read-only scrollable info modal surface, start to finish | mutate the schema |
 | `velum_theme.c` | colors, text utilities, presets, `struct_size`-safe copies, chrome strings | know geometry |
 | `velum_spring.c` | the damped spring | invent a frame clock anywhere else |
 
 `src/velum_internal.h` is the shared state and the cross-module contracts;
 `src/velum_draw.h` is layout-private (draw list, zones, widgets, surfaces) and is included only
-by `velum_layout.c`, `velum_widgets.c`, `velum_overlay.c` and `velum_padtest.c`. Core and input
-therefore cannot emit a draw command, and layout cannot mutate state.
+by `velum_layout.c`, `velum_widgets.c`, `velum_overlay.c`, `velum_padtest.c` and
+`velum_info.c`. Core and input therefore cannot emit a draw command, and layout cannot mutate
+state.
 
 ### 8.1a Surfaces
 
 An overlay is not a schema item and not a widget: it is a surface that answers the same five
 questions through `velum_surface_ops_t` (`on_gamepad`, `on_pointer_*`, `on_pad_state`,
-`want_frame`, `hint_strings`, `layout`). `velum_overlay_ops(kind)` is the only place that maps
-an overlay kind to behavior, so `core`, `input` and `layout` never switch on a numeric overlay
-and adding a surface is one file plus one registry row. `captures_menu` says whether a surface
+`on_scroll`, `want_frame`, `hint_strings`, `layout`). `velum_overlay_ops(kind)` is the only place
+that maps an overlay kind to behavior, so `core`, `input` and `layout` never switch on a numeric
+overlay and adding a surface is one file plus one registry row. `captures_menu` says whether a surface
 owns the Menu button (the controller test does: showing every button is its whole job).
 
 Dependency order: layout depends on state, theme and a text-measure oracle — never on input
@@ -180,8 +182,8 @@ actions and is the only writer of page, focus and selection.
 - `velum_hit_test()` is a pure query over the zones of the last layout. It never changes page,
   focus, overlay selection or ticker state.
 - The layout registers each zone from the same rect it draws: row band, tab, switch pill,
-  segmented cell, stepper arrow/value/list-opener, slider track/knob, overlay row, pager arrow and
-  modal button.
+  segmented cell, stepper arrow/value/list-opener, slider track/knob, detail cue, action button,
+  overlay row, pager arrow, modal button and the info modal's Close button.
 - A zone carries its surface, part, raw item index, visible focus index, part-specific index and a
   priority. The active surface filters first (root vs overlay vs modal), so a root zone can never
   leak through a scrim; within a surface a sub-control beats its row.
@@ -206,7 +208,10 @@ contract; the stack is Phase 3, and no new manual restores should be added.
   menu).
 - Slider: DOWN on the track/knob starts a drag, MOVE sets the value (clamped and quantized by
   `step_f`), UP ends the drag without activating.
-- Scrolling only moves the root list; overlays and modals ignore it. Wheel and touch drags share
+- Scrolling only moves the root list; list overlays and the confirm modal ignore it. The info
+  modal is the one surface that consumes a wheel event, through `ops->on_scroll`: an active
+  surface is asked first, so a wheel over the modal never reaches the list underneath it.
+  Wheel and touch drags share
   the same clamped target and bounded band, and wheel travel accumulates so repeated notches
   reach the same limit as a drag. A touch drag follows the finger; both release the band to its
   own slow spring (`omega_scroll_band`/`zeta_scroll_band`). A wheel band is held while events
@@ -262,6 +267,25 @@ contract; the stack is Phase 3, and no new manual restores should be added.
 - Runtime chrome control is added by appending function pointers to `velum_api_t`
   (`set_gamepad_type`, `set_strings`, `open_gamepad_test`, `set_gamepad_name`), not by growing
   `velum_config_t`; `VELUM_API_VERSION` stays 1.
+- Dynamic pages are the same rule, appended after those four: `set_on_change` (a
+  `velum_change_fn` reported only for user-driven changes, never from `set_value`),
+  `set_page` (replace one page in place, keeping every other page's values and restart
+  baseline, restoring focus by id and dropping a stale option overlay), `set_item_state` (patch
+  one row's `disabled`/`right_badge` without touching focus) and `open_info_modal` (push the
+  read-only reading pane). `velum_item_t` grew `static_style` and `detail_text`; a host built
+  against the old header reads them as `VELUM_STATIC_SECTION` and `NULL`, which is the inert
+  pair. The theme grew `section_h`, `info_modal_w` and `info_modal_max_h`, and the strings grew
+  `hint_detail`, `hint_section`, `info_close` and `info_scroll_hint`; all seven are completed from
+  the defaults when a host leaves them zero, and both hint strings follow `gamepad_type` when
+  left NULL.
+- The action strip follows the same rule. `velum_item_t` then grew `actions` (an array of
+  `velum_action_btn_t`) and `action_count`; a host built against the older header reads them as
+  `NULL` and `0`, which is exactly "no strip", so an item that names `VELUM_ITEM_ACTION_BAR`
+  without declaring buttons degrades to an inert empty row instead of walking garbage. Each
+  button carries its own `struct_size`, copied through `velum_copy_struct`, so a host may append
+  fields to one button without upgrading the whole array. `VELUM_STATIC_SUMMARY` was appended to
+  `velum_static_style_t`, so an old host's `static_style` values keep their old meaning and a
+  summary only appears when a host asks for one.
 - The single full-featured library is a deliberate boundary: there are no build-time feature
   flags and no plugin ABI. A capability that a host does not use costs a few KB of text and zero
   frames while idle (`want_frame` is a spring check, not a timer), which is far cheaper than

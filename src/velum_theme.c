@@ -157,6 +157,9 @@ static void theme_common(velum_theme_t *t) {
     t->padtest_w = 560.0f;
     t->padtest_h = 396.0f;
     t->padtest_exit_hold = 1.0f;
+    t->info_modal_w = 480.0f;
+    t->info_modal_max_h = 420.0f;
+    t->section_h = 32.0f;
 
     t->bg_vignette = velum_color_srgb(0, 0, 0, 0.35f);
     t->hairline = velum_color_srgb(255, 255, 255, 0.11f);
@@ -252,6 +255,9 @@ void velum_theme_complete(velum_theme_t *t) {
     if (!(t->padtest_w > 0.0f)) t->padtest_w = d.padtest_w;
     if (!(t->padtest_h > 0.0f)) t->padtest_h = d.padtest_h;
     if (!(t->padtest_exit_hold > 0.0f)) t->padtest_exit_hold = d.padtest_exit_hold;
+    if (!(t->info_modal_w > 0.0f)) t->info_modal_w = d.info_modal_w;
+    if (!(t->info_modal_max_h > 0.0f)) t->info_modal_max_h = d.info_modal_max_h;
+    if (!(t->section_h > 0.0f)) t->section_h = d.section_h;
 
     t->struct_size = (uint32_t)sizeof *t;
 }
@@ -305,6 +311,10 @@ void velum_copy_strings(velum_strings_t *dst, const velum_strings_t *src, size_t
     VELUM_COPY_STR(padtest_close);
     VELUM_COPY_STR(padtest_hold_exit);
     VELUM_COPY_STR(padtest_hint);
+    VELUM_COPY_STR(hint_detail);
+    VELUM_COPY_STR(hint_section);
+    VELUM_COPY_STR(info_close);
+    VELUM_COPY_STR(info_scroll_hint);
 #undef VELUM_COPY_STR
 }
 
@@ -329,6 +339,10 @@ static const char *string_field(const velum_strings_t *s, velum_string_kind_t ki
         case VELUM_STR_PADTEST_CLOSE: return s->padtest_close;
         case VELUM_STR_PADTEST_HOLD_EXIT: return s->padtest_hold_exit;
         case VELUM_STR_PADTEST_HINT:  return s->padtest_hint;
+        case VELUM_STR_HINT_DETAIL:   return s->hint_detail;
+        case VELUM_STR_HINT_SECTION:  return s->hint_section;
+        case VELUM_STR_INFO_CLOSE:    return s->info_close;
+        case VELUM_STR_INFO_SCROLL:   return s->info_scroll_hint;
         case VELUM_STR_COUNT:         break;
     }
     return NULL;
@@ -379,6 +393,19 @@ const char *velum_type_string(velum_gamepad_type_t type, velum_string_kind_t kin
             }
         case VELUM_STR_HINT_PAGE:
             return "← / →  Page";
+        case VELUM_STR_HINT_DETAIL:
+            switch (type) {
+                case VELUM_GAMEPAD_XBOX:        return "Y  Details";
+                case VELUM_GAMEPAD_PLAYSTATION: return "△  Details";
+                case VELUM_GAMEPAD_SWITCH:      return "X  Details";
+                default:                        return "Y  Details";
+            }
+        case VELUM_STR_HINT_SECTION:
+            switch (type) {
+                case VELUM_GAMEPAD_XBOX:   return "LT / RT  Jump";
+                case VELUM_GAMEPAD_SWITCH: return "ZL / ZR  Jump";
+                default:                   return "L2 / R2  Jump";
+            }
         case VELUM_STR_PADTEST_HOLD_EXIT:
             switch (type) {
                 case VELUM_GAMEPAD_PLAYSTATION: return "Hold ○ to exit";
@@ -395,7 +422,8 @@ const char *velum_default_string(velum_string_kind_t kind) {
         "A  Select", "B  Back", "X  Reset", "L1 / R1  Category",
         "Cancel", "Confirm", "RESTART", "Settings", "Confirm",
         "Reset to default", "%d / %d", "← / →  Page",
-        "Controller Test", "Close", "Hold B to exit", "Press any button or move a stick"
+        "Controller Test", "Close", "Hold B to exit", "Press any button or move a stick",
+        "Y  Details", "L2 / R2  Jump", "Close", "↑ / ↓  Scroll"
     };
     return k_defaults[kind];
 }

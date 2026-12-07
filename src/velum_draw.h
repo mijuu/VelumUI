@@ -75,6 +75,11 @@ int32_t velum_paragraph_lines(velum_context_t *c, const char *s, float max_w, in
 int32_t velum_draw_paragraph(velum_context_t *c, float x, float y, float max_w, float line_h,
                              const char *s, int32_t tier, velum_color_t col,
                              int32_t max_lines);
+/* Same, for a scrolling viewport: every line is laid out but only the ones intersecting
+ * [0, view_h) after `- scroll_px` are emitted. Uncapped, so a long body scrolls. */
+int32_t velum_draw_paragraph_scrolled(velum_context_t *c, float x, float y, float max_w,
+                                      float line_h, const char *s, int32_t tier,
+                                      velum_color_t col, float scroll_px, float view_h);
 
 /* ------------------------------------------------------------------------------------------ */
 /* Widgets (velum_widgets.c): the closed set the schema can name                                */
@@ -96,5 +101,10 @@ void velum_paint_select_value(velum_context_t *c, const velum_layout_t *L,
                               int32_t disabled, int32_t focus_index);
 void velum_paint_slider(velum_context_t *c, const velum_item_t *it, int32_t focus,
                         float x, float y, float w, float h, const velum_theme_t *t, float s);
+/* A horizontal strip of 1-4 buttons. The strip is one focus stop: `value.i` picks the button and
+ * `velum_item_pos` glides the emphasis between them. Returns the height it painted. */
+float velum_paint_action_bar(velum_context_t *c, const velum_item_t *it, float x, float y,
+                             float w, const velum_theme_t *t, float s, int32_t focused,
+                             int32_t focus_index);
 
 #endif /* VELUM_DRAW_H */

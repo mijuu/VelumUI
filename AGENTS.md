@@ -11,9 +11,11 @@ Never add: text input/IME, on-screen virtual gamepads, FPS/HUD counters, layout 
 window management, animations timelines, or a general layout engine. If a request needs one of
 those, it belongs in the host, not here.
 
-The widget set is closed: `ROW`, `SWITCH`, `SEGMENTED`, `SLIDER`, `DROPDOWN`, `PAGED_LIST`, plus
-a `CONFIRM_MODAL`, a `TOAST`, and the read-only **controller test** surface
-(`open_gamepad_test`). Adding a seventh widget needs a design decision, not a commit.
+The widget set is closed: `ROW`, `SWITCH`, `SEGMENTED`, `SLIDER`, `DROPDOWN`, `PAGED_LIST`,
+`ACTION_BAR`, plus a `CONFIRM_MODAL`, a `TOAST`, and the read-only **controller test** surface
+(`open_gamepad_test`). `ACTION_BAR` was added with explicit user approval (a horizontal strip of
+1–4 verbs is the honest control for file-level actions); the set is therefore closed at **seven**
+widgets, and adding an eighth needs a design decision, not a commit.
 
 The controller test is a display, not an input device: hardware detection, family classification
 and the device name stay in the host, which pushes them with `set_gamepad_type` and

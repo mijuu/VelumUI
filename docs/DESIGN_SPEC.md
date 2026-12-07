@@ -16,12 +16,22 @@ one is a bug, not a style opinion.
 2. **Fixed state slots.** A state marker keeps a slot that is reserved from the measured text of
    the current language: the right edge of the label column for a badge, the right border gutter
    for a check. Content may truncate; the marker may not move with its content and may not
-   disappear for lack of space. Rows with the same control width share one marker column.
+   disappear for lack of space. Rows with the same control width share one marker column. A row
+   that carries a `detail_text` shows a detail cue **on its own label line**, `8 dp` after the
+   title: it is a shortcut legend, not a control, so it is never docked at the right edge beside
+   the widget. The cue is a rounded-square keycap (`radius 4 dp`, height `line_caption`) holding
+   only the key — a quiet `i` in that same square when the row is not focused, and the key
+   (`Y`, `X`, `△`) while the row is focused or while the detail it opened is on screen — with the
+   verb (`Details`) as borderless caption text beside it. Its focused width is reserved even at
+   rest, so a label's truncation point never moves when focus arrives. It is drawn even when the
+   row is disabled (reading is always allowed), and its touch target is the platform minimum,
+   anchored at the cue and stopped at the control column.
 3. **Options are never truncated.** A `SEGMENTED` control whose options do not fit their equal
    cells degrades to the list-backed stepper. Only labels and single values may ellipsise.
 4. **Paging is explicit.** Any surface with more than one page shows its position and the input
    that changes it: `‹ n / m ›` in the footer plus a `← / →` hint (`L2 / R2` also work). No bare
-   numbers.
+   numbers. A root page with sections, or one taller than its viewport, additionally advertises
+   `L2 / R2` as a jump; both hints appear only when the action would do something.
 5. **One visual grammar.** Pills mean every option is visible; `‹` / `›` mean "step to the
    previous / next option"; `▾` means "A opens the full list"; a check means "this is the
    current value"; `‹ n / m ›` means paging. A list-backed value is never edited blind: the
@@ -58,7 +68,32 @@ one is a bug, not a style opinion.
    closing, retargeting mid-flight and dropped frames all behave the same, and every spring and
    ticker parameter comes from `velum_theme_t`. The one other time-parameterised channel is the
    controller test's hold-to-exit bar (§8): its linear progress is bounded by `padtest_exit_hold`
-   and it exists only while the button is held.
+   and it exists only while the button is held. The info modal's body is not a spring: it is a
+   clipped reading pane whose offset is the `info_scroll` channel, so it settles and stops asking
+   for frames exactly like every other spring.
+13. **Static items are presentation, not a widget.** A `VELUM_ITEM_ROW` with `focusable == 0` draws
+   one of three bands: a section heading (`VELUM_STATIC_SECTION`), a read-only tip
+   (`VELUM_STATIC_NOTE`, tinted `warn` for `VELUM_STATIC_NOTE_WARN`), or a one-line metadata
+   summary (`VELUM_STATIC_SUMMARY`: `label` on the left, an `accent` pill on the right). A tip is
+   **not a box**: it is a 2 dp left bar (`accent` at 55%, or 2.5 dp `warn`) with the text inset
+   beside it, and the warning variant adds a `warn` tint at 9% instead of an outline. A bordered
+   panel reads as a control and a full-width tint reads as a selected row; neither is a tip.
+   A static item takes vertical space in the page, is revealed with the focused row below it, and
+   registers no hit zone: `Up`/`Down` step over it and a tap can never land on it. The widget set
+   stays closed at seven (§3b); a page that is mostly structure is still one declarative schema,
+   not a second layout engine.
+
+14. **A button strip is one focus stop, and its verbs are not values.**
+   `VELUM_ITEM_ACTION_BAR` holds 1–4 `velum_action_btn_t` buttons in one row. It is a single focus
+   stop; `Left`/`Right` move a cursor inside it, `A` fires the selected button, and the strip
+   never leaves its row. The cursor is `value.i` and it is **not** a setting: no path through a
+   strip calls `on_change`, and `X` is inert because there is nothing to reset. A disabled button
+   is skipped by `Left`/`Right` and never selected, but keeps its cell and its hit zone so the row
+   has no dead holes. Emphasis lives inside the button (accent/danger fill and a border that
+   thickens with the same progress) rather than in the root focus pill, which is suppressed for a
+   strip: a ring around the row would say the strip is a value being chosen. A button with a
+   `confirm_title` opens the same confirmation surface a `ROW` uses, on Cancel when destructive,
+   and the confirmation reports that button's own id.
 
 ## 1. Scale and grid
 
@@ -115,6 +150,8 @@ only the palette. Sizes are in dp and are multiplied by `ui_scale` at layout tim
 | `button_h` / `button_gap` | 44 / 12 dp | modal buttons |
 | `focus_pad_x` / `focus_pad_y` | 8 / 3 dp | focus pill inset around a row |
 | `badge_pad_x` | 14 dp | restart badge horizontal padding |
+| `section_h` | 32 dp | section heading band (grows for a wrapped note body) |
+| `info_modal_w` / `info_modal_max_h` | 480 / 420 dp | read-only info modal (clamped to the safe rect) |
 | `ticker_delay` | 0.7 s | dwell before a long focused value or overlay option scrolls |
 | `ticker_speed` | 32 dp/s | horizontal ticker speed |
 | `ticker_gap` | 24 dp | gap between ticker repeats |
@@ -134,7 +171,8 @@ verbatim. `ticker_delay`, `ticker_speed`, `ticker_gap`, `scroll_over`, `scroll_r
 `omega_modal` and `zeta_modal` were appended to `velum_theme_t`; hosts must recompile against the
 new header. `padtest_w`, `padtest_h` and `padtest_exit_hold` were appended later for the
 controller-test surface and follow the same rule: a zero value is filled from the built-in
-default.
+default. `section_h`, `info_modal_w` and `info_modal_max_h` were appended after that for static
+page structure and the detail modal, with the same rule.
 
 Derived chrome composes the tokens above; it adds no geometry fields:
 
@@ -145,6 +183,13 @@ Derived chrome composes the tokens above; it adds no geometry fields:
 | overlay pager | height `line_caption + 16 dp`; `‹`, counter, `›` separated by `8 dp`, centred; the first/last arrow is `text_disabled`, the rest `accent` |
 | list-backed value (`DROPDOWN`, `PAGED_LIST`, collapsed `SEGMENTED`) | `42%` column: `[‹ 16] [4] [value] [4] [› 16] [4] [▾ 16]`; value `type_body`, glyphs `type_title`; every slot is always reserved; `▾` is always visible (focused `accent`, unfocused `text_secondary`, disabled `text_disabled`); a focused row also shows `‹`/`›`, omitting a boundary arrow |
 | controller test | device pill: `surface_sunken` + 1 dp `accent` at 55% opacity, `accent` caption; Close: `surface_sunken` + 1 dp `hairline_strong`, `text_primary` body; hold bar: `surface_sunken` track + `accent` fill at `slider_track_h`, drawn **only while holding**; diagram: `surface_sunken` body with `surface_raised` controls that turn `accent` when active, stick wells with a `hairline` rest crosshair and an `accent` thumb on motion/click, `lt`/`rt` analog bars with a percentage read-out |
+| section header (`VELUM_STATIC_SECTION`) | height `section_h`; `text_secondary` caption baseline sitting on a 1 dp `hairline` rule at the band's bottom edge; no box, no background |
+| metadata summary (`VELUM_STATIC_SUMMARY`) | height `section_h`; `text_secondary` label centred on the band's left; optional `accent_soft` pill on the right at `radius` half its height, width `measure(badge) + badge_pad_x`, height `line_caption + 6 dp`, 1 dp `accent` at 50% border, `accent` caption; the label stops one `button_gap` before the pill |
+| static tip (`VELUM_STATIC_NOTE`, `VELUM_STATIC_NOTE_WARN`) | **no box.** Left bar 2 dp wide (`accent` at 55%) or 2.5 dp (`warn`), inset `row_gap` top and bottom, radius half the bar width; text starts `button_gap` to the right of the bar and stops `row_gap` from the column's right edge; optional heading (when both `label` and `subtitle` exist) in `text_primary` (`warn` for the warn form) above a `text_secondary` wrapped body capped at 6 lines; the warn form adds a `warn` tint at 9% behind the whole band, still with no outline; height never below `section_h` |
+| detail cue, unfocused | the label line, `8 dp` after the title: rounded square `line_caption` on a side, radius `4 dp` (never `h/2`); transparent fill; 1 dp `hairline_strong` border (`hairline` when disabled); `text_secondary` `i` at `type_caption` (`text_disabled` when disabled) |
+| detail cue, focused or its modal on screen | the same square becomes a keycap holding only the key: width `measure(key) + 8 dp` (never below the square), capped with its verb at 45% of the label column; `surface_sunken` fill, 1 dp `hairline_strong` border (`accent` while its modal is open, `hairline` when disabled), key in `text_primary` (`accent` while the modal is open); the verb follows `4 dp` later as borderless `text_secondary` caption (`accent` while the modal is open); vertically centred on the label's first line, and the row's detail modal keeps it lit behind the muted pill |
+| button strip (`VELUM_ITEM_ACTION_BAR`) | height `button_h`; `n` equal cells sharing the content width with `button_gap` between them; `radius_row` corners; one `VELUM_ZONE_ACTION_BTN` per cell at part priority. Rest (non-destructive): `surface_raised` fill, 1 dp `hairline_strong` border, `text_primary` label. Rest (destructive): `surface_sunken`/`danger` mix at 10%, `danger`-mixed border at 55%, `danger` label. Cursor proximity mixes toward `accent_soft` fill + `accent` border (or 24% `danger` fill + `danger` border) and thickens the border to 1.5 dp; the destructive label moves to `text_primary`. Disabled: `surface_sunken`, `hairline`, `text_disabled`, and it keeps its cell. Label tier is `type_body` for a single button and `type_caption` for two to four. No root focus pill is drawn for a strip |
+| info modal (`VELUM_OVERLAY_INFO`) | width `info_modal_w` clamped to the safe rect; height `clamp(header + body + footer, modal_h, info_modal_max_h)`; `pad_x` inner padding; title at `type_title` over a 1 dp `hairline` rule; body clipped to its own rect and scrolled (2 dp `accent` scrollbar, `hairline` track, only while overflowing); one centred Close button `pad_x * 6` wide, `accent_soft` fill + 1 dp `accent` border |
 
 `modal_h` is a *minimum*: the dialog grows when the wrapped confirm body would otherwise reach
 the button row, and is clamped to the safe rect. A theme cannot make a body collide with its own
@@ -165,6 +210,24 @@ Content strings — labels, subtitles, badges, option names —
 are never in this table; they are the host's schema. The controller-test fields and `hint_page`
 were appended to `velum_strings_t`, so a host must recompile against the new header; a config
 built from the old struct falls back to English chrome rather than reading past its end.
+
+Four more fields were appended after those, for the detail path and the section jump:
+
+| Field | Default | Family-aware |
+|---|---|---|
+| `hint_detail` | `Y  Details` | yes: `△  Details` on PlayStation, `X  Details` on Switch (the left face button) |
+| `hint_section` | `L2 / R2  Jump` | yes: `LT / RT  Jump` on Xbox, `ZL / ZR  Jump` on Switch |
+| `info_close` | `Close` | no |
+| `info_scroll_hint` | `↑ / ↓  Scroll` | no |
+
+`hint_detail` and `hint_section` follow `gamepad_type` when left NULL, so a host that only calls
+`set_gamepad_type` still gets the right glyph; an explicit string always wins over the family
+default. The hint bar shows `hint_detail` only while a focused row has a `detail_text`, and
+`hint_section` only while the page has sections or overflows its viewport, so neither hint ever
+claims an action that would do nothing. `hint_detail` is also the source of the focused row's own
+detail cue (§3b): the row splits it at the first run of whitespace and draws the key part as its
+keycap and the rest as the borderless verb, so the bar and the row always advertise the same key
+in the same words. A host that localizes only the verb therefore localizes both places at once.
 
 
 ## 3. Color (Console Obsidian — default)
@@ -433,10 +496,10 @@ same target activates, a drag or a target mismatch cancels. Hover is not impleme
 | `Left` / `Right` | adjust the focused item (`SWITCH` toggles, `SEGMENTED`/`DROPDOWN` step, `SLIDER` steps by `step_f`, `PAGED_LIST` pages) |
 | `A` | `ROW` with confirm → push modal; `ROW` without → fire action; `DROPDOWN`/`PAGED_LIST` → push overlay; a `SEGMENTED` row drawn as a stepper → push overlay; a full pill strip → no-op |
 | `B` | at root → request close; with a non-root page → no-op (there is no page stack in v1) |
-| `X` | focused item back to `default_val` if `has_default`; toast "Reset to default" |
-| `Y` | reserved (no-op in v1, must not steal focus) |
+| `X` | focused item back to `default_val` if `has_default`; toast "Reset to default". Inert on an `ACTION_BAR`: its cursor is not a value |
+| `Y` | open the read-only info modal for the focused row's `detail_text`, if it has one; a row with no detail text is a no-op. Works even when the row is `disabled`: reading never changes a value |
 | `L1` / `R1` | previous/next category, focus resets to first visible item |
-| `L2` / `R2` | page the focused `PAGED_LIST`, otherwise no-op |
+| `L2` / `R2` | on a sectioned page or an overflowing flat page: jump to the previous/next section's first row, or by one viewport of rows; both clamp at the ends and never wrap. On a flat page that fits, the old meaning survives: step/page the focused `PAGED_LIST` |
 | `Menu` | request close |
 
 Left-stick navigation is **not implemented**: `velum_gamepad_t` carries `lx/ly/rx/ry`, but the
@@ -453,7 +516,8 @@ design decision.
 | `SEGMENTED` | previous / next option, clamped at ends (no wraparound) | no-op as pills; push overlay when collapsed | emits `VELUM_SFX_TICK` per step |
 | `SLIDER` | −/+ `step_f`, clamped, `VELUM_SFX_TICK` on change | no-op | holding accelerates after 8 steps |
 | `DROPDOWN` | previous / next option while closed | push overlay | overlay captures all input |
-| `PAGED_LIST` | previous / next option while closed | push overlay | `L2`/`R2` page in place |
+| `PAGED_LIST` | previous / next option while closed | push overlay | `L2`/`R2` page in place, but only on a page that fits and has no sections: there the shoulders belong to the list jump (§8 root table) |
+| `ACTION_BAR` | move the cursor to the previous/next **enabled** button; a disabled one is skipped and the ends clamp | fire the selected button (confirm first if it has `confirm_title`) | never calls `on_change`; one focus stop; no root focus pill; `Y` still opens the row's own `detail_text` |
 
 A `SEGMENTED` row falls back to the stepper form when its options do not fit; that decision is
 made by the layout and reused by input, so the row never behaves differently from how it looks.
@@ -491,8 +555,11 @@ than its column dwells and then scrolls (§6); changing selection or page restar
 | open focus | **Cancel** when `confirm_destructive`, otherwise **Confirm** |
 
 The hint bar advertises only actions that work on the current surface: four slots at the root,
-select/back (plus `hint_page` when paged) in a list overlay, select/back in a modal, and the
-read-only hint plus the hold-to-exit hint in the controller test.
+plus two contextual slots that appear only when they would do something: `hint_detail` while the
+focused row has a `detail_text`, and `hint_section` while the page has sections or is taller than
+its viewport. In a list overlay it shows select/back (plus `hint_page` when paged), in a modal
+select/back, in the controller test the read-only hint plus the hold-to-exit hint, and in the info
+modal back plus `info_scroll_hint` when the body overflows.
 
 ### Controller test (pushed via `open_gamepad_test`)
 
@@ -521,6 +588,38 @@ changed pad state, a changed family or a changed device name each request exactl
 and a held `B` keeps the clock running until it fires or is released. Nothing is remapped,
 calibrated or rumbled — the surface only reports.
 
+### `INFO_MODAL` (pushed via `Y`, the detail cue, or `open_info_modal`)
+
+A read-only reading pane. It belongs to no schema item — the host supplies a title and a body, or
+points at a row's `detail_text` — so it holds no selection and owns no value. The menu stays open
+behind it, and dismissing it returns to the same row and scroll offset.
+
+| Input | Effect |
+|---|---|
+| `Up` / `Down` | scroll the body by 3 caption lines, with repeat; clamped at both ends |
+| `L2` / `R2` | scroll the body by 85% of the visible height; the same clamp |
+| `A` / `B` / `Y` | dismiss the surface, `VELUM_SFX_BACK`, menu stays `OPEN`; nothing else fires |
+| `Menu` | request close of the whole menu |
+| wheel / trackpad | scroll the body; the root list underneath never moves |
+| pointer: Close button | dismiss the surface, `VELUM_SFX_BACK` |
+| pointer: outside the modal | dismiss the surface, `VELUM_SFX_BACK` |
+| pointer: inside the body | inert — it is text, not a control |
+
+The surface asks for frames only while its `info_scroll` spring is moving, so an open modal that
+has been read to a stop costs **zero** frames. The copied title and body survive the closing fade
+and are released once it settles, and they are released immediately if the whole menu is closed
+from behind the modal — no glyph may vanish mid-fade and nothing may leak. An empty title falls
+back to `settings_title`; a call with neither a title nor a body is ignored, and so is a call on a
+closed or closing menu.
+
+When the modal was opened **from a root row** (`Y` or a cue tap) rather than by the host, the
+source row keeps its place: its focus pill is still drawn but muted (`accent_soft` at 55%, `accent`
+border at 45%) for as long as the surface is up, and its detail cue stays lit — the keycap keeps
+its `accent` border and the key and verb turn `accent` — so the row still names the key that
+opened it. The pill is decoration only — the root list stays non-interactive — so the pair reads as
+one gesture instead of an orphaned row behind a dimmed frame. A modal opened by the host has no
+source row and nothing behind it is highlighted.
+
 ### `TOAST`
 
 Non-modal. Never takes focus, never blocks input, never appears in the focus order. Duration is
@@ -537,14 +636,19 @@ Coordinates are display pixels. A press remembers `surface + part + item + index
 requires the UP to resolve to the same tuple. DOWN focuses the root row it hits; it never
 activates. A drag or a target mismatch cancels.
 
-| Event | Root | Overlay | Modal |
-|---|---|---|---|
-| DOWN | tab: record; row/control: record + focus; slider track/knob: focus, begin drag, set value | row: select; pager/blank: record | button: select; blank: record |
-| MOVE | slider drag updates the value (clamped, quantized by `step_f`); a vertical drag on the list scrolls it | ignored | ignored |
-| UP, same target | activate (below) | row: commit; pager: page | button: confirm / cancel |
-| UP, mismatched target | cancel | cancel | cancel |
-| UP outside (DOWN also outside) | close menu | close overlay, keep menu | close modal, keep menu |
-| SCROLL | move the root list | ignored | ignored |
+| Event | Root | Overlay | Modal | Info modal |
+|---|---|---|---|---|
+| DOWN | tab: record; row/control: record + focus; slider track/knob: focus, begin drag, set value | row: select; pager/blank: record | button: select; blank: record | Close: record; body/blank: record |
+| MOVE | slider drag updates the value (clamped, quantized by `step_f`); a vertical drag on the list scrolls it | ignored | ignored | ignored |
+| UP, same target | activate (below) | row: commit; pager: page | button: confirm / cancel | Close: dismiss, keep menu |
+| UP, mismatched target | cancel | cancel | cancel | cancel |
+| UP outside (DOWN also outside) | close menu | close overlay, keep menu | close modal, keep menu | dismiss, keep menu |
+| SCROLL | move the root list | ignored | ignored | scroll the body via `ops->on_scroll` |
+
+An active surface owns the wheel: while any overlay, modal or the info surface is on top, a
+`VELUM_POINTER_SCROLL` is routed to that surface's `on_scroll` and never reaches the root list. A
+list overlay and the confirmation modal declare no `on_scroll`, so the wheel is a no-op there; the
+info modal declares one and scrolls its body. The controller test is inert.
 
 In the controller test, only two pointer targets exist: the Close button pops the surface, and an
 outside tap pops it as well. Every other point inside the panel is inert, because the diagram is a
@@ -571,12 +675,14 @@ Root UP activation:
 | Part | Effect |
 |---|---|
 | tab | switch page, focus first row, scroll to top |
-| row label | the row's `A` semantics, except `SLIDER` is inert and a pill strip is Left/Right-only |
+| row label | the row's `A` semantics, except `SLIDER` is inert, a pill strip is Left/Right-only, and an `ACTION_BAR` label is inert (its buttons are the controls) |
 | switch pill | toggle |
 | segmented cell | select that option |
 | stepper left / right | step one option |
 | stepper value / list opener | open the overlay on the current value |
 | slider track / knob | nothing (DOWN/MOVE already set the value) |
+| action button | select it on DOWN, fire it on UP; a disabled button records but never fires |
+| detail cue (`i` / `[Y] Details`) | focus the row, then open the info modal, **even when the row is disabled** |
 
 Touch targets: tabs, rows, switch pills, overlay rows, pager arrows and modal buttons reach at
 least 44 dp. Segmented cells get 44 dp of height and keep their equal cell width. The dense
@@ -643,15 +749,27 @@ Chrome is measured in the current language, and only content is truncated:
   other options stay ellipsised; a fitting value never arms the ticker.
 - A single-option row draws only its value: there is nothing to step and nothing to open.
 
-A `confirm_body` is the only multi-line run. It is broken on spaces, and — because Chinese,
-Japanese and Korean have none — on every CJK codepoint boundary as well, honouring explicit `\n`.
-A body is clamped to 3 lines; the last line is handed to the single-line path, so it fills the
-column and ends in U+2026 when the text continues. The dialog grows to hold the lines it actually
-needs (§3b). A line is measured *before* it is committed, so no glyph ever overflows its column.
+Three surfaces wrap text. A `confirm_body` is broken on spaces, and — because Chinese, Japanese
+and Korean have none — on every CJK codepoint boundary as well, honouring explicit `\n`. A body is
+clamped to 3 lines; the last line is handed to the single-line path, so it fills the column and
+ends in U+2026 when the text continues. The dialog grows to hold the lines it actually needs
+(§3b).
 
-Wrapped lines are copied into a per-frame text arena on the context (8 KiB), not into per-command
-storage: a 588 px caption line in Cyrillic is ~290 bytes, and the backend walks the command list
-after layout returns.
+A static note wraps the same way and is clamped to 6 lines, because a note is a lead-in to the
+rows under it and must not push them off the page; its band grows with the lines it drew and
+never falls below `section_h`. A metadata summary is a single line and never wraps.
+
+The info modal's body is the one run that is not clamped: it wraps the same way but every line is
+drawn, clipped to the modal's body rect and scrolled through `info_scroll`, so a document of any
+length is readable. An explicit `\n\n` produces a real blank line rather than being swallowed —
+that is the only paragraph separator the library understands, and it applies to the wrapped
+single-paragraph paths too.
+
+A line is measured *before* it is committed, so no glyph ever overflows its column.
+
+Wrapped lines are copied into a per-frame text arena on the context (16 KiB), not into per-command
+storage: a 588 px caption line in Cyrillic is ~290 bytes, the backend walks the command list after
+layout returns, and a scrolled info body can contribute several dozen lines in one frame.
 
 Non-goals, deliberately: no shaping or bidi reordering (Arabic and Hebrew read in logical order,
 not visual), no pluralization, no numeric or date localization, and no IME or text input. The menu

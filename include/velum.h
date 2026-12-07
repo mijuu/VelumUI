@@ -127,6 +127,13 @@ typedef struct velum_theme_t {
      * button, so Back cannot pop it on a tap; a hold cannot be mistaken for game input. */
     float padtest_w, padtest_h;
     float padtest_exit_hold;                        /* seconds */
+
+    /* Read-only info modal and the static list item (appended: hosts must recompile).
+     * info_modal_w is the settled width; info_modal_max_h caps the box when a long body would
+     * otherwise reach the safe rect. section_h is the height of a non-focusable section header. */
+    float info_modal_w;
+    float info_modal_max_h;
+    float section_h;
 } velum_theme_t;
 
 /* ---------------------------------------------------------------------------------------------
@@ -139,8 +146,20 @@ typedef enum velum_item_kind_t {
     VELUM_ITEM_SEGMENTED  = 2,  /* a few inline choices */
     VELUM_ITEM_SLIDER     = 3,
     VELUM_ITEM_DROPDOWN   = 4,  /* many choices, in a pushed overlay */
-    VELUM_ITEM_PAGED_LIST = 5   /* many choices, paged, committed on open */
+    VELUM_ITEM_PAGED_LIST = 5,  /* many choices, paged, committed on open */
+    VELUM_ITEM_ACTION_BAR = 6   /* a horizontal strip of 1-4 action buttons */
 } velum_item_kind_t;
+
+/* How a non-focusable item (`focusable == 0`) is drawn. This is presentation, not behavior: a
+ * static item is never focused, never edited and never a hit target. It lets a host group a long
+ * dynamic list (imported cheats, mods, patches) with headings and read-only notes while the
+ * whole page stays one declarative schema. */
+typedef enum velum_static_style_t {
+    VELUM_STATIC_SECTION   = 0,  /* heading + hairline rule; `label` is the heading */
+    VELUM_STATIC_NOTE      = 1,  /* read-only tip, `accent` bar on the left; `subtitle` body */
+    VELUM_STATIC_NOTE_WARN = 2,  /* the same tip tinted `warn`: a risk or compatibility notice */
+    VELUM_STATIC_SUMMARY   = 3   /* one metadata line: `label` left, `right_badge` pill right */
+} velum_static_style_t;
 
 typedef enum velum_apply_mode_t {
     VELUM_APPLY_LIVE             = 0,
@@ -151,6 +170,19 @@ typedef struct velum_value_t {
     int32_t i;   /* SWITCH: 0/1 · SEGMENTED/DROPDOWN/PAGED_LIST: option index · SLIDER: scaled */
     float   f;   /* SLIDER: the value itself */
 } velum_value_t;
+
+/* One button inside a VELUM_ITEM_ACTION_BAR. A bar is a single focus stop: Left/Right move
+ * between its buttons, A fires the selected one, and the whole strip never leaves the row it
+ * sits on. Each button can carry its own confirmation. */
+typedef struct velum_action_btn_t {
+    uint32_t struct_size;
+    const char *id;            /* reported to on_action; also the key for set_item_state */
+    const char *label;
+    int32_t disabled;
+    int32_t destructive;       /* tints the button `danger` */
+    const char *confirm_title; /* non-NULL = confirm before on_action fires */
+    const char *confirm_body;
+} velum_action_btn_t;
 
 typedef struct velum_item_t {
     uint32_t struct_size;
@@ -184,6 +216,22 @@ typedef struct velum_item_t {
     const char *confirm_title;
     const char *confirm_body;
     int32_t confirm_destructive;
+
+    /* Presentation when `focusable == 0` (appended: hosts must recompile). Ignored on a focusable
+     * row. A static item draws its label as a heading and, for a note, its subtitle as a wrapped
+     * body; it registers no hit zone, so it can never take focus or a tap. */
+    velum_static_style_t static_style;
+
+    /* Optional long read-only explanation for a focusable row (appended: hosts must recompile).
+     * A non-empty string draws an info marker in the row, advertises the detail hint while the
+     * row is focused, and opens the read-only info modal on Y or a tap of the marker. */
+    const char *detail_text;
+
+    /* VELUM_ITEM_ACTION_BAR buttons (appended: hosts must recompile). The item owns the focus
+     * stop; `value.i` is the selected button index. `label` is optional and not drawn by the
+     * strip (use a static heading or summary above it). Ignored on every other kind. */
+    const velum_action_btn_t *actions;
+    uint32_t action_count;
 } velum_item_t;
 
 typedef struct velum_page_t {
@@ -215,7 +263,7 @@ enum {
     VELUM_BTN_A     = 1u << 4,   /* confirm */
     VELUM_BTN_B     = 1u << 5,   /* back */
     VELUM_BTN_X     = 1u << 6,   /* reset to default */
-    VELUM_BTN_Y     = 1u << 7,   /* reserved */
+    VELUM_BTN_Y     = 1u << 7,   /* details: open the focused row's detail_text if it has one */
     VELUM_BTN_L1    = 1u << 8,   /* previous category */
     VELUM_BTN_R1    = 1u << 9,   /* next category */
     VELUM_BTN_L2    = 1u << 10,  /* previous page in a PAGED_LIST */
@@ -280,6 +328,12 @@ typedef enum velum_sfx_t {
 
 /* A ROW's action fired (after any confirmation). `id` is the item's id. */
 typedef void (*velum_action_fn)(void *user, const char *item_id);
+
+/* User input changed a control's value. `id` and `value` describe the settled new state, and the
+ * schema already holds it, so a host that mirrors the value elsewhere does not need to read it
+ * back. Never fires from a host call to set_value(); only from a press, a step, a drag or a
+ * reset. The host may replace the page from inside the callback. */
+typedef void (*velum_change_fn)(void *user, const char *item_id, velum_value_t value);
 typedef void (*velum_sfx_fn)(void *user, velum_sfx_t cue);
 typedef void (*velum_close_fn)(void *user);   /* the menu finished closing; unfreeze the game */
 
@@ -312,6 +366,15 @@ typedef struct velum_strings_t {
     const char *padtest_close;      /* "Close" */
     const char *padtest_hold_exit;  /* "Hold B to exit" */
     const char *padtest_hint;       /* "Press any button or move a stick" */
+
+    /* Static items, the detail surface and long-list jumping (appended: hosts must recompile).
+     * `hint_detail` and `hint_section` follow the controller family when NULL, so a host that only
+     * sets `gamepad_type` gets the right glyph. `info_close` and `info_scroll_hint` belong to the
+     * read-only info modal. */
+    const char *hint_detail;        /* "Y  Details" */
+    const char *hint_section;       /* "L2 / R2  Jump" */
+    const char *info_close;         /* "Close" */
+    const char *info_scroll_hint;   /* "↑ / ↓  Scroll" */
 } velum_strings_t;
 
 /* ---------------------------------------------------------------------------------------------
@@ -455,6 +518,30 @@ typedef struct velum_api_t {
      * empty string falls back to the family name. The string is copied. Call from the render
      * thread, like set_theme. */
     void (*set_gamepad_name)(velum_context_t *ctx, const char *name);
+
+    /* Report every user-driven value change (appended: hosts must recompile). NULL detaches.
+     * Call from the render thread. */
+    void (*set_on_change)(velum_context_t *ctx, velum_change_fn on_change);
+
+    /* Replace one page in place, matched by `page_id` (append: hosts must recompile). Every other
+     * page keeps its items, its widget animation and its restart baseline. Values of items that
+     * survive (matched by id) are kept; the focus row is kept by id when it survives, dropped on
+     * a structural swap instead of stranding the cursor. Call from the render thread. */
+    void (*set_page)(velum_context_t *ctx, const char *page_id, const velum_page_t *page);
+
+    /* Patch one item's runtime state in place (appended: hosts must recompile): pass `disabled`
+     * -1 to leave it alone, and `right_badge` NULL to leave it alone (an empty string clears it).
+     * Cheaper than set_page and it never touches focus, so a host can update a "3 / 12 enabled"
+     * badge from on_change without rebuilding the page it is drawing. Call from the render thread. */
+    void (*set_item_state)(velum_context_t *ctx, const char *item_id, int32_t disabled,
+                           const char *right_badge);
+
+    /* Open the read-only info modal (appended: hosts must recompile). `body` is wrapped and
+     * scrolled; any of Up/Down, L2/R2, the wheel, A, B or the Close button dismisses it and the
+     * menu stays open. A closed or closing menu ignores the call. The strings are copied. Call
+     * from the render thread, like set_theme. */
+    void (*open_info_modal)(velum_context_t *ctx, const char *title, const char *body,
+                            int64_t now_ns);
 } velum_api_t;
 
 /* The only exported symbol needed for dlopen use. Returns NULL for an unknown version. */

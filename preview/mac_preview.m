@@ -168,12 +168,27 @@ static const char *g_long_labels = NULL;
 static int g_long_segmented = 0;    /* demo long SEGMENTED options that must collapse */
 static int g_edge = 0;              /* append the edge-case page (page index 5) */
 static int g_flat_background = -1;   /* -1 = procedural frame, 0..255 = flat grey */
+static int g_cheats_loaded = 0;      /* page 3 shows an imported file instead of the empty state */
+static int g_cheats_legacy = 0;      /* --paged: keep the old single PAGED_LIST page shape */
 static const char *T(str2 s) { return g_zh ? s.zh : s.en; }
 
-static velum_item_t g_items[6][8];
+static velum_item_t g_items[6][16];
 static velum_page_t g_pages[6];
 static velum_schema_t g_schema;
 static int g_item_n[6];
+
+/* Page 3 is replaced while the menu is open, so it owns two item sets of its own: an empty
+ * state and an imported one. `set_page` swaps between them without touching any other page. */
+static velum_item_t g_cheats_empty[4];
+static velum_item_t g_cheats_loaded_items[16];
+static int g_cheats_empty_n = 0;
+static int g_cheats_loaded_n = 0;
+/* A strip's buttons. The context copies every string and the array itself, so this storage only
+ * has to live across the set_schema / set_page call. */
+static velum_action_btn_t g_btn_empty[4];
+static velum_action_btn_t g_btn_toolbar[4];
+static velum_page_t g_page_cheats_empty;
+static velum_page_t g_page_cheats_loaded;
 
 static velum_item_t *add_item(int page, const char *id, str2 label, velum_item_kind_t kind) {
     velum_item_t *it = &g_items[page][g_item_n[page]++];
@@ -184,6 +199,246 @@ static velum_item_t *add_item(int page, const char *id, str2 label, velum_item_k
     it->kind = kind;
     it->focusable = 1;
     return it;
+}
+
+/* A non-focusable presentation item: a section heading, a note, or a warning note. */
+static velum_item_t *add_static(velum_item_t *arr, int *n, const char *id,
+                                const char *label, const char *subtitle,
+                                velum_static_style_t style) {
+    velum_item_t *it = &arr[(*n)++];
+    memset(it, 0, sizeof *it);
+    it->struct_size = (uint32_t)sizeof *it;
+    it->id = id;
+    it->label = label;
+    it->subtitle = subtitle;
+    it->kind = VELUM_ITEM_ROW;
+    it->focusable = 0;
+    it->static_style = style;
+    return it;
+}
+
+static velum_item_t *add_focusable(velum_item_t *arr, int *n, const char *id,
+                                   const char *label, velum_item_kind_t kind) {
+    velum_item_t *it = &arr[(*n)++];
+    memset(it, 0, sizeof *it);
+    it->struct_size = (uint32_t)sizeof *it;
+    it->id = id;
+    it->label = label;
+    it->kind = kind;
+    it->focusable = 1;
+    return it;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Page 3: cheats — the two live states
+ *
+ * The host owns everything about a cheat file: reading it, parsing sections and notes, deciding
+ * which codes exist and what they do. The library only draws what it is handed. So an import is
+ * a `set_page` call, not a schema swap: the other pages, the user's other edits and the focus
+ * row all survive it.
+ * ------------------------------------------------------------------------------------------- */
+
+#define CHEAT_TOTAL 6
+
+/* How many cheat switches are on. The host answers this from its own state; the library never
+ * inspects values to build chrome. */
+static int cheats_active_count(void) {
+    int n = 0;
+    for (int i = 0; i < g_cheats_loaded_n; ++i)
+        if (g_cheats_loaded_items[i].focusable && g_cheats_loaded_items[i].kind == VELUM_ITEM_SWITCH &&
+            g_cheats_loaded_items[i].value.i)
+            ++n;
+    return n;
+}
+
+/* One button strip, built into host-owned storage that outlives the call. The strip is a single
+ * focus row; the host still owns every verb's meaning. */
+static velum_item_t *add_action_bar(velum_item_t *arr, int *n, const char *id,
+                                   velum_action_btn_t *btns, uint32_t count) {
+    velum_item_t *it = &arr[(*n)++];
+    memset(it, 0, sizeof *it);
+    it->struct_size = (uint32_t)sizeof *it;
+    it->id = id;
+    it->kind = VELUM_ITEM_ACTION_BAR;
+    it->focusable = 1;
+    it->actions = btns;
+    it->action_count = count;
+    return it;
+}
+
+/* Fills one button descriptor. Every field is copied into the context, so this storage is only
+ * needed for the duration of the set_schema / set_page call. */
+static void set_btn(velum_action_btn_t *b, const char *id, const char *label) {
+    memset(b, 0, sizeof *b);
+    b->struct_size = (uint32_t)sizeof *b;
+    b->id = id;
+    b->label = label;
+}
+
+static void build_cheat_pages(void) {
+    memset(g_cheats_empty, 0, sizeof g_cheats_empty);
+    memset(g_cheats_loaded_items, 0, sizeof g_cheats_loaded_items);
+    g_cheats_empty_n = 0;
+    g_cheats_loaded_n = 0;
+    memset(g_btn_empty, 0, sizeof g_btn_empty);
+    memset(g_btn_toolbar, 0, sizeof g_btn_toolbar);
+
+    /* Empty state: one instruction tip and the import button. Everything else appears only once
+     * a file exists, so the page never advertises an action that cannot work. */
+    {
+        int *n = &g_cheats_empty_n;
+        add_static(g_cheats_empty, n, "c_empty_note",
+                   T(S("No cheat file loaded", "尚未导入金手指")),
+                   T(S("Import a .txt file exported by the cheat tool. Its sections, notes and "
+                       "individual codes will appear here.",
+                       "导入金手指工具导出的 .txt 文件。其中的分段、说明与逐条金手指会显示在这里。")),
+                   VELUM_STATIC_NOTE);
+        set_btn(&g_btn_empty[0], "c_import", T(S("Import Cheat File", "导入金手指文件")));
+        add_action_bar(g_cheats_empty, n, "c_empty_bar", g_btn_empty, 1);
+    }
+
+    /* Loaded state: the file's identity, the three file-level verbs, then the file's own
+     * structure. The count lives on the header line, not on a button, so the verbs stay verbs. */
+    {
+        int *n = &g_cheats_loaded_n;
+        velum_item_t *it = add_static(g_cheats_loaded_items, n, "c_file",
+                                      g_zh ? "海拉鲁_v1.2.1.txt" : "Hyrule_v1.2.1.txt",
+                                      NULL, VELUM_STATIC_SUMMARY);
+        it->right_badge = T(S("0 / 6 active", "已启用 0 / 6"));
+
+        set_btn(&g_btn_toolbar[0], "c_reimport", T(S("Re-import", "重新导入")));
+        set_btn(&g_btn_toolbar[1], "c_disable_all", T(S("Disable All", "全部禁用")));
+        set_btn(&g_btn_toolbar[2], "c_clear", T(S("Clear", "清除")));
+        g_btn_toolbar[2].destructive = 1;
+        g_btn_toolbar[2].confirm_title = T(S("Clear all cheats?", "清除所有金手指？"));
+        g_btn_toolbar[2].confirm_body =
+            T(S("The imported file and every code in it will be removed. This cannot be undone.",
+                "已导入的文件及其中的所有金手指都会被移除。此操作无法撤销。"));
+        add_action_bar(g_cheats_loaded_items, n, "c_toolbar", g_btn_toolbar, 3);
+
+        add_static(g_cheats_loaded_items, n, "c_sec_combat", T(S("Combat", "战斗与生命")), NULL,
+                   VELUM_STATIC_SECTION);
+        add_static(g_cheats_loaded_items, n, "c_combat_note", NULL,
+                   T(S("Toggles take effect immediately. Codes in this section do not touch save "
+                       "data.",
+                       "开关即时生效。本节金手指不会修改存档数据。")),
+                   VELUM_STATIC_NOTE);
+
+        it = add_focusable(g_cheats_loaded_items, n, "c_health",
+                           T(S("Infinite Health", "无限生命")), VELUM_ITEM_SWITCH);
+        it->subtitle = T(S("Health never drops below one heart.", "生命值不会低于一颗心。"));
+        it->value.i = 1; it->default_value.i = 0; it->has_default = 1;
+        it->detail_text = T(S(
+            "Keeps the health value pinned while the code is enabled.\n\n"
+            "Falls, drowning and scripted damage still trigger their animations; only the "
+            "value written to the health bar is clamped. Because the game never sees a "
+            "zero-health event, death-triggered story beats will not fire while this is on.\n\n"
+            "This matters more than it sounds. Several quest steps advance only when the "
+            "player is defeated, and a handful of shrines teach a mechanic by killing you. "
+            "Neither will happen with this code running, and the game gives no indication "
+            "that it is waiting.\n\n"
+            "Turn it off before a boss fight you want to lose, and before any quest whose "
+            "next step you have been unable to trigger. Toggling it takes effect on the next "
+            "damage event, so there is no need to reload a save.\n\n"
+            "The code does not touch the maximum health value, so heart containers and "
+            "temporary bonuses from food still apply normally. It also leaves the "
+            "depletion sound alone: you will still hear the warning at one heart, even "
+            "though the value can no longer fall further.\n\n"
+            "Compatibility: this code writes a single float every frame, so it cannot "
+            "conflict with anything that only reads health. It does conflict with codes "
+            "that set health to a fixed value on a timer, because the two overwrite each "
+            "other in an order you cannot control.\n\n"
+            "Performance: one float write per frame is not measurable. There is no hook, "
+            "no trampoline and no code patch, so frame pacing is unaffected.",
+            "启用期间生命值会被固定。\n\n"
+            "坠落、溺水与剧情伤害仍会播放相应动画，被限制的只是写入生命条的数值。"
+            "由于游戏不会收到生命归零的事件，与死亡相关的剧情触发在此项开启时不会发生。\n\n"
+            "这一点比听起来更重要。若干任务步骤只有在玩家被击败后才会推进，"
+            "还有几座神庙通过让玩家死亡来教学机制。此项开启时，这些都不会发生，"
+            "而游戏不会给出任何提示说明它在等待什么。\n\n"
+            "如果某场首领战你希望失败，或某个任务的下一步始终无法触发，请先关闭此项。"
+            "开关会在下一次受到伤害时立即生效，无需重新读取存档。\n\n"
+            "此项不会修改生命上限，因此心之容器与食物提供的临时加成仍然正常生效。"
+            "濒危提示音也保持原样：即使数值不再继续下降，你仍会在一颗心时听到警告。\n\n"
+            "兼容性：此项每帧只写入一个浮点数，因此不会与任何只读取生命值的金手指冲突。"
+            "但它会与那些按计时器把生命值设为固定值的金手指冲突，"
+            "因为两者会以无法控制的顺序互相覆盖。\n\n"
+            "性能：每帧一次浮点写入无法被测量。此项不使用钩子、不使用跳板，"
+            "也不修改任何代码段，因此不会影响帧生成节奏。"));
+
+        it = add_focusable(g_cheats_loaded_items, n, "c_stamina",
+                           T(S("Infinite Stamina", "无限耐力")), VELUM_ITEM_SWITCH);
+        it->subtitle = T(S("Sprint and climb without draining the wheel.",
+                           "奔跑与攀爬不再消耗耐力环。"));
+        it->value.i = 1; it->default_value.i = 0; it->has_default = 1;
+        it->detail_text = T(S(
+            "The stamina wheel stops draining while sprinting, climbing or swimming. It still "
+            "refills normally when you stop.\n\n"
+            "Paragliding time is governed by a separate value and is not affected.",
+            "奔跑、攀爬与游泳时耐力环不再消耗，停止后仍会正常恢复。\n\n"
+            "滑翔时间由另一个数值控制，不受此项影响。"));
+
+        it = add_focusable(g_cheats_loaded_items, n, "c_speed",
+                           T(S("Movement Speed", "移动速度")), VELUM_ITEM_SEGMENTED);
+        {
+            static const char *const speed_en[] = { "1x", "1.5x", "2x" };
+            static const char *const speed_zh[] = { "1 倍", "1.5 倍", "2 倍" };
+            it->options = g_zh ? speed_zh : speed_en;
+            it->option_count = 3; it->value.i = 1;
+            it->default_value.i = 0; it->has_default = 1;
+        }
+
+        add_static(g_cheats_loaded_items, n, "c_sec_world", T(S("Inventory & World", "物品与探索")),
+                   NULL, VELUM_STATIC_SECTION);
+        add_static(g_cheats_loaded_items, n, "c_world_note",
+                   T(S("One-shot codes", "一次性金手指")),
+                   T(S("These fire once and switch themselves off. They are the only codes in "
+                       "this file that write to save data.",
+                       "这些金手指只触发一次并自动关闭。它们是本文件中唯一会写入存档的金手指。")),
+                   VELUM_STATIC_NOTE_WARN);
+
+        it = add_focusable(g_cheats_loaded_items, n, "c_arrows",
+                           T(S("Refill Arrows", "补满箭矢")), VELUM_ITEM_ROW);
+        it->right_badge = T(S("one-shot", "一次性"));
+        it->detail_text = T(S(
+            "Sets every arrow type to 999 once, then disables itself.\n\n"
+            "This writes to the save file. If you keep more than 999 of a type the surplus is "
+            "left alone.",
+            "将每种箭矢一次性设为 999，随后自动关闭。\n\n"
+            "此项会写入存档。若某种箭矢原本超过 999，多出的部分会保留。"));
+
+        it = add_focusable(g_cheats_loaded_items, n, "c_rupees",
+                           T(S("Max Rupees", "卢比上限")), VELUM_ITEM_SWITCH);
+        it->value.i = 0; it->default_value.i = 0; it->has_default = 1;
+        it->detail_text = T(S(
+            "Holds the rupee count at its maximum while enabled. Purchases still deduct from "
+            "the wallet before the value is restored, so shopkeepers behave normally.",
+            "启用期间卢比数量保持在上限。购买时仍会先扣除后再恢复，因此商店行为不受影响。"));
+
+        it = add_focusable(g_cheats_loaded_items, n, "c_weather",
+                           T(S("Clear Weather", "晴天")), VELUM_ITEM_SWITCH);
+        it->value.i = 0; it->default_value.i = 0; it->has_default = 1;
+        it->detail_text = T(S(
+            "Forces clear weather in the current region. Rain is suppressed, not removed: the "
+            "moment you disable this the region's own weather schedule resumes.",
+            "强制当前地区为晴天。降雨只是被抑制而非移除：关闭此项后，该地区原本的天气周期会立即恢复。"));
+    }
+
+    /* The page descriptors. `title` and `glyph` are the tab's own labels, so they stay in both
+     * states; only the body changes. */
+    g_page_cheats_empty.struct_size = (uint32_t)sizeof g_page_cheats_empty;
+    g_page_cheats_empty.id = "cheats";
+    g_page_cheats_empty.title = T(S("Cheats", "金手指"));
+    g_page_cheats_empty.glyph = "✦";
+    g_page_cheats_empty.items = g_cheats_empty;
+    g_page_cheats_empty.item_count = (uint32_t)g_cheats_empty_n;
+
+    g_page_cheats_loaded.struct_size = (uint32_t)sizeof g_page_cheats_loaded;
+    g_page_cheats_loaded.id = "cheats";
+    g_page_cheats_loaded.title = T(S("Cheats", "金手指"));
+    g_page_cheats_loaded.glyph = "✦";
+    g_page_cheats_loaded.items = g_cheats_loaded_items;
+    g_page_cheats_loaded.item_count = (uint32_t)g_cheats_loaded_n;
 }
 
 static void build_schema(void) {
@@ -264,20 +519,31 @@ static void build_schema(void) {
         it = add_item(2, "pad_test", S("Controller Test", "手柄测试"), VELUM_ITEM_ROW);
     }
 
-    /* Page 3: Cheats */
-    {
-        velum_item_t *it;
-        it = add_item(3, "cheat", S("Active Cheat", "当前金手指"), VELUM_ITEM_PAGED_LIST);
+    /* Page 3: Cheats. Built from its own two item sets; `g_pages[3]` points at whichever state
+     * is live. `--paged` keeps the old single-list shape for the paged-list snapshot. */
+    build_cheat_pages();
+    g_pages[3].struct_size = (uint32_t)sizeof g_pages[3];
+    g_pages[3].id = "cheats";
+    g_pages[3].title = T(S("Cheats", "金手指"));
+    g_pages[3].glyph = "✦";
+    if (g_cheats_legacy) {
+        velum_item_t *it = &g_items[3][g_item_n[3]++];
+        memset(it, 0, sizeof *it);
+        it->struct_size = (uint32_t)sizeof *it;
+        it->id = "cheat";
+        it->label = T(S("Active Cheat", "当前金手指"));
+        it->kind = VELUM_ITEM_PAGED_LIST;
+        it->focusable = 1;
         it->options = k_cheats; it->option_count = 5; it->value.i = 0;
         it->page_size = 3;
-
-        it = add_item(3, "import", S("Import Cheat File", "导入金手指文件"), VELUM_ITEM_ROW);
-        it->right_badge = ".txt";
-
-        it = add_item(3, "clear", S("Clear All Cheats", "清除所有金手指"), VELUM_ITEM_ROW);
-        it->confirm_title = T(S("Clear all cheats?", "清除所有金手指？"));
-        it->confirm_body = T(S("This cannot be undone.", "此操作无法撤销。"));
-        it->confirm_destructive = 1;
+        g_pages[3].items = g_items[3];
+        g_pages[3].item_count = (uint32_t)g_item_n[3];
+    } else if (g_cheats_loaded) {
+        g_pages[3].items = g_cheats_loaded_items;
+        g_pages[3].item_count = (uint32_t)g_cheats_loaded_n;
+    } else {
+        g_pages[3].items = g_cheats_empty;
+        g_pages[3].item_count = (uint32_t)g_cheats_empty_n;
     }
 
     /* Page 4: System */
@@ -364,6 +630,7 @@ static void build_schema(void) {
 
     int pages = g_edge ? 6 : 5;
     for (int p = 0; p < pages; ++p) {
+        if (p == 3) continue;    /* page 3 owns its own item sets (empty / loaded / legacy) */
         g_pages[p].struct_size = (uint32_t)sizeof g_pages[p];
         g_pages[p].id = titles[p].en;
         g_pages[p].title = g_zh ? titles[p].zh : titles[p].en;
@@ -471,6 +738,10 @@ typedef struct {
     int pad_debug;
     int pad_test;           /* open the controller test surface */
     int pad_test_hold;      /* ... with the hold-to-exit progress part-way through */
+    int cheats_empty;       /* page 3 in its "no file yet" state */
+    int cheats_loaded;      /* page 3 with a file imported */
+    int cheats_detail;      /* loaded, focused on a row with a detail text, info modal open */
+    int cheats_jump;        /* loaded, then one R2 section jump */
     int w, h;
 } opts_t;
 
@@ -552,6 +823,11 @@ static void compose_strings(int zh, int de, velum_gamepad_type_t type, velum_str
         s->padtest_hint = "按任意键或推动摇杆";
         s->padtest_hold_exit = idx == 2 ? "按住 ○ 退出"
                              : idx == 3 ? "按住 A 退出" : "按住 B 退出";
+        s->hint_detail = idx == 2 ? "△  说明" : idx == 3 ? "X  说明" : "Y  说明";
+        s->hint_section = idx == 3 ? "ZL / ZR  跳转"
+                        : idx == 1 ? "LT / RT  跳转" : "L2 / R2  跳转";
+        s->info_close = "关闭";
+        s->info_scroll_hint = "↑ / ↓  滚动";
     } else if (de) {
         s->hint_select = k_hints_de[idx][0];
         s->hint_back = k_hints_de[idx][1];
@@ -569,6 +845,11 @@ static void compose_strings(int zh, int de, velum_gamepad_type_t type, velum_str
         s->padtest_hold_exit = idx == 2 ? "○  halten zum Verlassen"
                              : idx == 3 ? "A  halten zum Verlassen"
                                         : "B  halten zum Verlassen";
+        s->hint_detail = idx == 2 ? "△  Details" : idx == 3 ? "X  Details" : "Y  Details";
+        s->hint_section = idx == 3 ? "ZL / ZR  Springen"
+                        : idx == 1 ? "LT / RT  Springen" : "L2 / R2  Springen";
+        s->info_close = "Schließen";
+        s->info_scroll_hint = "↑ / ↓  Scrollen";
     }
 }
 
@@ -627,6 +908,112 @@ static void set_value_i(const velum_api_t *api, velum_context_t *ui, const char 
     memset(&val, 0, sizeof val);
     val.i = v;
     api->set_value(ui, id, &val);
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * The cheat file, as the host models it
+ *
+ * This is the split the whole design rests on: the host parses the file, knows which codes exist
+ * and what they do, and decides what a change means. The library is told the shape and the
+ * counts; it never parses anything and never reads a value to build its own chrome.
+ * ------------------------------------------------------------------------------------------- */
+
+static char g_cheat_badge[32];      /* the live "已启用 N / 6" badge, rebuilt on every change */
+static int g_cheat_active_n = 0;
+
+/* The one context and api table the host holds. Declared here because the host-side change
+ * handler and the cheat actions both need them; the interactive section below owns the rest. */
+static velum_context_t *g_ui;
+static const velum_api_t *g_api;
+
+/* Refresh the two pieces of chrome that depend on how many codes are on. Both are cheap,
+ * id-less writes: an existing row changes its badge and its disabled flag, nothing else moves. */
+static void cheats_refresh(const velum_api_t *api, velum_context_t *ui) {
+    if (!api || !ui) return;
+    g_cheat_active_n = cheats_active_count();
+    snprintf(g_cheat_badge, sizeof g_cheat_badge,
+             g_zh ? "已启用 %d / %d" : "%d / %d active", g_cheat_active_n, CHEAT_TOTAL);
+    /* The count belongs to the file, so it lives on the file's own line. */
+    api->set_item_state(ui, "c_file", -1, g_cheat_badge);
+    /* Nothing to disable once every code is already off. */
+    api->set_item_state(ui, "c_disable_all", g_cheat_active_n == 0 ? 1 : 0, NULL);
+}
+
+/* A value the user changed in the library. The host owns what happens next: here it only keeps
+ * the counts honest. A real host would write the flag into the game's memory. */
+static void preview_on_change(void *user, const char *item_id, velum_value_t value) {
+    if (!user) return;
+    velum_context_t *ctx = *(velum_context_t **)user;
+    if (!ctx) return;
+    /* The library reports; the host decides. Mirroring the value into the host's own model is
+     * what a real host would do before writing it into the game. */
+    if (item_id) {
+        for (int i = 0; i < g_cheats_loaded_n; ++i) {
+            velum_item_t *it = &g_cheats_loaded_items[i];
+            if (it->id && !strcmp(it->id, item_id)) { it->value = value; break; }
+        }
+    }
+    cheats_refresh(g_api, ctx);
+}
+
+/* Page-level actions. Each one is a `set_page`, so the other pages, their edited values and the
+ * focus row all survive: importing a file is not a reason to throw the menu away. */
+static void cheats_action(const velum_api_t *api, velum_context_t *ui, int64_t *now,
+                          const char *id) {
+    if (!api || !ui || !id) return;
+    if (!strcmp(id, "c_import") || !strcmp(id, "c_reimport")) {
+        api->set_page(ui, "cheats", &g_page_cheats_loaded);
+        cheats_refresh(api, ui);
+        api->post_toast(ui, g_zh ? "已导入金手指文件：6 条" : "Cheat file imported: 6 codes",
+                        0, 3000);
+    } else if (!strcmp(id, "c_disable_all")) {
+        for (int i = 0; i < g_cheats_loaded_n; ++i) {
+            velum_item_t *it = &g_cheats_loaded_items[i];
+            if (!it->focusable || it->kind != VELUM_ITEM_SWITCH) continue;
+            it->value.i = 0;
+            set_value_i(api, ui, it->id, 0);
+        }
+        cheats_refresh(api, ui);
+        api->post_toast(ui, g_zh ? "已禁用全部金手指" : "All cheats disabled", 0, 2200);
+    } else if (!strcmp(id, "c_clear")) {
+        for (int i = 0; i < g_cheats_loaded_n; ++i) {
+            velum_item_t *it = &g_cheats_loaded_items[i];
+            if (it->focusable && it->kind == VELUM_ITEM_SWITCH) { it->value.i = 0; it->default_value.i = 0; }
+        }
+        api->set_page(ui, "cheats", &g_page_cheats_empty);
+        api->post_toast(ui, g_zh ? "已清除所有金手指" : "All cheats cleared", 1, 2600);
+    } else if (!strcmp(id, "c_arrows")) {
+        /* A one-shot code: it fires and switches itself back off. */
+        set_value_i(api, ui, "c_arrows", 0);
+        api->post_toast(ui, g_zh ? "补满箭矢：已生效" : "Refill Arrows applied", 0, 2200);
+    }
+    (void)now;
+}
+
+/* Puts an open context on page 3 in one of the cheat states. Shared by the headless
+ * snapshotter and the interactive window. */
+static void run_cheats_scene(const velum_api_t *api, velum_context_t *ui, int64_t *now,
+                             int loaded, int focus_row, int open_detail, int jump) {
+    press_n(api, ui, now, VELUM_BTN_R1, 3);    /* page index 3: Cheats */
+    settle_frames(api, ui, now, 20);
+    if (loaded) {
+        api->set_page(ui, "cheats", &g_page_cheats_loaded);
+        cheats_refresh(api, ui);
+        settle_frames(api, ui, now, 20);
+    }
+    if (jump) {
+        /* Two jumps: past the first section, so the snapshot shows the second one. */
+        press_n(api, ui, now, VELUM_BTN_R2, 2);
+        settle_frames(api, ui, now, 60);
+    }
+    if (focus_row > 0) {
+        press_n(api, ui, now, VELUM_BTN_DOWN, focus_row);
+        settle_frames(api, ui, now, 30);
+    }
+    if (open_detail) {
+        press_btn(api, ui, now, VELUM_BTN_Y);
+        settle_frames(api, ui, now, 75);
+    }
 }
 
 /* Headless edge cases. Each navigates to the Edge page (index 5), focuses a row, optionally
@@ -701,6 +1088,8 @@ static int run_headless(const opts_t *o) {
         if (o->long_labels) g_long_labels = "Bildwiederholungsrate und vertikale Synchronisation";
         g_long_segmented = o->long_segmented;
         g_edge = (o->edge || o->case_name != NULL) ? 1 : 0;
+        g_cheats_legacy = o->paged ? 1 : 0;
+        g_cheats_loaded = (o->cheats_loaded || o->cheats_detail || o->cheats_jump) ? 1 : 0;
         build_schema();
 
         velum_config_t cfg;
@@ -723,6 +1112,8 @@ static int run_headless(const opts_t *o) {
         if (!ui) { fprintf(stderr, "velum preview: context creation failed\n"); return 1; }
         apply_chrome(api, ui, o->zh, o->long_labels, label_type);
         api->set_schema(ui, &g_schema);
+        /* The host answers value changes; the library only reports them. */
+        api->set_on_change(ui, preview_on_change);
 
         int W = o->w, H = o->h;
 
@@ -746,7 +1137,13 @@ static int run_headless(const opts_t *o) {
             (void)api->want_frame(ui, now);
         }
 
-        if (o->modal) {
+        if (o->cheats_empty || o->cheats_loaded || o->cheats_detail || o->cheats_jump) {
+            /* Row 1 is "Infinite Health", which carries the long detail text; the jump scene
+             * lands on the first row of the second section ("Refill Arrows"). */
+            run_cheats_scene(api, ui, &now, o->cheats_loaded || o->cheats_detail || o->cheats_jump,
+                             (o->cheats_loaded || o->cheats_detail) ? 1 : 0,
+                             o->cheats_detail, o->cheats_jump);
+        } else if (o->modal) {
             /* Page 0 -> 4 (System), then row 0 -> 1 (Reset All Settings), then open it. */
             press_btn(api, ui, &now, VELUM_BTN_L1);
             press_btn(api, ui, &now, VELUM_BTN_DOWN);
@@ -827,8 +1224,11 @@ static int run_headless(const opts_t *o) {
         f.backdrop_revision = 1;
         f.be.mtl.backdrop_texture = (void *)game;
 
-        /* Two passes: the first warms the glyph atlas and blur cache, the second is the snapshot. */
+        /* Two passes: the first warms the glyph atlas and blur cache, the second is the snapshot.
+         * The cheat jump scene is settled again between them, so a section glide is not caught
+         * mid-flight in the pass that is actually written out. */
         for (int pass = 0; pass < 2; ++pass) {
+            if (pass == 1 && o->cheats_jump) settle_frames(api, ui, &now, 90);
             id<MTLCommandBuffer> cb = [q commandBuffer];
             f.be.mtl.cmd_buffer = (void *)cb;
             f.be.mtl.target_texture = (void *)target;
@@ -858,8 +1258,6 @@ static int run_headless(const opts_t *o) {
 @interface VelumApp : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @end
 
-static velum_context_t *g_ui;
-static const velum_api_t *g_api;
 static id<MTLDevice> g_dev;
 static int g_theme_flip = 0;
 static int g_layout_flip = 0;
@@ -918,10 +1316,13 @@ static void submit_input(void) {
  * so the callback never holds a stale context. */
 static void preview_on_action(void *user, const char *item_id) {
     if (!user || !item_id) return;
-    if (strcmp(item_id, "pad_test") != 0) return;
     velum_context_t *ctx = *(velum_context_t **)user;
     if (!ctx) return;
-    g_api->open_gamepad_test(ctx, g_now);
+    if (!strcmp(item_id, "pad_test")) {
+        g_api->open_gamepad_test(ctx, g_now);
+        return;
+    }
+    cheats_action(g_api, ctx, &g_now, item_id);
 }
 
 static void sync_layer_size(void) {
@@ -1320,6 +1721,7 @@ static void pad_poll(void) {
             cfg.user = &g_ui;
             g_ui = g_api->create(&cfg);
             g_api->set_schema(g_ui, &g_schema);
+            g_api->set_on_change(g_ui, preview_on_change);
             apply_interactive_chrome();   /* the new context starts at GENERIC with no strings */
             g_api->open(g_ui, g_now);
             return;
@@ -1438,6 +1840,7 @@ static void pad_poll(void) {
     g_api = velum_get_api(VELUM_API_VERSION);
     g_ui = g_api->create(&cfg);
     g_api->set_schema(g_ui, &g_schema);
+    g_api->set_on_change(g_ui, preview_on_change);
     apply_interactive_chrome();
 
     g_now = 1000000000ll;
@@ -1595,7 +1998,11 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--srgb") && i + 1 < argc) o.srgb = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--modal")) o.modal = 1;
         else if (!strcmp(argv[i], "--dropdown")) o.dropdown = 1;
-        else if (!strcmp(argv[i], "--paged")) o.paged = 1;
+        else if (!strcmp(argv[i], "--paged")) { o.paged = 1; g_cheats_legacy = 1; }
+        else if (!strcmp(argv[i], "--cheats-empty")) o.cheats_empty = 1;
+        else if (!strcmp(argv[i], "--cheats-loaded")) o.cheats_loaded = 1;
+        else if (!strcmp(argv[i], "--cheats-detail")) o.cheats_detail = 1;
+        else if (!strcmp(argv[i], "--cheats-jump")) o.cheats_jump = 1;
         else if (!strcmp(argv[i], "--changed")) o.changed = 1;
         else if (!strcmp(argv[i], "--stepper")) o.stepper = 1;
         else if (!strcmp(argv[i], "--stepper-last")) o.stepper_last = 1;
@@ -1624,6 +2031,8 @@ int main(int argc, char **argv) {
                    "options: --preset drawer|card --theme obsidian|slate --lang en|zh "
                    "--srgb 0|1 --modal --dropdown --paged --changed --stepper "
                    "--stepper-last --long-segmented --toast --long --size WxH\n"
+                   "  --cheats-empty | --cheats-loaded | --cheats-detail | --cheats-jump"
+                   "  page 3's cheat-file states\n"
                    "  --pad-type auto|generic|xbox|playstation|switch  hint labels only\n"
                    "  --pad-debug print controller connection, buttons, triggers and sticks\n"
                    "  --pad-test  open the controller test surface "

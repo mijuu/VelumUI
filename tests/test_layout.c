@@ -100,6 +100,12 @@ static const velum_cmd_t *panel_cmd(const velum_context_t *c) {
     return NULL;
 }
 
+static const velum_cmd_t *backdrop_cmd(const velum_context_t *c) {
+    for (int32_t i = 0; i < c->cmd_n; ++i)
+        if (c->cmds[i].kind == VELUM_CMD_BACKDROP) return &c->cmds[i];
+    return NULL;
+}
+
 static void test_layout_and_hit(void) {
     velum_context_t *c = make_ctx(VELUM_LAYOUT_CARD_CENTER);
     API()->set_schema(c, &g_schema);
@@ -904,6 +910,58 @@ static void test_theme_literal_zero(void) {
     API()->destroy(c);
 }
 
+/* The theme scales the backdrop's sharp/blur mix. 1.0 is the historical fully softened frame,
+ * and 0 is a sharp frozen frame only when the theme opts into a literal zero. */
+static void test_backdrop_blur_token(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+
+    render_null(c, 1920, 1080);
+    const velum_cmd_t *bd = backdrop_cmd(c);
+    CHECK(bd != NULL, "the open menu must emit a backdrop command");
+    if (bd)
+        CHECK(fabsf(bd->glass - 1.0f) < 1e-6f,
+              "the default backdrop is fully soft, got %.3f", bd->glass);
+
+    velum_theme_t t;
+    velum_theme_builtin(&t, VELUM_THEME_CONSOLE_OBSIDIAN);
+    t.backdrop_blur = 0.5f;
+    API()->set_theme(c, &t);
+    render_null(c, 1920, 1080);
+    bd = backdrop_cmd(c);
+    if (bd)
+        CHECK(fabsf(bd->glass - 0.5f) < 1e-6f,
+              "half softness must reach the backdrop, got %.3f", bd->glass);
+
+    /* 0 is a real value only on request; otherwise it completes to the historical 1.0. */
+    t.backdrop_blur = 0.0f;
+    API()->set_theme(c, &t);
+    CHECK(fabsf(c->theme.backdrop_blur - 1.0f) < 1e-6f,
+          "an unflagged 0 must complete to 1.0, got %.3f", c->theme.backdrop_blur);
+    render_null(c, 1920, 1080);
+    bd = backdrop_cmd(c);
+    if (bd) CHECK(fabsf(bd->glass - 1.0f) < 1e-6f, "the completed default stays fully soft");
+
+    t.flags = VELUM_THEME_LITERAL_BACKDROP;
+    API()->set_theme(c, &t);
+    CHECK(c->theme.backdrop_blur == 0.0f,
+          "the flagged 0 must survive completion, got %.3f", c->theme.backdrop_blur);
+    render_null(c, 1920, 1080);
+    bd = backdrop_cmd(c);
+    if (bd) CHECK(bd->glass == 0.0f, "a sharp backdrop must reach the draw list, got %.3f", bd->glass);
+
+    /* Out of range: a host that passes 2.0 gets the historical maximum, not a double mix. */
+    t.flags = 0;
+    t.backdrop_blur = 2.0f;
+    velum_theme_complete(&t);
+    CHECK(t.backdrop_blur == 1.0f,
+          "backdrop softness is clamped to 1.0, got %.3f", t.backdrop_blur);
+
+    API()->destroy(c);
+}
+
 /* set_theme swaps the palette live without resetting the session. */
 static void test_set_theme_preserves_state(void) {
     velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
@@ -1136,6 +1194,7 @@ void run_suite_layout(void) {
     test_user_scale();
     test_theme_completion();
     test_theme_literal_zero();
+    test_backdrop_blur_token();
     test_set_theme_preserves_state();
     test_parchment_theme_and_surface_tokens();
     test_large_page_viewport_culling();

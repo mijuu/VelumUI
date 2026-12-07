@@ -975,13 +975,15 @@ void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi) {
 
     if (show_menu) {
         /* The backdrop command first: dim, vignette and the blurred frame. All three ramp with the
-         * panel, so the frozen frame is not dimmed a frame before the panel exists. */
+         * panel, so the frozen frame is not dimmed a frame before the panel exists. `glass` ramps
+         * the mix between the sharp frozen frame and its cached blur; the theme scales that mix,
+         * so 1.0 (the default) is the historical look and 0 is a sharp frame on request. */
         velum_cmd_t *bd = velum_cmd_push(c, VELUM_CMD_BACKDROP);
         if (bd) {
             bd->x = 0; bd->y = 0; bd->w = L.W; bd->h = L.H;
             bd->fill = velum_color_mul_a(&t->bg_dim, open_t);
             bd->border = velum_color_mul_a(&t->bg_vignette, open_t);
-            bd->glass = open_t;
+            bd->glass = open_t * t->backdrop_blur;
         }
 
         if (c->layout == VELUM_LAYOUT_CARD_CENTER) layout_card(c, &L, t, open_t);

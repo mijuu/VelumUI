@@ -197,6 +197,7 @@ call site happens to do".
 |---|---|---|
 | Colors, `panel_grain`, `panel_vignette`, `panel_inner_border`, `shadow_alpha` | the literal zero: no tint, no grain, no rule, no shadow | none needed |
 | Shape and elevation: `radius_panel/row/modal`, `shadow_blur`, `glow_width` | unset, filled from the built-in default (the historical behaviour) | `VELUM_THEME_LITERAL_RADIUS`, `_SHADOW`, `_GLOW` makes 0 literal for that group |
+| `backdrop_blur` | unset, filled from the built-in default 1.0 (fully softened) | `VELUM_THEME_LITERAL_BACKDROP` makes 0 literal (sharp frame) |
 | Type sizes, line heights, springs, speeds, aspect ratios | unset, filled from the built-in default | never literal: 0 is invalid there (an unstable spring or invisible text) |
 
 The three shape bits are separate so a theme can ask for hard corners without losing its shadow.
@@ -367,10 +368,19 @@ restrained corners, not square ones, and the inner rule curves concentrically al
 | `shadow_offset_y` | 8 dp |
 | `shadow_alpha` | 0.45 |
 | `glow_width` | 2 dp (focus ring) |
+| `backdrop_blur` | 1.0; theme token, see below |
 | `glass_blur` | Dual-Kawase, 2 levels, half resolution |
 | `glass_samples` | 4 taps (bilinear, offset by 0.5 texel) |
 
 Shadows are analytic: a Gaussian of `shadow_blur` evaluated from the SDF, not a blurred bitmap.
+
+`backdrop_blur` is the only themeable part of the glass: it scales the backdrop command's mix
+between the sharp frozen frame and the cached blur, so it changes how softened the visible frame
+looks without touching the chain. The pillarbox has no sharp source, so it stays soft at any
+value. 1.0 is the historical fully softened look and completes from an unset 0; a literal 0 asks
+for a sharp frame and needs `VELUM_THEME_LITERAL_BACKDROP`. The chain itself — two Kawase levels,
+half resolution, four bilinear taps — stays fixed so both backends remain pixel-identical and the
+blur still runs once per `backdrop_revision`.
 
 ## 5. Layout presets
 

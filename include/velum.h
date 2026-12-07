@@ -79,7 +79,8 @@ typedef enum velum_font_style_t {
 typedef enum velum_theme_flag_t {
     VELUM_THEME_LITERAL_RADIUS = 1u << 0,  /* radius_panel/row/modal: 0 = square corners */
     VELUM_THEME_LITERAL_SHADOW = 1u << 1,  /* shadow_blur: 0 = no shadow */
-    VELUM_THEME_LITERAL_GLOW   = 1u << 2   /* glow_width: 0 = no focus rim */
+    VELUM_THEME_LITERAL_GLOW   = 1u << 2,  /* glow_width: 0 = no focus rim */
+    VELUM_THEME_LITERAL_BACKDROP = 1u << 3 /* backdrop_blur: 0 = sharp frozen frame */
 } velum_theme_flag_t;
 
 /* Every visual value the library uses. No other source of visual constants exists; see
@@ -171,6 +172,13 @@ typedef struct velum_theme_t {
     /* Appended: velum_theme_flag_t bits. Zero keeps the historical zero-is-unset rule for the
      * whole struct, so an older host's theme completes exactly as before. */
     uint32_t flags;
+
+    /* Appended: 0..1 weight of the softened frozen frame behind the menu. 1 = the historical
+     * fully softened backdrop; 0 = sharp wherever a sharp frame exists. The chain that produces
+     * the soft sample is fixed and cached per backdrop_revision; this only mixes the sharp frame
+     * back in, so the pillarbox stays soft at any value. 0 reads as "unset" unless
+     * VELUM_THEME_LITERAL_BACKDROP is set. */
+    float backdrop_blur;
 } velum_theme_t;
 
 /* ---------------------------------------------------------------------------------------------

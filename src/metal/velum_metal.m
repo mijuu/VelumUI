@@ -756,6 +756,23 @@ static void emit_text(metal_impl *m, const velum_cmd_t *k) {
         (void)emit_run(m, ell, ell + strlen(ell), pen, base_y, size, col, sc, style);
 }
 
+/* One entry of the clip stack: a clamped integer rect in target pixels. Both backends keep the
+ * same 8-deep intersection stack, so a nested clip composes and a pop restores the previous
+ * intersection instead of resetting to the whole target. */
+typedef struct { int32_t x0, y0, x1, y1; } clip_rect_t;
+#define CLIP_STACK_MAX 8
+
+static void clip_apply(id<MTLRenderCommandEncoder> e, const clip_rect_t *r) {
+    NSUInteger w = r->x1 > r->x0 ? (NSUInteger)(r->x1 - r->x0) : 0u;
+    NSUInteger h = r->y1 > r->y0 ? (NSUInteger)(r->y1 - r->y0) : 0u;
+    if (w == 0u || h == 0u) {
+        /* An empty intersection still needs a legal rect: {0,0,0,0} is inside every target. */
+        [e setScissorRect:make_scissor(0, 0, 0, 0)];
+        return;
+    }
+    [e setScissorRect:make_scissor((NSUInteger)r->x0, (NSUInteger)r->y0, w, h)];
+}
+
 static int mtl_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *f) {
     metal_impl *m = (metal_impl *)impl;
     if (!m || !f->be.mtl.target_texture || !f->be.mtl.cmd_buffer) return 0;
@@ -835,7 +852,11 @@ static int mtl_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *
     rp.colorAttachments[0].clearColor = MTLClearColorMake(0.02, 0.025, 0.035, 1.0);
     rp.colorAttachments[0].storeAction = MTLStoreActionStore;
     id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:rp];
-    [e setScissorRect:make_scissor(0, 0, (NSUInteger)m->W, (NSUInteger)m->H)];
+    clip_rect_t clip_st[CLIP_STACK_MAX];
+    int32_t clip_depth = 1, clip_overflow = 0;
+    clip_st[0].x0 = 0; clip_st[0].y0 = 0;
+    clip_st[0].x1 = (int32_t)m->W; clip_st[0].y1 = (int32_t)m->H;
+    clip_apply(e, &clip_st[0]);
 
     /* A standalone previewer hands over a game texture instead of a pre-rendered target: draw it
      * sharp and un-dimmed, because there is no menu and therefore no scrim to apply. */
@@ -906,15 +927,26 @@ static int mtl_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *
                 flush_rects(m, e, &U, pipes);
                 flush_text(m, e, &U, pipes);
                 if (k->h < 0.0f) {
-                    [e setScissorRect:make_scissor(0, 0, (NSUInteger)m->W, (NSUInteger)m->H)];
+                    /* Pop: the previous intersection comes back. A pop past the cap is
+                     * swallowed, so a balanced pair never underflows the stack. */
+                    if (clip_overflow > 0) --clip_overflow;
+                    else if (clip_depth > 1) --clip_depth;
+                } else if (clip_depth < CLIP_STACK_MAX) {
+                    const clip_rect_t *top = &clip_st[clip_depth - 1];
+                    clip_rect_t r;
+                    float fx0 = fmaxf(k->x, 0.0f), fy0 = fmaxf(k->y, 0.0f);
+                    float fx1 = fminf(k->x + k->w, m->W), fy1 = fminf(k->y + k->h, m->H);
+                    r.x0 = (int32_t)fx0; r.y0 = (int32_t)fy0;
+                    r.x1 = (int32_t)fx1; r.y1 = (int32_t)fy1;
+                    if (r.x0 < top->x0) r.x0 = top->x0;
+                    if (r.y0 < top->y0) r.y0 = top->y0;
+                    if (r.x1 > top->x1) r.x1 = top->x1;
+                    if (r.y1 > top->y1) r.y1 = top->y1;
+                    clip_st[clip_depth++] = r;
                 } else {
-                    float x = fmaxf(k->x, 0.0f), y = fmaxf(k->y, 0.0f);
-                    float w = fminf(k->w, m->W - x), h = fminf(k->h, m->H - y);
-                    if (w < 0.0f) w = 0.0f;
-                    if (h < 0.0f) h = 0.0f;
-                    [e setScissorRect:make_scissor((NSUInteger)x, (NSUInteger)y,
-                                                         (NSUInteger)w, (NSUInteger)h)];
+                    ++clip_overflow;
                 }
+                clip_apply(e, &clip_st[clip_depth - 1]);
                 break;
             default: break;
         }

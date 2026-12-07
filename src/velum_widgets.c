@@ -128,7 +128,7 @@ int32_t velum_segmented_fits_pills(velum_context_t *c, const velum_item_t *it, f
  * a step exists), but their slots are always reserved, so the value never shifts sideways when
  * focus or the value changes. The thin glyphs take the title tier — one whole step above the
  * body-sized value — so they read clearly in a 16 dp slot. */
-void velum_paint_select_value(velum_context_t *c, const velum_layout_t *L,
+void velum_paint_select_value(velum_context_t *c,
                               const velum_item_t *it, float x, float y, float w, float h,
                               float body, const velum_theme_t *t, float s, int32_t focused,
                               int32_t disabled, int32_t focus_index) {
@@ -200,8 +200,9 @@ void velum_paint_select_value(velum_context_t *c, const velum_layout_t *L,
                 velum_clip_push(c, value_x, y, value_w, h);
                 velum_text(c, value_x - off, ty_body, full_w + 1.0f, cur, 1, value_col, 0);
                 velum_text(c, value_x - off + span, ty_body, full_w + 1.0f, cur, 1, value_col, 0);
+                /* The pop restores the content viewport on its own now that the backends keep a
+                 * real clip stack; no manual re-push is needed. */
                 velum_clip_pop(c);
-                velum_clip_content_push(c, L, t);
                 ticking = 1;
             } else {
                 c->row_ticker_active = 0;

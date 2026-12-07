@@ -98,8 +98,9 @@ per-button action to it.
   let focus-follow re-centre it mid-gesture. Both share the `scroll_over`/`scroll_resist` limit
   (wheel travel accumulates to it) and return through the separate slow band spring. A wheel
   band is debounced by `scroll_over_delay` and must never re-pull from momentum.
-- Every clip push has a matching pop. Until the Phase 3 clip stack lands, do not add new manual
-  clip restorations; document the known one instead.
+- Every clip push has a matching pop. Both backends keep an 8-deep intersection clip stack, so a
+  nested clip pops back to its parent rather than to the whole target. Do not add a manual clip
+  restoration to work around a pop.
 - A new input path or interactive part ships with a truth-table entry and a unit test. Never add
   untested pointer semantics.
 - Internal structures (context, hit zones, draw commands) never enter the public header. Public

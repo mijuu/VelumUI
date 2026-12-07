@@ -41,11 +41,9 @@ void velum_text(velum_context_t *c, float x, float y, float max_w, const char *s
 void velum_text_px(velum_context_t *c, float x, float y, float max_w, const char *s,
                    int32_t tier, velum_color_t col, int32_t align, float size_px);
 void velum_clip_push(velum_context_t *c, float x, float y, float w, float h);
+/* Pops the innermost clip. Both backends keep an 8-deep intersection stack, so a pop restores
+ * the previous clip rather than the whole target: every push has a matching pop. */
 void velum_clip_pop(velum_context_t *c);
-/* The content viewport clip around the root rows. It is pushed once around draw_rows, so a
- * nested clip (the row ticker's value window) must restore it before the next row. */
-void velum_clip_content_push(velum_context_t *c, const velum_layout_t *L,
-                             const velum_theme_t *t);
 void velum_cmds_transform(velum_context_t *c, int32_t from, float cx, float cy, float scale,
                           float dx, float dy, float alpha, int32_t scale_clips);
 
@@ -95,7 +93,7 @@ int32_t velum_segmented_fits_pills(velum_context_t *c, const velum_item_t *it, f
                                    const velum_theme_t *t, float s);
 /* The stepper value window, the two step slots and the list opener, shared by DROPDOWN,
  * PAGED_LIST and a collapsed SEGMENTED row. */
-void velum_paint_select_value(velum_context_t *c, const velum_layout_t *L,
+void velum_paint_select_value(velum_context_t *c,
                               const velum_item_t *it, float x, float y, float w, float h,
                               float body, const velum_theme_t *t, float s, int32_t focused,
                               int32_t disabled, int32_t focus_index);

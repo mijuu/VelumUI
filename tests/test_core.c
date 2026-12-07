@@ -1855,22 +1855,31 @@ static void test_row_ticker(void) {
     CHECK(a->max_w > full, "the scrolling row must not ask for an ellipsis");
     CHECK(API()->want_frame(c, g_now), "an active row ticker must keep frames coming");
 
-    /* The value-window clip must hand the scissor back to the content viewport. */
-    const velum_cmd_t *first_clip = NULL, *last_clip = NULL;
-    for (int32_t i = 0; i < c->cmd_n; ++i) {
-        const velum_cmd_t *k = &c->cmds[i];
-        if (k->kind != VELUM_CMD_CLIP || k->h < 0.0f) continue;
-        if (!first_clip) first_clip = k;
-        last_clip = k;
+    /* The clip commands must be strictly balanced: a viewport push, the value window's push, and
+     * one pop for each. The backends now restore the previous intersection instead of the whole
+     * target, so no manual re-push of the viewport is needed. */
+    {
+        int32_t depth = 0, max_depth = 0, pushes = 0, pops = 0, underflow = 0;
+        for (int32_t i = 0; i < c->cmd_n; ++i) {
+            const velum_cmd_t *k = &c->cmds[i];
+            if (k->kind != VELUM_CMD_CLIP) continue;
+            if (k->h < 0.0f) {
+                ++pops;
+                if (depth == 0) ++underflow;
+                else --depth;
+            } else {
+                ++pushes;
+                if (++depth > max_depth) max_depth = depth;
+            }
+        }
+        CHECK(underflow == 0, "a ticker frame must never pop past the stack (%d underflow)",
+              underflow);
+        CHECK(pushes == pops, "every clip push must have a matching pop (%d vs %d)",
+              pushes, pops);
+        CHECK(depth == 0, "the clip stack must be empty at the end of the frame (depth %d)",
+              depth);
+        CHECK(max_depth == 2, "the row ticker must nest exactly two clips (got %d)", max_depth);
     }
-    CHECK(first_clip && last_clip && first_clip != last_clip,
-          "the row ticker must restore the content clip after its value window");
-    if (first_clip && last_clip)
-        CHECK(fabsf(first_clip->x - last_clip->x) < 0.01f &&
-              fabsf(first_clip->y - last_clip->y) < 0.01f &&
-              fabsf(first_clip->w - last_clip->w) < 0.01f &&
-              fabsf(first_clip->h - last_clip->h) < 0.01f,
-              "the restored clip must match the content viewport");
 
     /* Leaving the row clears it; coming back starts a new dwell. */
     pad(c, VELUM_BTN_DOWN); pad(c, 0);
@@ -1958,6 +1967,173 @@ static void test_row_ticker(void) {
     API()->request_close(c, g_now);
     CHECK(c->row_ticker_pending == 0 && c->row_ticker_active == 0,
           "closing the menu must clear the row ticker");
+
+    API()->destroy(c);
+}
+
+/* Every clip push in the recorded frame must have a matching pop: the backends keep a real
+ * intersection stack, so an unbalanced list would leave the next frame's first draw clipped to
+ * whatever was last pushed. `max_depth` reports the deepest nesting seen. */
+static void check_clip_balance(velum_context_t *c, const char *where, int32_t expect_depth,
+                               int32_t expect_max) {
+    int32_t depth = 0, max_depth = 0, pushes = 0, pops = 0, underflow = 0;
+    for (int32_t i = 0; i < c->cmd_n; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind != VELUM_CMD_CLIP) continue;
+        if (k->h < 0.0f) {
+            ++pops;
+            if (depth == 0) ++underflow;
+            else --depth;
+        } else {
+            ++pushes;
+            if (++depth > max_depth) max_depth = depth;
+        }
+    }
+    CHECK(underflow == 0, "%s: a clip pop must never underflow the stack (%d)", where, underflow);
+    CHECK(pushes == pops, "%s: clip pushes and pops must match (%d vs %d)", where, pushes, pops);
+    CHECK(depth == expect_depth, "%s: the clip stack must end at depth %d (got %d)", where,
+          expect_depth, depth);
+    if (expect_max >= 0)
+        CHECK(max_depth == expect_max, "%s: the deepest clip nesting must be %d (got %d)", where,
+              expect_max, max_depth);
+}
+
+/* The clip stack must be balanced for every surface a frame can exercise, in both presets. A
+ * nested clip (the row ticker's value window, the info modal's body) pops back to its parent
+ * instead of resetting to the whole target. */
+static void test_clip_stack_balance(void) {
+    static const char *const k_long_balance[] = {
+        "A considerably longer option label than the value column can hold",
+        "Short", "Also short" };
+    static velum_item_t it[2];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+    memset(it, 0, sizeof it);
+    item(&it[0], "lbal", "Value", VELUM_ITEM_DROPDOWN);
+    it[0].options = k_long_balance; it[0].option_count = 3; it[0].value.i = 0;
+    it[0].detail_text = "A body long enough to need the scrolling info modal viewport, "
+                        "with several lines so the clip is real.";
+    item(&it[1], "sbal", "Toggle", VELUM_ITEM_SWITCH);
+
+    for (int32_t preset = 0; preset < 2; ++preset) {
+        const char *where = preset == 0 ? "drawer" : "card";
+        velum_context_t *c = make_single_item_ctx(it, 2, pg, &sc,
+                                                 preset == 0 ? VELUM_LAYOUT_DRAWER_LEFT
+                                                             : VELUM_LAYOUT_CARD_CENTER);
+        render_null(c, 1920, 1080);
+        /* A settled root list: the content viewport is the only clip. */
+        check_clip_balance(c, where, 0, 1);
+
+        /* A ticking row nests its value window inside that viewport. */
+        advance_ms(c, 900);
+        render_null(c, 1920, 1080);
+        CHECK(c->row_ticker_active == 1, "%s: the long value must tick for the clip check", where);
+        check_clip_balance(c, where, 0, 2);
+
+        /* The option list overlay's ticker may arm a value window; only the balance matters. */
+        pad(c, VELUM_BTN_A); pad(c, 0);
+        CHECK(c->overlay == (int32_t)VELUM_OVERLAY_LIST, "%s: A must open the list", where);
+        render_null(c, 1920, 1080);
+        check_clip_balance(c, where, 0, -1);
+        pad(c, VELUM_BTN_B); pad(c, 0);
+        render_null(c, 1920, 1080);
+
+        /* The read-only info modal wraps its body in one clip. */
+        CHECK(velum_open_row_info(c, g_now), "%s: the focused row must open its info modal",
+              where);
+        render_null(c, 1920, 1080);
+        CHECK(c->overlay == (int32_t)VELUM_OVERLAY_INFO, "%s: the info modal must be up", where);
+        check_clip_balance(c, where, 0, 1);
+        pad(c, VELUM_BTN_B); pad(c, 0);
+
+        API()->destroy(c);
+    }
+}
+
+/* Create, replace and destroy a context carrying every owned kind of schema data: item strings,
+ * option arrays, action buttons, page headers and a host font path. Leaks here would show up as
+ * unbounded growth in a host that swaps language or pages at runtime; the ASan build of this
+ * suite is what proves the teardown, this test proves it also stays coherent. */
+static void test_schema_lifecycle_cleanup(void) {
+    static const char *const k_a[] = { "Alpha", "Bravo", "Charlie" };
+    static const char *const k_b[] = { "One", "Two" };
+    static velum_action_btn_t btns[2];
+    static velum_item_t items[3];
+    static velum_page_t pages[2];
+    static velum_schema_t sc;
+
+    memset(btns, 0, sizeof btns);
+    for (int32_t b = 0; b < 2; ++b) {
+        btns[b].struct_size = (uint32_t)sizeof btns[b];
+        btns[b].id = b == 0 ? "act_a" : "act_b";
+        btns[b].label = b == 0 ? "Apply" : "Discard";
+        btns[b].confirm_title = b == 1 ? "Discard changes?" : NULL;
+        btns[b].confirm_body = b == 1 ? "Every edit is lost." : NULL;
+    }
+
+    memset(items, 0, sizeof items);
+    item(&items[0], "opt", "Option", VELUM_ITEM_DROPDOWN);
+    items[0].options = k_a; items[0].option_count = 3;
+    item(&items[1], "bar", "Actions", VELUM_ITEM_ACTION_BAR);
+    items[1].actions = btns; items[1].action_count = 2;
+    item(&items[2], "opt2", "Other", VELUM_ITEM_PAGED_LIST);
+    items[2].options = k_b; items[2].option_count = 2; items[2].page_size = 1;
+
+    memset(pages, 0, sizeof pages);
+    pages[0].struct_size = (uint32_t)sizeof pages[0];
+    pages[0].id = "alpha"; pages[0].title = "Alpha"; pages[0].glyph = "A";
+    pages[0].items = &items[0]; pages[0].item_count = 2;
+    pages[1].struct_size = (uint32_t)sizeof pages[1];
+    pages[1].id = "beta"; pages[1].title = "Beta"; pages[1].glyph = "B";
+    pages[1].items = &items[2]; pages[1].item_count = 1;
+
+    memset(&sc, 0, sizeof sc);
+    sc.struct_size = (uint32_t)sizeof sc;
+    sc.game_title = "Lifecycle";
+    sc.subtitle = "owned copies";
+    sc.pages = pages; sc.page_count = 2;
+
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+    cfg.font_path = "/nonexistent/velum-lifecycle.ttf";
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "a config with a font path must still create a context");
+    if (!c) return;
+    CHECK(c->font_path != NULL && strcmp(c->font_path, cfg.font_path) == 0,
+          "the host font path must be copied into the context");
+
+    API()->set_schema(c, &sc);
+    API()->open(c, g_now);
+    advance_ms(c, 400);
+    render_null(c, 1920, 1080);
+    CHECK(c->page_count == 2 && c->item_total == 3,
+          "the full schema must copy every page and item (%u pages, %u items)",
+          c->page_count, c->item_total);
+    CHECK(c->items[0].options != k_a && c->items[0].options[0] != k_a[0],
+          "option strings must be owned copies, not the host's pointers");
+    CHECK(c->items[1].actions != NULL && c->items[1].action_count == 2,
+          "action buttons must survive the copy");
+    CHECK(c->items[1].actions[1].confirm_title != NULL,
+          "a per-button confirmation must survive the copy");
+    CHECK(c->pages[0].id != pages[0].id && strcmp(c->pages[0].id, "alpha") == 0,
+          "a page id must be an owned copy");
+
+    /* Replacing the schema releases the whole previous copy and takes the new one. */
+    API()->set_schema(c, &sc);
+    CHECK(c->item_total == 3 && c->page_count == 2, "a schema swap must rebuild the copy");
+
+    /* Replacing one page in place shifts the flat item array and keeps the other page. */
+    API()->set_page(c, "beta", &pages[1]);
+    CHECK(c->item_total == 3, "a page swap must keep the total item count");
+    CHECK(c->pages[1].id != pages[1].id && strcmp(c->pages[1].id, "beta") == 0,
+          "the replaced page must own its id");
+
+    /* A patch only touches the named row. */
+    API()->set_item_state(c, "opt", 1, "paused");
+    CHECK(c->items[0].disabled == 1, "set_item_state must patch the row");
 
     API()->destroy(c);
 }
@@ -6030,6 +6206,8 @@ int main(void) {
     test_pointer_overlay_pager();
     test_focus_pill_not_clipped(VELUM_LAYOUT_DRAWER_LEFT);
     test_focus_pill_not_clipped(VELUM_LAYOUT_CARD_CENTER);
+    test_clip_stack_balance();
+    test_schema_lifecycle_cleanup();
     test_restart_badge();
     test_restart_baseline();
     test_segmented_collapse();

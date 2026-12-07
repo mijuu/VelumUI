@@ -821,6 +821,8 @@ void velum_render(velum_context_t *c, int64_t now_ns, const velum_frame_t *f) {
  * Create / destroy
  * ------------------------------------------------------------------------------------------- */
 
+static void schema_free(velum_context_t *c);
+
 static velum_context_t *ctx_create(const velum_config_t *cfg) {
     if (!cfg) return NULL;
 
@@ -904,10 +906,20 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
 
     if (c->cfg.backend == VELUM_BACKEND_METAL) {
         extern int velum_metal_attach(velum_context_t *c);
-        if (velum_metal_attach(c) != 0) { pthread_mutex_destroy(&c->mu); free(c); return NULL; }
+        if (velum_metal_attach(c) != 0) {
+            free(c->font_path);
+            pthread_mutex_destroy(&c->mu);
+            free(c);
+            return NULL;
+        }
     } else if (c->cfg.backend == VELUM_BACKEND_VULKAN) {
         extern int velum_vk_attach(velum_context_t *c);
-        if (velum_vk_attach(c) != 0) { pthread_mutex_destroy(&c->mu); free(c); return NULL; }
+        if (velum_vk_attach(c) != 0) {
+            free(c->font_path);
+            pthread_mutex_destroy(&c->mu);
+            free(c);
+            return NULL;
+        }
     }
     return c;
 }
@@ -915,10 +927,8 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
 static void ctx_destroy(velum_context_t *c) {
     if (!c) return;
     if (c->be.destroy) c->be.destroy(c->be.impl);
-    free(c->snapshot);
-    free(c->item_springs);
-    free(c->items);
-    free(c->pages);
+    /* Releases every owned string: item fields, options, actions and page headers. */
+    schema_free(c);
     free(c->title);
     free(c->subtitle);
     free(c->font_path);
@@ -1029,7 +1039,15 @@ static void schema_free(velum_context_t *c) {
         free(c->items);
         c->items = NULL;
     }
-    free(c->pages);
+    /* A page's id, title and rail glyph are owned copies made by schema_replace(). */
+    if (c->pages) {
+        for (uint32_t p = 0; p < c->page_count; ++p) {
+            free((void *)c->pages[p].id);
+            free((void *)c->pages[p].title);
+            free((void *)c->pages[p].glyph);
+        }
+        free(c->pages);
+    }
     c->pages = NULL;
     c->item_total = 0;
     c->page_count = 0;

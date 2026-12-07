@@ -273,13 +273,22 @@ actions and is the only writer of page, focus and selection.
 
 ### 8.3 Clip
 
-Target: every clip push has a matching pop, and the backend keeps a real clip stack so a pop
-restores the previous intersection rather than the whole target. Current gap: **both** backends
-carry one scissor and a pop resets it to the full target (`VELUM_CMD_CLIP` with `h < 0`). The row
-ticker therefore calls a manual `clip_content_push()` after its nested value-window pop. That is a
-known workaround, not a contract; the stack is Phase 3, and no new manual restores should be added.
-The Vulkan backend deliberately reproduces this rather than improving on it: the two renderers must
-emit the same pixels, so a correctness fix here has to land in both at once.
+Every clip push has a matching pop, and both backends keep a real clip stack: a push intersects
+with the current scissor and a pop restores the previous intersection instead of the whole target.
+The stack is fixed at 8 entries (`CLIP_STACK_MAX` in `src/metal/velum_metal.m`, `VK_CLIP_STACK_MAX`
+in `src/vk/velum_vk.c`); entry 0 is the whole target, a push beyond the cap is swallowed and its
+pop matched, so an over-deep list can never underflow. An empty intersection is applied as a legal
+`{0,0,0,0}` scissor, which is what both validation layers accept and what draws nothing.
+
+Consequences worth knowing:
+
+- The row ticker's nested value window now pops back to the content viewport on its own, so there
+  is no manual `clip_content_push()` after it. Do not add one back.
+- A surface that emits one clip (the info modal's body) still emits exactly one, and nothing in
+  this surface pushes another: one clip, one pop.
+- The two renderers must emit the same pixels, so any clip change lands in **both** at once.
+- `tests/test_core.c`'s `test_clip_stack_balance` asserts, for both presets, that pushes equal
+  pops, that the depth returns to 0, and that an underflow never happens.
 
 ### 8.4 Input state
 

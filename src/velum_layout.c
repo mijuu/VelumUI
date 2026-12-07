@@ -99,11 +99,10 @@ void velum_clip_pop(velum_context_t *c) {
     k->h = -1.0f;   /* the pop marker */
 }
 
-/* The backend has one scissor, so a pop returns to the whole target. The content viewport clip
- * is pushed once around draw_rows; a nested clip (the row ticker's value window) must restore it
- * before the next row is drawn. */
-void velum_clip_content_push(velum_context_t *c, const velum_layout_t *L,
-                             const velum_theme_t *t) {
+/* The content viewport clip around the root rows. Pushed once around draw_rows; a nested clip
+ * (the row ticker's value window) pops back to it through the backend's clip stack. */
+static void clip_content_push(velum_context_t *c, const velum_layout_t *L,
+                              const velum_theme_t *t) {
     float s = L->s;
     float clip_pad = (t->focus_pad_y + t->glow_width) * s;
     velum_clip_push(c, L->content_x - 10.0f * s, L->content_y - clip_pad,
@@ -1003,7 +1002,7 @@ static void draw_rows(velum_context_t *c, const velum_layout_t *L, const velum_t
             }
             case VELUM_ITEM_SEGMENTED:
                 if (select_form)
-                    velum_paint_select_value(c, L, it, wx, y, right_w, rh, body, t, s, focused,
+                    velum_paint_select_value(c, it, wx, y, right_w, rh, body, t, s, focused,
                                              it->disabled, p->vis_index);
                 else
                     velum_paint_segmented(c, it, p->vis_index, wx, y, right_w, rh, t, s);
@@ -1013,7 +1012,7 @@ static void draw_rows(velum_context_t *c, const velum_layout_t *L, const velum_t
                 break;
             case VELUM_ITEM_DROPDOWN:
             case VELUM_ITEM_PAGED_LIST:
-                velum_paint_select_value(c, L, it, wx, y, right_w, rh, body, t, s, focused,
+                velum_paint_select_value(c, it, wx, y, right_w, rh, body, t, s, focused,
                                          it->disabled, p->vis_index);
                 break;
             case VELUM_ITEM_ROW:
@@ -1165,7 +1164,7 @@ static void layout_drawer(velum_context_t *c, velum_layout_t *L, const velum_the
 
     /* The viewport must clear the focus pill's own pad and ring, or the first and last row
      * lose their top/bottom edge to the scissor. */
-    velum_clip_content_push(c, L, t);
+    clip_content_push(c, L, t);
     int32_t rows_start = c->cmd_n;
     draw_rows(c, L, t, rows, n);
     velum_cmds_transform(c, rows_start, 0.0f, 0.0f, 1.0f, 0.0f, page_dy, page_a, 0);
@@ -1270,7 +1269,7 @@ static void layout_card(velum_context_t *c, velum_layout_t *L, const velum_theme
                     t->row_gap * s);
     L->scroll = c->scroll.x;
 
-    velum_clip_content_push(c, L, t);
+    clip_content_push(c, L, t);
     int32_t rows_start = c->cmd_n;
     draw_rows(c, L, t, rows, n);
     velum_cmds_transform(c, rows_start, 0.0f, 0.0f, 1.0f, 0.0f, page_dy, page_a, 0);

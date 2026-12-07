@@ -48,6 +48,11 @@
 #define VK_MAX_FORMATS    4
 #define VK_MAX_FB         16
 #define VK_RETIRE_SLOTS   (VK_FRAMES + 1)
+#define VK_CLIP_STACK_MAX 8
+
+/* One entry of the clip stack: a clamped integer rect in target pixels. Metal keeps the same
+ * 8-deep intersection stack, so a nested clip composes identically in both backends. */
+typedef struct { int32_t x0, y0, x1, y1; } clip_rect_t;
 
 /* The push-constant block, byte-identical to Metal's FrameU and to velum_common.glsl. 112 bytes,
  * under Vulkan's guaranteed 128-byte minimum, so no uniform buffer is needed anywhere. */
@@ -1493,6 +1498,26 @@ static void flush_text(vk_impl *m, VkCommandBuffer cmd, vk_frame_u *u,
     m->n_tv = 0;
 }
 
+/* Applies one clip-stack entry as the current scissor. An empty intersection is a legal
+ * {0,0,0,0} rect, which every validation layer accepts and which draws nothing. */
+static void vk_clip_apply(vk_impl *m, VkCommandBuffer cmd, const clip_rect_t *r) {
+    VkRect2D sc;
+    if (r->x1 <= r->x0 || r->y1 <= r->y0) {
+        /* An empty intersection still needs a legal rect: {0,0,0,0} draws nothing and is inside
+         * every target. Metal's clip_apply() does exactly the same. */
+        sc.offset.x = 0;
+        sc.offset.y = 0;
+        sc.extent.width = 0u;
+        sc.extent.height = 0u;
+    } else {
+        sc.offset.x = r->x0;
+        sc.offset.y = r->y0;
+        sc.extent.width = (uint32_t)(r->x1 - r->x0);
+        sc.extent.height = (uint32_t)(r->y1 - r->y0);
+    }
+    m->CmdSetScissor(cmd, 0, 1, &sc);
+}
+
 /* ---------------------------------------------------------------------------------------------
  * Frame
  * ------------------------------------------------------------------------------------------- */
@@ -1658,7 +1683,13 @@ static int vk_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *f
     }
 
     m->CmdSetViewport(cmd, 0, 1, &vp);
-    m->CmdSetScissor(cmd, 0, 1, &full);
+    /* The clip stack: entry 0 is the whole target, and a push intersects with the current top.
+     * Metal keeps the same 8-deep stack so the two backends emit identical pixels. */
+    clip_rect_t clip_st[VK_CLIP_STACK_MAX];
+    int32_t clip_depth = 1, clip_overflow = 0;
+    clip_st[0].x0 = 0; clip_st[0].y0 = 0;
+    clip_st[0].x1 = (int32_t)W; clip_st[0].y1 = (int32_t)H;
+    vk_clip_apply(m, cmd, &clip_st[0]);
 
     /* A standalone previewer hands over a game texture instead of a pre-rendered target: draw it
      * sharp and un-dimmed, because there is no menu and therefore no scrim to apply. */
@@ -1735,19 +1766,26 @@ static int vk_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *f
                 flush_rects(m, cmd, &u, pipes);
                 flush_text(m, cmd, &u, pipes);
                 if (k->h < 0.0f) {
-                    m->CmdSetScissor(cmd, 0, 1, &full);
+                    /* Pop: the previous intersection comes back. A pop past the cap is
+                     * swallowed, so a balanced pair never underflows the stack. */
+                    if (clip_overflow > 0) --clip_overflow;
+                    else if (clip_depth > 1) --clip_depth;
+                } else if (clip_depth < VK_CLIP_STACK_MAX) {
+                    const clip_rect_t *top = &clip_st[clip_depth - 1];
+                    clip_rect_t r;
+                    float fx0 = fmaxf(k->x, 0.0f), fy0 = fmaxf(k->y, 0.0f);
+                    float fx1 = fminf(k->x + k->w, m->W), fy1 = fminf(k->y + k->h, m->H);
+                    r.x0 = (int32_t)fx0; r.y0 = (int32_t)fy0;
+                    r.x1 = (int32_t)fx1; r.y1 = (int32_t)fy1;
+                    if (r.x0 < top->x0) r.x0 = top->x0;
+                    if (r.y0 < top->y0) r.y0 = top->y0;
+                    if (r.x1 > top->x1) r.x1 = top->x1;
+                    if (r.y1 > top->y1) r.y1 = top->y1;
+                    clip_st[clip_depth++] = r;
                 } else {
-                    VkRect2D sc;
-                    float x = fmaxf(k->x, 0.0f), y = fmaxf(k->y, 0.0f);
-                    float w = fminf(k->w, m->W - x), h = fminf(k->h, m->H - y);
-                    if (w < 0.0f) w = 0.0f;
-                    if (h < 0.0f) h = 0.0f;
-                    sc.offset.x = (int32_t)x;
-                    sc.offset.y = (int32_t)y;
-                    sc.extent.width = (uint32_t)w;
-                    sc.extent.height = (uint32_t)h;
-                    m->CmdSetScissor(cmd, 0, 1, &sc);
+                    ++clip_overflow;
                 }
+                vk_clip_apply(m, cmd, &clip_st[clip_depth - 1]);
                 break;
             }
             default:

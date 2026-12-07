@@ -536,11 +536,11 @@ void velum_submit_gamepad(velum_context_t *c, const velum_gamepad_t *pad, int64_
     copy.ry = velum_clampf(copy.ry, -1.0f, 1.0f);
     copy.lt = velum_clampf(copy.lt, 0.0f, 1.0f);
     copy.rt = velum_clampf(copy.rt, 0.0f, 1.0f);
-    pthread_mutex_lock(&c->inq.mu);
+    velum_mutex_lock(&c->inq.mu);
     c->inq.pad = copy;
     c->inq.pad_ns = now_ns;
     c->inq.pad_valid = 1;
-    pthread_mutex_unlock(&c->inq.mu);
+    velum_mutex_unlock(&c->inq.mu);
 }
 
 void velum_submit_pointer(velum_context_t *c, const velum_pointer_t *p, int64_t now_ns) {
@@ -549,12 +549,12 @@ void velum_submit_pointer(velum_context_t *c, const velum_pointer_t *p, int64_t 
     velum_pointer_t copy;
     velum_copy_struct(&copy, sizeof copy, p, p->struct_size);
     copy.struct_size = (uint32_t)sizeof copy;
-    pthread_mutex_lock(&c->inq.mu);
+    velum_mutex_lock(&c->inq.mu);
     int32_t next = (c->inq.ptr_head + 1) % VELUM_MAX_PTR_EVENTS;
     if (next != c->inq.ptr_tail) {
         c->inq.ptr[c->inq.ptr_head] = copy;
         c->inq.ptr_head = next;
     }
-    pthread_mutex_unlock(&c->inq.mu);
+    velum_mutex_unlock(&c->inq.mu);
     (void)now_ns;
 }

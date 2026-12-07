@@ -26,11 +26,11 @@
 #define VELUM_INTERNAL_H
 
 #include <math.h>
-#include <pthread.h>
 #include <stdint.h>
 #include <string.h>
 
 #include "velum.h"
+#include "velum_platform.h"
 
 #define VELUM_MAX_CMDS 2048
 #define VELUM_MAX_PTR_EVENTS 64
@@ -364,7 +364,7 @@ typedef struct velum_info_state_t {
  * events drained by the next submit. Kept apart from the rest of the context because every write
  * goes through this lock, while the menu itself is single-threaded. */
 typedef struct velum_input_queue_t {
-    pthread_mutex_t mu;
+    velum_mutex_t mu;
     velum_gamepad_t pad;
     int32_t pad_valid;
     int64_t pad_ns;

@@ -87,9 +87,7 @@ uint64_t velum_hash_str(uint64_t h, const char *s) {
 }
 
 int64_t velum_now_ns(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
+    return velum_platform_now_ns();
 }
 
 /* ------------------------------------------------------------------------------------------ */

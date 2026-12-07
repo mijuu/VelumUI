@@ -652,13 +652,13 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
     velum_pointer_t ptrs[VELUM_MAX_PTR_EVENTS];
     int32_t ptr_n = 0;
 
-    pthread_mutex_lock(&c->inq.mu);
+    velum_mutex_lock(&c->inq.mu);
     if (c->inq.pad_valid) { pad = c->inq.pad; have_pad = 1; c->inq.pad_valid = 0; }
     while (c->inq.ptr_tail != c->inq.ptr_head && ptr_n < VELUM_MAX_PTR_EVENTS) {
         ptrs[ptr_n++] = c->inq.ptr[c->inq.ptr_tail];
         c->inq.ptr_tail = (c->inq.ptr_tail + 1) % VELUM_MAX_PTR_EVENTS;
     }
-    pthread_mutex_unlock(&c->inq.mu);
+    velum_mutex_unlock(&c->inq.mu);
 
     int32_t pad_changed = 0;
     if (have_pad) {
@@ -867,7 +867,7 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
     c->panel.x = 0.0f; c->panel.target = 0.0f; c->panel.v = 0.0f;
     c->item = 0; c->page = 0; c->overlay = VELUM_OVERLAY_NONE;
     c->state = VELUM_STATE_CLOSED;
-    pthread_mutex_init(&c->inq.mu, NULL);
+    velum_mutex_init(&c->inq.mu);
 
     if (have_custom) c->theme = c->custom_theme;
     else velum_theme_builtin(&c->theme, c->cfg.theme_preset);
@@ -904,7 +904,7 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
         extern int velum_metal_attach(velum_context_t *c);
         if (velum_metal_attach(c) != 0) {
             free(c->font_path);
-            pthread_mutex_destroy(&c->inq.mu);
+            velum_mutex_destroy(&c->inq.mu);
             free(c);
             return NULL;
         }
@@ -912,7 +912,7 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
         extern int velum_vk_attach(velum_context_t *c);
         if (velum_vk_attach(c) != 0) {
             free(c->font_path);
-            pthread_mutex_destroy(&c->inq.mu);
+            velum_mutex_destroy(&c->inq.mu);
             free(c);
             return NULL;
         }
@@ -930,7 +930,7 @@ static void ctx_destroy(velum_context_t *c) {
     free(c->font_path);
     free(c->plan_buf);
     velum_info_free(c);
-    pthread_mutex_destroy(&c->inq.mu);
+    velum_mutex_destroy(&c->inq.mu);
     free(c);
 }
 

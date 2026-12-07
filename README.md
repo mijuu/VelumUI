@@ -88,6 +88,18 @@ Android (arm64, standalone shared library):
 python3 tools/build_android.py --ndk /path/to/android-ndk
 ```
 
+On-device preview harness (arm64; FreeType enables text):
+
+```sh
+preview/android/build_android_harness.py --ndk /path/to/ndk --sdk /path/to/sdk \
+    --freetype /path/to/freetype-arm64
+adb install -r build/android-harness/velumharness.apk
+adb shell am start -n org.nx2a.velumharness/android.app.NativeActivity
+```
+
+Tap a row or control to operate it; tap outside the panel to close; with the menu closed, a tap
+cycles to the next preset and opens again. Back exits.
+
 Windows (from an x64 Developer Command Prompt; FreeType enables the text path):
 
 ```bat

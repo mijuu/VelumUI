@@ -436,15 +436,19 @@ The proof that the backends agree is mechanical, not a promise:
 | Command | What it shows |
 |---|---|
 | `make test` | logic, hit testing, springs and the attach-failure paths; no GPU, no font framework |
-| `make snapshot` | 36 frames through Metal, in `build/snapshots/` |
+| `make snapshot` | 45 frames through Metal, in `build/snapshots/` |
 | `make snapshot-vk` | the same scenarios through Vulkan/MoltenVK, in `build/snapshots_vk/` |
 | `make snapshot-vk-ft` | four of them again with FreeType instead of CoreText |
+| `preview/android/` | the same Vulkan host in a NativeActivity, presented on the device; touch drives the real hit zones |
 
 `01_ps5_drawer_zh.png` is rendered twice in the Vulkan set — once with `VK_KHR_dynamic_rendering`
 and once through a classic render pass (`01_ps5_drawer_zh_rp.png`) — because there are two recording
 paths in one backend and they have to agree with each other before either can be compared with
 Metal. The harness itself (`preview/vk_host.[ch]`) is preview-only and never enters `libvelum`: it
 owns the device, the target and a readback buffer, exactly the ~200-line adapter a real host writes.
+`preview/android/velum_android_harness.c` embeds that host in a NativeActivity and presents the
+readback through `ANativeWindow`, so a device can exercise the menu with a finger; the rendering
+path is the real Vulkan backend, only the presentation is a copy.
 
 One environmental hazard is worth recording because it looks exactly like a renderer bug: a
 `libMoltenVK.dylib` copied out of a browser download still has `com.apple.quarantine` set, and

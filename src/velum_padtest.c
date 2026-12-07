@@ -176,8 +176,7 @@ static void padtest_layout(velum_context_t *c, const velum_layout_t *L,
 
     const velum_gamepad_t *p = &c->pad_live;
     uint32_t btn = p->buttons;
-    velum_color_t ink = t->toast_bg;
-    ink.a = 1.0f;
+    velum_color_t ink = velum_ink_on_accent(t);
 
     int32_t is_ps = c->gamepad_type == VELUM_GAMEPAD_PLAYSTATION;
     int32_t is_sw = c->gamepad_type == VELUM_GAMEPAD_SWITCH;

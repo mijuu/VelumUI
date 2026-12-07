@@ -54,6 +54,34 @@ void main() {
     float ty = saturate((vLP.y + a.w) / (2.0 * max(a.w, 0.0001)));
     vec4 fill = mix(R[vIID].f0, R[vIID].f1, ty);
 
+    // Optional surface finish (the g instance: grain, vignette, inner-rule inset, dp scale).
+    // Every term is gated on its own token, so a flat theme reaches the same instruction it
+    // always did. Mirrors fs_rect in src/metal/velum_metal.m exactly.
+    vec4 g = R[vIID].g;
+    if (g.x > 0.001 || g.y > 0.001 || g.z > 0.5) {
+        float sc = max(g.w, 1.0);
+        // Warm inner edge: a paper sheet darkens where it meets its own shadow.
+        if (g.y > 0.001) {
+            float ed = saturate(-d / max(min(a.z, a.w) * 0.45, 1.0));
+            float vig = 1.0 - smoothstep(0.0, 1.0, ed);
+            vig *= vig;
+            fill.rgb *= (1.0 - vig * g.y);
+        }
+        // Two-octave value noise in dp, so a grain cell is the same optical size at every scale.
+        if (g.x > 0.001) {
+            float n = (velum_vnoise(vLP / (2.5 * sc)) * 0.45 +
+                       velum_vnoise(vLP / (18.0 * sc)) * 0.55) - 0.5;
+            fill.rgb = clamp(fill.rgb * (1.0 + n * g.x * 2.0), vec3(0.0), vec3(fill.a));
+        }
+        // Concentric inner rule: the classical double border, one hairline inside the edge.
+        if (g.z > 0.5) {
+            float ring_w = max(0.45 * sc, 0.45);
+            float ring_a = saturate(0.5 - (abs(d + g.z) - ring_w) / fw) * inner;
+            vec4 ir = R[vIID].bd * 0.55;
+            fill = ir * ring_a + fill * (1.0 - ir.a * ring_a);
+        }
+    }
+
     vec4 col = fill * inner + R[vIID].bd * band;
 
     if (p.z > 0.05) {

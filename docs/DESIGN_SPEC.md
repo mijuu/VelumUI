@@ -192,7 +192,7 @@ Derived chrome composes the tokens above; it adds no geometry fields:
 | Element | Composition |
 |---|---|
 | focus pill | the focused row's rect grown by `focus_pad_x` / `focus_pad_y`, `radius_row` corners; **`surface_raised` fill with `accent` at 60% on a `glow_width * 0.55` border** — focus is elevation plus a calm rim, never a wash of `accent_soft`, which reads as a second brighter panel wedged into the list. Muted for the source row while its info modal is up: `surface_raised` at 55% and the border at 30% |
-| switch (`VELUM_ITEM_SWITCH`) | a `42 × 24 dp` pill on its single-line and two-line rows alike: height `min(row_h * 0.5, switch_h)`, width `height * switch_aspect`; 1 dp border from `hairline_strong` to `accent` with the same progress as the fill; the ON fill is `accent` mixed `82%` over `surface_sunken`, so a saturated solid pill never outweighs its own label; knob inset `height * 0.125`, `text_primary` fill, and a contact shadow of `4 dp` blur at `1 dp` offset, `shadow_alpha * 0.75`; the touch target stays 44 dp |
+| switch (`VELUM_ITEM_SWITCH`) | a `42 × 24 dp` pill on its single-line and two-line rows alike: height `min(row_h * 0.5, switch_h)`, width `height * switch_aspect`; 1 dp border from `hairline_strong` to `accent` with the same progress as the fill; the ON fill is `accent` mixed `82%` over `surface_sunken`, so a saturated solid pill never outweighs its own label; knob inset `height * 0.125`, `control_thumb` fill (falling back to `text_primary`), and a contact shadow of `4 dp` blur at `1 dp` offset, `shadow_alpha * 0.75`; when `control_thumb` is explicitly set the knob also takes a 1.5 dp `accent` rim, so a cream knob on a bronze track keeps an edge at small sizes; the touch target stays 44 dp |
 | restart badge | height `line_caption + 8 dp`; width `measure(badge) + badge_pad_x`; right edge at the label column's right edge; label capped at `slot - button_gap`; transparent fill, 1 dp `warn` border at 60% opacity, `warn` caption text |
 | overlay check | size `type_body`; right edge `pad_x` inside the overlay border; option text stops `8 dp` before the check |
 | overlay pager | height `line_caption + 16 dp`; `‹`, counter, `›` separated by `8 dp`, centred; the first/last arrow is `text_disabled`, the rest `accent` |
@@ -275,6 +275,70 @@ Both panel alphas are set by the contrast floor in §10, not by taste: at 0.76 a
 frame left too much luminance under the glass and `text_primary` fell to 4.8:1. The 0.90 / 0.92
 values are the smallest alphas that clear 7:1 over a white frame while keeping the panel
 translucent.
+
+### Parchment (light, print-inspired)
+
+`VELUM_THEME_PARCHMENT` is the one *light* preset. It is not a recolour of the dark glass: it
+paints an opaque paper panel, so the game frame never glows through, and it is the only preset
+that sets the surface finish and the serif family. It exists because a tactical-RPG menu idiom
+(aged paper, sepia ink, bronze rules, restrained rounded corners) cannot be reached by moving three
+hues.
+
+| Token | Value | Use |
+|---|---|---|
+| `bg_dim` | `#120D08` @ 0.58 | darkening over the frozen frame |
+| `bg_vignette` | `#0E0905` @ 0.45 | frame-edge vignette |
+| `surface` | `#EEE6D3` @ 0.98 | paper, top of the gradient |
+| `surface_raised` | `#F8F2E4` @ 0.99 | modal, dropdown popup, focused row |
+| `surface_sunken` | `#CFC1A5` @ 0.90 | slider track, inset wells, wells behind the switch pill |
+| `hairline` | `#5C4830` @ 0.24 | 1 dp rule |
+| `hairline_strong` | `#5C4830` @ 0.48 | 1 dp rule on raised surfaces |
+| `text_primary` | `#2B2118` @ 1.00 | sepia ink |
+| `text_secondary` | `#5E4D3A` @ 1.00 | subtitles, hints |
+| `text_disabled` | `#968670` @ 1.00 | disabled rows |
+| `accent` | `#8E5F20` @ 1.00 | antique bronze: focus ring, active tab, switch on |
+| `accent_soft` | `#9C6C28` @ 0.18 | tinted fill on small controls |
+| `warn` | `#A05810` @ 1.00 | restart badge |
+| `danger` | `#A6332E` @ 1.00 | destructive action, error toast |
+| `toast_bg` | `#F2EAD7` @ 0.96 | toast surface |
+| `surface_bottom` | `#DED1B5` @ 0.98 | bottom stop of the panel gradient |
+| `text_on_accent` | `#FBF6EA` @ 1.00 | cream ink on a bronze-filled button or badge |
+| `control_thumb` | `#FBF6EA` @ 1.00 | switch knob, slider knob |
+| `panel_grain` | 0.045 | two-octave paper noise |
+| `panel_vignette` | 0.13 | inner edge darkening |
+| `panel_inner_border` | 3 dp | concentric inner rule, inset from the panel edge |
+| `font_style` | `VELUM_FONT_SERIF` | Palatino / Songti / Hiragino Mincho |
+| `radius_panel` / `radius_row` / `radius_modal` | 12 / 8 / 14 dp | restrained rounded corners: softer than the battle-card idiom, tighter than the glass presets, and close to the pill controls inside the panel |
+| `shadow_blur` / `shadow_offset_y` / `shadow_alpha` | 24 / 6 / 0.42 | tighter, drier shadow than the glass presets |
+
+The panel alphas are high on purpose: 0.98 opaque paper is what makes the gradient, grain and
+inner rule read as a *material* instead of a wash over live game pixels.
+
+### Surface finish and ink tokens (appended to `velum_theme_t`)
+
+Seven fields were appended after `section_h` for the Parchment idiom. **Every one is inert at its
+zero value**, which is why `Console Obsidian` and `Horizon Slate` frames stayed byte-identical
+when they were added:
+
+| Field | Zero means | Non-zero means |
+|---|---|---|
+| `surface_bottom` | flat fill (`fill2 == fill`) | vertical gradient from `surface` / `surface_raised` down to this stop |
+| `text_on_accent` | derived ink is `toast_bg` (the historical value) | explicit ink for accent-filled chrome: confirm-modal primary button, toast badges, lit controller-test buttons |
+| `control_thumb` | derived thumb is `text_primary` (the historical value) | explicit switch and slider knob, plus a 1.5 dp `accent` rim and a contact shadow |
+| `panel_grain` | no grain | 0..1 paper noise, two octaves, scaled in dp so its optical size is scale-invariant |
+| `panel_vignette` | no inner darkening | 0..1 darkening toward the panel's inner edge (squared falloff) |
+| `panel_inner_border` | no inner rule | inset in dp of a concentric hairline drawn just inside the panel edge |
+| `font_style` | `VELUM_FONT_SANS` | `VELUM_FONT_SERIF`; see §11 |
+
+Unrelated to them, the derived-ink helpers are the only places that read `text_on_accent` and
+`control_thumb`. `velum_ink_on_accent()` returns `text_on_accent` when it has alpha, else
+`toast_bg` forced opaque; `velum_control_thumb()` returns `control_thumb` when it has alpha, else
+`text_primary`. A host theme that sets neither token therefore renders exactly as it did before
+these fields existed — which is the compatibility promise for the whole group.
+
+Because `velum_theme_complete()` treats `0` as "unset" for the geometry tokens, a true 0 dp corner
+cannot be requested through a custom theme; Parchment uses 12 / 8 / 14 dp, which stays clear of
+the fully-round pill controls while the inner rule curves concentrically along the same corners.
 
 ## 4. Elevation
 
@@ -844,6 +908,42 @@ Content and chrome strings are UTF-8 and owned by the host; the core stores no l
 rasterized on demand through the platform font cascade, so the library ships no font and no
 pre-baked atlas. A `locale` hint (BCP 47) in the config selects the right CJK variant for shared
 Han characters; leaving it NULL uses the platform default.
+
+### Font family (`font_style`)
+
+`velum_theme_t::font_style` picks the face family for a whole theme:
+
+| Value | Family |
+|---|---|
+| `VELUM_FONT_SANS` (0, default) | the platform UI sans — the single-font path every theme used before the token existed |
+| `VELUM_FONT_SERIF` (1) | the platform serif, with a locale-aware Han/Mincho cascade |
+
+The tier decides the weight inside the serif family, so a heading reads as a heading without any
+per-widget typography:
+
+| Tier | Serif face |
+|---|---|
+| title (`type_title`) | bold serif |
+| body, caption (`type_body`, `type_caption`) | regular serif |
+
+A serif Latin family carries no Han and no controller glyphs, so the serif path always names its
+fallbacks explicitly rather than relying on an implicit cascade. On Apple platforms the chain is
+Palatino (`Palatino-Roman` / `Palatino-Bold`) for Latin, Songti (`STSongti-SC-*` or
+`STSongti-TC-*`, chosen by `locale`) for Han, and Hiragino Mincho (`HiraMinProN-W3` / `-W6`) for
+kana; symbols (`‹ › ▾ ✕ △ ○`) resolve to the platform symbol font. The FreeType path mirrors that
+intent with the faces each platform ships (Noto Serif on Android, DejaVu Serif / Noto Serif on
+Linux, Palatino / Songti / Hiragino Mincho on macOS), and rasterizes through three face runs —
+sans, serif, bold serif — trying the requested run and falling back toward sans, so a serif theme
+never loses a glyph that the sans chain happens to carry.
+
+### Host face (`font_path`)
+
+`velum_config_t::font_path` names an optional font file the host wants used as the primary face.
+It is honoured by both backends and by every style: the host's face becomes the primary, and the
+platform cascade rides underneath it, so a file that only covers Latin never turns Han or a
+controller glyph into a box. A path that fails to open is not fatal — the platform chain is used
+instead and no frame is lost. The field is appended at the end of `velum_config_t`, so a host
+built against an older header still works.
 
 A single-line run wider than its column is truncated at a codepoint boundary and closed with
 U+2026, so a long German or Russian label stops at the column edge instead of running under the

@@ -730,10 +730,27 @@ static void write_png(id<MTLTexture> tex, const char *path) {
  * Headless snapshots
  * ------------------------------------------------------------------------------------------- */
 
+/* The three presets the previewer can render. Kept in one place so the headless flag, the
+ * interactive start-up and the runtime Tab cycle cannot drift apart. */
+static int theme_idx_from_name(const char *s) {
+    if (s && !strcmp(s, "slate")) return 1;
+    if (s && !strcmp(s, "parchment")) return 2;
+    return 0;
+}
+
+static const velum_theme_preset_t k_themes[3] = {
+    VELUM_THEME_CONSOLE_OBSIDIAN, VELUM_THEME_HORIZON_SLATE, VELUM_THEME_PARCHMENT
+};
+
+static velum_theme_preset_t theme_from_name(const char *s) {
+    return k_themes[theme_idx_from_name(s)];
+}
+
 typedef struct {
     const char *out;
     const char *preset;
     const char *theme;
+    const char *font_path;   /* optional primary face file; NULL = platform chain */
     int zh;
     int srgb;
     int modal;
@@ -1148,11 +1165,11 @@ static int run_headless(const opts_t *o) {
         cfg.backend = VELUM_BACKEND_METAL;
         cfg.layout_preset = (o->preset && strcmp(o->preset, "card") == 0)
                                 ? VELUM_LAYOUT_CARD_CENTER : VELUM_LAYOUT_DRAWER_LEFT;
-        cfg.theme_preset = (o->theme && strcmp(o->theme, "slate") == 0)
-                               ? VELUM_THEME_HORIZON_SLATE : VELUM_THEME_CONSOLE_OBSIDIAN;
+        cfg.theme_preset = theme_from_name(o->theme);
         cfg.be.mtl.device = (void *)dev;
         cfg.user_scale = 0;
         cfg.locale = o->zh ? "zh-Hans" : "en";
+        cfg.font_path = o->font_path;
         VELUM_INIT_STRUCT(&cfg.strings);
 
         int W = o->w, H = o->h;
@@ -1403,7 +1420,8 @@ static int run_headless(const opts_t *o) {
 @end
 
 static id<MTLDevice> g_dev;
-static int g_theme_flip = 0;
+static int g_theme_idx = 0;          /* index into k_themes; Tab cycles it */
+static const char *g_font_path = NULL;   /* --font, carried across layout swaps */
 static int g_layout_flip = 0;
 static velum_toast_anchor_t g_toast_anchor = VELUM_TOAST_ANCHOR_TOP_CENTER;
 static velum_layout_preset_t g_layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
@@ -1863,11 +1881,11 @@ static void pad_poll(void) {
             return;
         }
         case '\t': {
-            /* Runtime theme swap: page, focus, overlay and toast all survive. */
-            g_theme_flip = !g_theme_flip;
+            /* Runtime theme swap: page, focus, overlay and toast all survive. The family comes
+             * from the preset, so cycling onto Parchment turns the serif face on in one step. */
+            g_theme_idx = (g_theme_idx + 1) % 3;
             velum_theme_t t;
-            g_api->theme_preset(&t, g_theme_flip ? VELUM_THEME_HORIZON_SLATE
-                                                 : VELUM_THEME_CONSOLE_OBSIDIAN);
+            g_api->theme_preset(&t, k_themes[g_theme_idx]);
             g_api->set_theme(g_ui, &t);
             return;
         }
@@ -1878,7 +1896,8 @@ static void pad_poll(void) {
             g_api->destroy(g_ui);
             velum_config_t cfg; VELUM_INIT_STRUCT(&cfg);
             cfg.backend = VELUM_BACKEND_METAL;
-            cfg.theme_preset = g_theme_flip ? VELUM_THEME_HORIZON_SLATE : VELUM_THEME_CONSOLE_OBSIDIAN;
+            cfg.theme_preset = k_themes[g_theme_idx];
+            cfg.font_path = g_font_path;
             cfg.layout_preset = g_layout_preset;
             cfg.be.mtl.device = (void *)g_dev;
             cfg.on_action = preview_on_action;
@@ -1997,9 +2016,10 @@ static void pad_poll(void) {
 
     velum_config_t cfg; VELUM_INIT_STRUCT(&cfg);
     cfg.backend = VELUM_BACKEND_METAL;
-    cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+    cfg.theme_preset = k_themes[g_theme_idx];
     cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
     cfg.be.mtl.device = (void *)g_dev;
+    cfg.font_path = g_font_path;
     cfg.on_action = preview_on_action;
     cfg.user = &g_ui;   /* never a stale context after the layout swap */
     g_api = velum_get_api(VELUM_API_VERSION);
@@ -2162,6 +2182,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) o.out = argv[++i];
         else if (!strcmp(argv[i], "--preset") && i + 1 < argc) o.preset = argv[++i];
         else if (!strcmp(argv[i], "--theme") && i + 1 < argc) o.theme = argv[++i];
+        else if (!strcmp(argv[i], "--font") && i + 1 < argc) o.font_path = argv[++i];
         else if (!strcmp(argv[i], "--lang") && i + 1 < argc) o.zh = !strcmp(argv[++i], "zh");
         else if (!strcmp(argv[i], "--srgb") && i + 1 < argc) o.srgb = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--modal")) o.modal = 1;
@@ -2201,9 +2222,10 @@ int main(int argc, char **argv) {
             printf("usage:\n"
                    "  interactive: %s [--edge] [--case CASE] [window options]\n"
                    "  headless:    %s --headless --out p.png [--case CASE] [options]\n"
-                   "options: --preset drawer|card --theme obsidian|slate --lang en|zh "
+                   "options: --preset drawer|card --theme obsidian|slate|parchment --lang en|zh "
                    "--srgb 0|1 --modal --dropdown --paged --changed --stepper "
                    "--stepper-last --long-segmented --toast --long --size WxH\n"
+                   "  --font PATH  optional primary face file (falls back to the platform chain)\n"
                    "  --toast-stack  four staggered notices, one of each tone\n"
                    "  --toast-combat two notices over a closed menu (the combat case)\n"
                    "  --toast-anchor top-center (default) | top-left | top-right | "
@@ -2259,6 +2281,8 @@ int main(int argc, char **argv) {
         g_case = o.case_name;
         g_edge = (o.edge || o.case_name != NULL) ? 1 : 0;
         g_zh = o.zh;
+        g_theme_idx = theme_idx_from_name(o.theme);
+        g_font_path = o.font_path;
         g_toast_anchor = toast_anchor;
         g_de = o.long_labels;
         if (o.long_labels) g_long_labels = "Bildwiederholungsrate und vertikale Synchronisation";

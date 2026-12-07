@@ -78,6 +78,9 @@ typedef struct {
     float    u0, v0, u1, v1;
     float    ox, oy, w, h, advance;
     int32_t  used;
+    /* 0 sans, 1 serif regular, 2 serif bold: part of the cache key, exactly as in the Metal
+     * backend, so a live theme swap cannot hand back the other family's glyph. */
+    uint8_t  style;
 } vk_glyph;
 
 /* A pending glyph row, copied into the ring's staging buffer before the frame's passes begin. */
@@ -236,6 +239,8 @@ typedef struct {
     int32_t rect_base, n_rect, tv_base, n_tv;
 
     velum_vk_font_t *font;
+    /* The context owns the theme; the glyph path reads font_style per tier. */
+    const velum_context_t *ctx;
     float W, H;
     int32_t encode_srgb;
     int32_t ring;
@@ -478,12 +483,12 @@ static void vk_barrier(vk_impl *m, VkCommandBuffer cmd, VkImage img, int32_t *la
  * Glyph cache
  * ------------------------------------------------------------------------------------------- */
 
-static uint32_t glyph_lookup(vk_glyph *g, uint32_t cp, float size) {
-    uint32_t h = (cp * 2654435761u) ^ ((uint32_t)(size * 4.0f) * 40503u);
+static uint32_t glyph_lookup(vk_glyph *g, uint32_t cp, float size, uint8_t style) {
+    uint32_t h = (cp * 2654435761u) ^ ((uint32_t)(size * 4.0f) * 40503u) ^ (uint32_t)style * 92345u;
     for (uint32_t i = 0; i < VK_GLYPH_SLOTS; ++i) {
         uint32_t k = (h + i) % VK_GLYPH_SLOTS;
         if (!g[k].used) return k;
-        if (g[k].cp == cp && fabsf(g[k].size - size) < 0.02f) return k;
+        if (g[k].cp == cp && g[k].style == style && fabsf(g[k].size - size) < 0.02f) return k;
     }
     return VK_GLYPH_SLOTS;
 }
@@ -513,12 +518,13 @@ static uint8_t *pending_reserve(vk_impl *m, uint32_t bytes, uint32_t *off_out) {
     return m->pending_px + (*off_out);
 }
 
-static int glyph_build(vk_impl *m, vk_glyph *g, uint32_t cp, float size) {
+static int glyph_build(vk_impl *m, vk_glyph *g, uint32_t cp, float size, uint8_t style) {
     velum_glyph_bmp_t bmp;
-    if (!velum_vk_font_rasterize(m->font, cp, size, &bmp)) return 0;
+    if (!velum_vk_font_rasterize(m->font, cp, size, (int32_t)style, &bmp)) return 0;
 
     g->cp = cp;
     g->size = size;
+    g->style = style;
     g->advance = bmp.advance;
 
     if (!bmp.pixels || bmp.w <= 2 || bmp.h <= 2) {
@@ -564,10 +570,18 @@ static int glyph_build(vk_impl *m, vk_glyph *g, uint32_t cp, float size) {
     return 1;
 }
 
-static const vk_glyph *glyph_get(vk_impl *m, uint32_t cp, float size, float *advance) {
-    uint32_t k = glyph_lookup(m->glyphs, cp, size);
+/* The face family a text tier draws in: 0 sans, 1 serif, 2 serif bold. A title takes the bold
+ * serif so a heading reads as a heading. Mirrors mtl_style_key in src/metal/velum_metal.m. */
+static uint8_t vk_style_key(const vk_impl *m, int32_t tier) {
+    if (!m || !m->ctx || m->ctx->theme.font_style != VELUM_FONT_SERIF) return 0;
+    return (tier == 0) ? 2 : 1;
+}
+
+static const vk_glyph *glyph_get(vk_impl *m, uint32_t cp, float size, uint8_t style,
+                                 float *advance) {
+    uint32_t k = glyph_lookup(m->glyphs, cp, size, style);
     if (k >= VK_GLYPH_SLOTS) { *advance = size * 0.55f; return NULL; }
-    if (!m->glyphs[k].used && !glyph_build(m, &m->glyphs[k], cp, size)) {
+    if (!m->glyphs[k].used && !glyph_build(m, &m->glyphs[k], cp, size, style)) {
         *advance = size * 0.55f;
         return NULL;
     }
@@ -596,16 +610,16 @@ static uint32_t utf8_next(const unsigned char **pp) {
 }
 
 static float vk_measure(void *impl, const char *s, int32_t tier, float size_px) {
-    (void)tier;
     if (!s || !*s) return 0.0f;
     vk_impl *m = (vk_impl *)impl;
     if (!m || !m->glyphs || !m->font) return velum_text_estimate(s, size_px);
+    uint8_t style = vk_style_key(m, tier);
 
     float w = 0.0f;
     for (const unsigned char *p = (const unsigned char *)s; *p; ) {
         uint32_t cp = utf8_next(&p);
         float adv = 0.0f;
-        if (!glyph_get(m, cp, size_px, &adv)) adv = size_px * 0.55f;
+        if (!glyph_get(m, cp, size_px, style, &adv)) adv = size_px * 0.55f;
         w += adv;
     }
     return w;
@@ -1374,13 +1388,13 @@ static void push_glyph_quad(vk_impl *m, float x0, float y0, float x1, float y1,
 }
 
 static float emit_run(vk_impl *m, const char *s, const char *end, float pen, float base_y,
-                      float size, velum_color_t col, float sc) {
+                      float size, velum_color_t col, float sc, uint8_t style) {
     const unsigned char *p = (const unsigned char *)s;
     const unsigned char *stop = (const unsigned char *)end;
     while (*p && p < stop) {
         uint32_t cp = utf8_next(&p);
         float adv = 0.0f;
-        const vk_glyph *g = glyph_get(m, cp, size, &adv);
+        const vk_glyph *g = glyph_get(m, cp, size, style, &adv);
         if (g && g->u1 > g->u0)
             push_glyph_quad(m, pen + g->ox * sc, base_y - (g->oy + g->h) * sc,
                             pen + (g->ox + g->w) * sc, base_y - g->oy * sc,
@@ -1397,6 +1411,7 @@ static void emit_text(vk_impl *m, const velum_cmd_t *k) {
     if (!text) return;
     const char *end = text + strlen(text);
     const char *ell = "\u2026";
+    uint8_t style = vk_style_key(m, k->tier);
     float ell_w = 0.0f;
     float w = vk_measure(m, text, k->tier, size);
 
@@ -1412,7 +1427,7 @@ static void emit_text(vk_impl *m, const velum_cmd_t *k) {
         while (*p) {
             uint32_t cp = utf8_next(&p);
             float adv = 0.0f;
-            (void)glyph_get(m, cp, size, &adv);
+            (void)glyph_get(m, cp, size, style, &adv);
             if (acc + adv > budget) break;
             acc += adv;
             cut = p;
@@ -1430,9 +1445,9 @@ static void emit_text(vk_impl *m, const velum_cmd_t *k) {
     float sc = k->scale > 0.0f ? k->scale : 1.0f;
     x += off_x * sc;
     float base_y = k->y + size * 0.86f * sc;
-    float pen = emit_run(m, text, end, x, base_y, size, col, sc);
+    float pen = emit_run(m, text, end, x, base_y, size, col, sc, style);
     if (ell_w > 0.0f)
-        (void)emit_run(m, ell, ell + strlen(ell), pen, base_y, size, col, sc);
+        (void)emit_run(m, ell, ell + strlen(ell), pen, base_y, size, col, sc, style);
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -1507,13 +1522,14 @@ static int vk_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *f
         const velum_cmd_t *k = &c->cmds[i];
         if (k->kind != VELUM_CMD_TEXT || !k->text) continue;
         float size = k->size > 0.0f ? k->size : 16.0f;
+        uint8_t style = vk_style_key(m, k->tier);
         for (const unsigned char *p = (const unsigned char *)k->text; *p; ) {
             uint32_t cp = utf8_next(&p);
             float adv = 0.0f;
-            (void)glyph_get(m, cp, size, &adv);
+            (void)glyph_get(m, cp, size, style, &adv);
         }
         float adv = 0.0f;
-        (void)glyph_get(m, 0x2026u, size, &adv);   /* the ellipsis emit_text may append */
+        (void)glyph_get(m, 0x2026u, size, style, &adv);   /* the ellipsis emit_text may append */
     }
 
     vk_frame_u u;
@@ -1705,6 +1721,10 @@ static int vk_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *f
                 r->sh.v[3] = k->shadow_alpha;
                 velum_color_t bc = premul(k->border);
                 r->bd.v[0] = bc.r; r->bd.v[1] = bc.g; r->bd.v[2] = bc.b; r->bd.v[3] = bc.a;
+                r->g.v[0] = k->effect[0];
+                r->g.v[1] = k->effect[1];
+                r->g.v[2] = k->effect[2];
+                r->g.v[3] = k->effect[3];
                 break;
             }
             case VELUM_CMD_TEXT:
@@ -2111,7 +2131,8 @@ int velum_vk_attach(velum_context_t *c) {
         }
     }
 
-    m->font = velum_vk_font_create(c->cfg.locale);
+    m->ctx = c;
+    m->font = velum_vk_font_create(c->cfg.locale, c->cfg.font_path);
     if (!m->font)
         fprintf(stderr, "velum vk: no glyph rasterizer available; text will be measured only\n");
 

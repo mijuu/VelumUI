@@ -2232,25 +2232,42 @@ static void test_theme_contrast(void) {
 
 /* The 7:1 floor has to hold on the *composited* panel, not on the raw token: the shader dims the
  * frame, blends the panel's translucent fill over it, then draws text on top, all in linear space.
- * A pure-white game frame is the worst case for a dark panel. */
+ * A pure-white game frame is the worst case for a dark panel and a pure-black one for a light
+ * panel, so both are checked. The blend is per channel -- a warm parchment panel must be judged on
+ * its actual hue, not on the red channel alone. */
+static float channel_lin(const velum_color_t *c, int i) {
+    return velum_srgb_to_linear1(i == 0 ? c->r : i == 1 ? c->g : c->b);
+}
+
 static float composite_luminance(const velum_theme_t *t, int white_frame, int raised) {
-    float g = white_frame ? 1.0f : 0.0f;
-    float dim = velum_srgb_to_linear1(t->bg_dim.r);
-    float bg = g + (dim - g) * t->bg_dim.a;         /* backdrop dim */
     const velum_color_t *s = raised ? &t->surface_raised : &t->surface;
-    float sr = velum_srgb_to_linear1(s->r);
-    return sr * s->a + bg * (1.0f - s->a);          /* src-over, premultiplied */
+    float out = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        float g = white_frame ? 1.0f : 0.0f;              /* the frozen frame, linear */
+        float dim = channel_lin(&t->bg_dim, i);
+        float bg = g + (dim - g) * t->bg_dim.a;            /* backdrop dim */
+        float sr = channel_lin(s, i);
+        float mixed = sr * s->a + bg * (1.0f - s->a);      /* src-over, premultiplied */
+        out += (i == 0 ? 0.2126f : i == 1 ? 0.7152f : 0.0722f) * mixed;
+    }
+    return out;
+}
+
+static float relative_luminance(const velum_color_t *c) {
+    return 0.2126f * channel_lin(c, 0) + 0.7152f * channel_lin(c, 1) +
+           0.0722f * channel_lin(c, 2);
 }
 
 static void test_contrast_on_composited_panel(void) {
-    const velum_theme_preset_t presets[2] = { VELUM_THEME_CONSOLE_OBSIDIAN,
-                                              VELUM_THEME_HORIZON_SLATE };
-    const char *names[2] = { "obsidian", "slate" };
+    const velum_theme_preset_t presets[3] = { VELUM_THEME_CONSOLE_OBSIDIAN,
+                                              VELUM_THEME_HORIZON_SLATE,
+                                              VELUM_THEME_PARCHMENT };
+    const char *names[3] = { "obsidian", "slate", "parchment" };
 
-    for (int i = 0; i < 2; ++i) {
+    for (int i = 0; i < 3; ++i) {
         velum_theme_t t;
         velum_theme_builtin(&t, presets[i]);
-        float ink = velum_srgb_to_linear1(t.text_primary.r);
+        float ink = relative_luminance(&t.text_primary);
 
         for (int white = 0; white <= 1; ++white) {
             float bg = composite_luminance(&t, white, 0);
@@ -2748,6 +2765,109 @@ static void test_set_theme_preserves_state(void) {
     CHECK(c->theme.accent.b > c->theme.accent.g, "NULL must restore the cyan obsidian preset");
 
     API()->destroy(c);
+}
+
+/* The Parchment preset is the first theme that is not just a different palette: it also asks for
+ * a vertical surface gradient, a paper grain, an inner vignette, a concentric inner rule and a
+ * serif face. Every one of those is a new optional token, so this test pins both halves of the
+ * contract -- the preset fills them in, and a zero value still means "off" for every host theme
+ * that predates them. */
+static const velum_cmd_t *panel_cmd(const velum_context_t *c) {
+    for (int32_t i = 0; i < c->cmd_n; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        /* The panel is the large rounded rect that carries the glass factor; nothing else
+         * in a drawer frame is both that big and that glassy. */
+        if (k->kind == VELUM_CMD_RECT && k->glass > 0.5f && k->w > 200.0f && k->h > 400.0f)
+            return k;
+    }
+    return NULL;
+}
+
+static void test_parchment_theme_and_surface_tokens(void) {
+    velum_theme_t p;
+    velum_theme_builtin(&p, VELUM_THEME_PARCHMENT);
+
+    CHECK(p.surface_bottom.a > 0.0f, "parchment must give the panel a bottom stop");
+    CHECK(p.text_on_accent.a > 0.0f, "parchment must name the ink for accent-filled chrome");
+    CHECK(p.control_thumb.a > 0.0f, "parchment must name the switch and slider thumb");
+    CHECK(p.panel_grain > 0.0f, "parchment must ask for paper grain, got %.3f", p.panel_grain);
+    CHECK(p.panel_vignette > 0.0f, "parchment must ask for an inner vignette");
+    CHECK(p.panel_inner_border > 0.0f, "parchment must ask for the inner rule");
+    CHECK(p.font_style == VELUM_FONT_SERIF, "parchment is a serif theme, got %d", p.font_style);
+    CHECK(p.radius_panel == 12.0f && p.radius_row == 8.0f && p.radius_modal == 14.0f,
+          "parchment corners are restrained rounded, panel=%.1f row=%.1f modal=%.1f",
+          p.radius_panel, p.radius_row, p.radius_modal);
+
+    /* The light panel must stay legible over both a white and a black frame; see the 7:1 floor
+     * in test_contrast_on_composited_panel for the numeric half of this. */
+    CHECK(p.text_primary.r < p.surface.r, "parchment ink must be darker than its paper");
+
+    /* Derived chrome: a dark preset has no explicit tokens, so the fallbacks must reproduce the
+     * colours those three call sites used before the tokens existed. */
+    velum_theme_t o;
+    velum_theme_builtin(&o, VELUM_THEME_CONSOLE_OBSIDIAN);
+    velum_color_t oi = velum_ink_on_accent(&o);
+    CHECK(oi.r == o.toast_bg.r && oi.g == o.toast_bg.g && oi.b == o.toast_bg.b,
+          "the dark preset must fall back to toast_bg for accent ink");
+    CHECK(oi.a == 1.0f, "the accent ink fallback must be opaque, got %.2f", oi.a);
+    velum_color_t ot = velum_control_thumb(&o);
+    CHECK(ot.r == o.text_primary.r && ot.a == o.text_primary.a,
+          "the dark preset must fall back to text_primary for the thumb");
+
+    velum_color_t pi = velum_ink_on_accent(&p);
+    CHECK(pi.r == p.text_on_accent.r && pi.a == 1.0f,
+          "parchment ink on accent is its own token, not the toast surface");
+    velum_color_t pt = velum_control_thumb(&p);
+    CHECK(pt.r == p.control_thumb.r && pt.g == p.control_thumb.g,
+          "parchment thumbs are their own token, not the ink");
+
+    /* And the draw list: the panel must carry the gradient, grain, vignette and inner rule, while
+     * the dark preset must still emit a flat fill with every finish at zero. */
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    API()->set_theme(c, &p);
+    render_null(c, 1920, 1080);
+
+    const velum_cmd_t *k = panel_cmd(c);
+    CHECK(k != NULL, "the drawer must emit a panel rect");
+    if (k) {
+        CHECK(k->fill2.r != k->fill.r || k->fill2.g != k->fill.g,
+              "the parchment panel must be a gradient, top==bottom");
+        CHECK(k->fill2.r < k->fill.r, "the parchment gradient must darken downward");
+        CHECK(k->effect[0] > 0.0f && k->effect[0] == p.panel_grain, "grain reaches the draw list");
+        CHECK(k->effect[1] == p.panel_vignette, "vignette reaches the draw list");
+        CHECK(k->effect[2] > 0.0f, "the inner rule inset must be in pixels, got %.2f", k->effect[2]);
+        CHECK(k->effect[3] > 0.0f, "the dp factor must ride along for the grain cell");
+    }
+
+    API()->set_theme(c, &o);
+    render_null(c, 1920, 1080);
+    const velum_cmd_t *ok = panel_cmd(c);
+    CHECK(ok != NULL, "the dark drawer must emit a panel rect too");
+    if (ok) {
+        CHECK(ok->fill2.r == ok->fill.r && ok->fill2.a == ok->fill.a,
+              "a dark preset must keep a flat fill");
+        CHECK(ok->effect[0] == 0.0f && ok->effect[1] == 0.0f && ok->effect[2] == 0.0f,
+              "a dark preset must carry no grain, vignette or inner rule");
+    }
+    API()->destroy(c);
+
+    /* Short struct: a host built against the header from before these tokens existed passes a
+     * theme that stops at surface_bottom. Everything after it must read as zero/unset. */
+    velum_context_t *s = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    velum_theme_t short_t;
+    VELUM_INIT_STRUCT(&short_t);
+    velum_theme_builtin(&short_t, VELUM_THEME_CONSOLE_OBSIDIAN);
+    short_t.struct_size = (uint32_t)offsetof(velum_theme_t, surface_bottom);
+    API()->set_theme(s, &short_t);
+    CHECK(s->theme.surface_bottom.a == 0.0f, "a truncated theme must not invent a gradient stop");
+    CHECK(s->theme.panel_grain == 0.0f && s->theme.panel_inner_border == 0.0f,
+          "a truncated theme must not invent a finish");
+    CHECK(s->theme.font_style == VELUM_FONT_SANS, "a truncated theme must stay sans");
+    render_null(s, 1920, 1080);   /* and it must still lay out */
+    API()->destroy(s);
 }
 
 /* Chrome strings: defaults when unset, per-field override when set. */
@@ -5927,6 +6047,7 @@ int main(void) {
     test_language_switch_keeps_values();
     test_theme_completion();
     test_set_theme_preserves_state();
+    test_parchment_theme_and_surface_tokens();
     test_chrome_strings();
     test_gamepad_type_labels();
     test_gamepad_type_preserves_state();

@@ -239,6 +239,10 @@ typedef struct velum_cmd_t {
     float max_w;
     float size;              /* pixel size for TEXT */
     float scale;             /* TEXT: affine glyph scale about (x, y); 0 or 1 = unscaled */
+    /* RECT surface finish (appended: internal only). [0] paper grain 0..1, [1] inner vignette
+     * 0..1, [2] inner hairline inset in px (0 = off), [3] the frame's dp -> px factor, so a
+     * grain cell stays the same optical size at every scale. All zero is a plain fill. */
+    float effect[4];
 } velum_cmd_t;
 
 /* ---------------------------------------------------------------------------------------------
@@ -332,6 +336,7 @@ struct velum_context_t {
     velum_gamepad_type_t gamepad_type;  /* chrome labels only, never semantics */
     int32_t chrome_dirty;               /* at least one frame is needed after a chrome swap */
     velum_change_fn on_change;          /* user-driven value changes; NULL = not reported */
+    char *font_path;                    /* owned copy of cfg.font_path, or NULL */
 
     velum_item_t *items;        /* owned flat copy of every page's items */
     velum_page_t *pages;        /* owned; items[i].items points into `items` */
@@ -580,6 +585,13 @@ extern const velum_surface_ops_t velum_surface_info;
 /* theme.c */
 void velum_theme_builtin(velum_theme_t *t, velum_theme_preset_t preset);
 void velum_theme_complete(velum_theme_t *t);   /* fill 0-valued fields with defaults */
+/* Ink that reads on a solid accent/warn/danger fill. `text_on_accent` when the theme sets one,
+ * otherwise the historical `toast_bg` (which is the dark ink on those dark themes). Always
+ * returns full opacity: a translucent label on a solid disc is unreadable at any size. */
+velum_color_t velum_ink_on_accent(const velum_theme_t *t);
+/* The switch and slider knob. `control_thumb` when the theme sets one, otherwise
+ * `text_primary`, which is what the dark presets have always drawn. */
+velum_color_t velum_control_thumb(const velum_theme_t *t);
 
 /* layout.c */
 void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi);

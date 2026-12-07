@@ -252,7 +252,7 @@ static toast_tone_t tone_for(const velum_theme_t *t, velum_toast_icon_t icon) {
             c.badge_fill = t->accent;
             c.badge_rim = t->accent;
             c.badge_rim_w = 0.0f;
-            c.glyph_col = t->toast_bg;   /* ink on the solid disc */
+            c.glyph_col = velum_ink_on_accent(t);   /* ink on the solid disc */
             c.pill_rim = velum_color_mix(&t->hairline_strong, &t->accent, 0.55f);
             c.ink = t->text_primary;
             break;
@@ -261,7 +261,7 @@ static toast_tone_t tone_for(const velum_theme_t *t, velum_toast_icon_t icon) {
             c.badge_fill = t->warn;
             c.badge_rim = t->warn;
             c.badge_rim_w = 0.0f;
-            c.glyph_col = t->toast_bg;
+            c.glyph_col = velum_ink_on_accent(t);
             c.pill_rim = velum_color_mix(&t->hairline_strong, &t->warn, 0.55f);
             c.ink = t->text_primary;
             break;
@@ -270,7 +270,7 @@ static toast_tone_t tone_for(const velum_theme_t *t, velum_toast_icon_t icon) {
             c.badge_fill = t->danger;
             c.badge_rim = t->danger;
             c.badge_rim_w = 0.0f;
-            c.glyph_col = t->toast_bg;
+            c.glyph_col = velum_ink_on_accent(t);
             c.pill_rim = t->danger;
             c.ink = t->danger;
             break;

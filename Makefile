@@ -184,6 +184,14 @@ snapshot: $(PREVIEW)
 	$(PREVIEW) --headless --out $(SNAPDIR)/38_toast_bottom_right_card_en.png \
 		--preset card --theme slate --lang en --toast-stack --toast-anchor bottom-right \
 		--srgb 1 --size 1920x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/39_parchment_drawer_zh.png \
+		--preset drawer --theme parchment --lang zh --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/40_parchment_card_en.png \
+		--preset card --theme parchment --lang en --srgb 1 --size 1920x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/41_parchment_modal_toast_zh.png \
+		--preset drawer --theme parchment --lang zh --modal --toast --srgb 1 --size 1920x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/42_parchment_overlay_card_zh.png \
+		--preset card --theme parchment --lang zh --paged --srgb 1 --size 2400x1080
 
 # The same scenarios, recorded by the Vulkan backend through MoltenVK. The flags are identical to
 # `snapshot` above, plus --backend vulkan, so a pixel diff measures the two renderers and nothing
@@ -220,6 +228,10 @@ snapshot-vk: $(PREVIEW)
 	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/38_toast_bottom_right_card_en.png \
 		--preset card --theme slate --lang en --toast-stack --toast-anchor bottom-right \
 		--srgb 1 --size 1920x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/39_parchment_drawer_zh.png \
+		--preset drawer --theme parchment --lang zh --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/40_parchment_card_en.png \
+		--preset card --theme parchment --lang en --srgb 1 --size 1920x1080
 
 # The Android text path on a Mac: a second libvelum.dylib whose only difference is the FreeType
 # rasterizer, plus a previewer binary that lives beside it so @loader_path picks it up. This is
@@ -254,6 +266,10 @@ snapshot-vk-ft: $(BUILD)/ft/velum_preview
 		--preset drawer --theme obsidian --lang en --type xbox --pad-test --srgb 1 --size 2400x1080
 	$(BUILD)/ft/velum_preview --headless --backend vulkan --out $(SNAPDIR_FT)/35_info_modal_drawer_zh.png \
 		--preset drawer --theme obsidian --lang zh --cheats-detail --srgb 1 --size 2400x1080
+	$(BUILD)/ft/velum_preview --headless --backend vulkan --out $(SNAPDIR_FT)/39_parchment_drawer_zh.png \
+		--preset drawer --theme parchment --lang zh --srgb 1 --size 2400x1080
+	$(BUILD)/ft/velum_preview --headless --backend vulkan --out $(SNAPDIR_FT)/40_parchment_card_en.png \
+		--preset card --theme parchment --lang en --srgb 1 --size 1920x1080
 
 # The embedded SPIR-V is generated from src/vk/shaders/; these targets keep it honest.
 shaders:

@@ -596,8 +596,7 @@ static void confirm_layout(velum_context_t *c, const velum_layout_t *L, const ve
     float gap = t->button_gap * s;
     float bw = (M.w - pad * 1.6f - gap) * 0.5f;
     float by = M.y + M.h - pad * 0.8f - bh;
-    velum_color_t dark_ink = t->toast_bg;
-    dark_ink.a = 1.0f;
+    velum_color_t dark_ink = velum_ink_on_accent(t);
     /* The selection is one spring, so the two buttons cross-fade towards and away from it
      * instead of swapping colour in a single frame. At rest each endpoint is exact. */
     float sel_t = velum_clampf(c->overlay_sel_anim.x, 0.0f, 1.0f);

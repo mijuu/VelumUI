@@ -96,6 +96,7 @@ int64_t velum_now_ns(void) {
 /* Themes. Values are the ones in docs/DESIGN_SPEC.md section 3.                               */
 
 static void theme_common(velum_theme_t *t) {
+    memset(t, 0, sizeof *t);
     t->struct_size = (uint32_t)sizeof *t;
     t->type_title = 21.0f;
     t->type_body = 15.5f;
@@ -174,6 +175,46 @@ static void theme_common(velum_theme_t *t) {
 
 void velum_theme_builtin(velum_theme_t *t, velum_theme_preset_t preset) {
     theme_common(t);
+    if (preset == VELUM_THEME_PARCHMENT) {
+        /* A classical tactical-RPG surface: opaque warm paper, sepia ink, burnished bronze.
+         * The panel alphas are near 1.0 on purpose -- parchment is not glass, so the game frame
+         * must not glow through it. Contrast of `text_primary` on the composited panel clears
+         * 11:1 over both a black and a white frame (see docs/DESIGN_SPEC.md section 10). */
+        t->bg_dim = velum_color_srgb(18, 13, 8, 0.58f);
+        t->bg_vignette = velum_color_srgb(14, 9, 5, 0.45f);
+        t->surface = velum_color_srgb(238, 230, 211, 0.98f);
+        t->surface_bottom = velum_color_srgb(222, 209, 181, 0.98f);
+        t->surface_raised = velum_color_srgb(248, 242, 228, 0.99f);
+        t->surface_sunken = velum_color_srgb(207, 193, 165, 0.90f);
+        t->hairline = velum_color_srgb(92, 72, 48, 0.24f);
+        t->hairline_strong = velum_color_srgb(92, 72, 48, 0.48f);
+        t->text_primary = velum_color_srgb(43, 33, 24, 1.0f);
+        t->text_secondary = velum_color_srgb(94, 77, 58, 1.0f);
+        t->text_disabled = velum_color_srgb(150, 134, 112, 1.0f);
+        t->accent = velum_color_srgb(142, 95, 32, 1.0f);
+        t->accent_soft = velum_color_srgb(156, 108, 40, 0.18f);
+        t->warn = velum_color_srgb(160, 88, 16, 1.0f);
+        t->danger = velum_color_srgb(166, 51, 46, 1.0f);
+        t->toast_bg = velum_color_srgb(242, 234, 215, 0.96f);
+        t->text_on_accent = velum_color_srgb(251, 246, 234, 1.0f);
+        t->control_thumb = velum_color_srgb(251, 246, 234, 1.0f);
+        /* Restrained rounded corners: softer than the battle-card idiom, tighter than the glass
+         * presets, and close enough to the pill controls inside the panel that the two
+         * geometries read as one language. The inner rule follows the same curve. */
+        t->radius_panel = 12.0f;
+        t->radius_row = 8.0f;
+        t->radius_modal = 14.0f;
+        /* A tighter, softer shadow: paper on a table, not glass floating over a frame. */
+        t->shadow_blur = 24.0f;
+        t->shadow_offset_y = 6.0f;
+        t->shadow_alpha = 0.42f;
+        t->panel_grain = 0.045f;
+        t->panel_vignette = 0.13f;
+        /* Sits inside the 5 dp rail indicator, so the double rule never collides with it. */
+        t->panel_inner_border = 3.0f;
+        t->font_style = VELUM_FONT_SERIF;
+        return;
+    }
     if (preset == VELUM_THEME_HORIZON_SLATE) {
         t->bg_dim = velum_color_srgb(10, 14, 20, 0.45f);
         t->surface = velum_color_srgb(42, 51, 64, 0.92f);
@@ -259,7 +300,33 @@ void velum_theme_complete(velum_theme_t *t) {
     if (!(t->info_modal_max_h > 0.0f)) t->info_modal_max_h = d.info_modal_max_h;
     if (!(t->section_h > 0.0f)) t->section_h = d.section_h;
 
+    /* Surface finish. Zero is the documented "inert" value, so these are clamped rather than
+     * defaulted: a theme that asks for no grain must not inherit someone else's paper. */
+    if (!(t->panel_grain > 0.0f)) t->panel_grain = 0.0f;
+    if (t->panel_grain > 1.0f) t->panel_grain = 1.0f;
+    if (!(t->panel_vignette > 0.0f)) t->panel_vignette = 0.0f;
+    if (t->panel_vignette > 1.0f) t->panel_vignette = 1.0f;
+    if (!(t->panel_inner_border > 0.0f)) t->panel_inner_border = 0.0f;
+    if (t->font_style != VELUM_FONT_SERIF) t->font_style = VELUM_FONT_SANS;
+
     t->struct_size = (uint32_t)sizeof *t;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Derived inks.                                                                               */
+
+velum_color_t velum_ink_on_accent(const velum_theme_t *t) {
+    /* `toast_bg` is the historical ink here: every dark preset already painted its accent-filled
+     * buttons and badges with it, so falling back to it keeps those frames byte-identical. */
+    if (!t) { velum_color_t z = { 0, 0, 0, 1 }; return z; }
+    velum_color_t c = t->text_on_accent.a > 0.0f ? t->text_on_accent : t->toast_bg;
+    c.a = 1.0f;
+    return c;
+}
+
+velum_color_t velum_control_thumb(const velum_theme_t *t) {
+    if (!t) { velum_color_t z = { 0, 0, 0, 1 }; return z; }
+    return t->control_thumb.a > 0.0f ? t->control_thumb : t->text_primary;
 }
 
 /* ------------------------------------------------------------------------------------------ */

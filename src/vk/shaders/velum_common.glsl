@@ -32,3 +32,22 @@ vec3 velum_encode_premul(vec3 c, float a) {
     if (a <= 0.0001) return vec3(0.0);
     return velum_srgb_encode(c / a) * a;
 }
+
+// Sine-free algebraic 2D hash (Mikkelsen / McEwan), and value noise built on it. Used only for
+// the optional paper grain, so a flat theme costs one compare. Mirrored character for character
+// in Metal's velum_hash / velum_vnoise: a snapshot diff must measure the renderer, not the port.
+float velum_hash(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float velum_vnoise(vec2 p) {
+    vec2 i = floor(p), f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    float a = velum_hash(i);
+    float b = velum_hash(i + vec2(1.0, 0.0));
+    float c = velum_hash(i + vec2(0.0, 1.0));
+    float d = velum_hash(i + vec2(1.0, 1.0));
+    return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
+}

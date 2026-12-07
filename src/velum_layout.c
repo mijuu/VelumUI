@@ -140,6 +140,8 @@ void velum_cmds_transform(velum_context_t *c, int32_t from, float cx, float cy, 
                 k->fill2.a *= alpha;
                 k->border.a *= alpha;
                 k->shadow_alpha *= alpha;
+                k->effect[2] *= scale;
+                k->effect[3] *= scale;
                 break;
             case VELUM_CMD_TEXT:
                 k->x = cx + (k->x - cx) * scale + dx;
@@ -222,6 +224,17 @@ void velum_paint_panel(velum_context_t *c, const velum_layout_t *L, const velum_
     k->radius = (modal_like ? t->radius_modal : t->radius_panel) * L->s;
     k->fill = modal_like ? t->surface_raised : t->surface;
     k->fill2 = k->fill;
+    /* A theme may give the panel a vertical gradient, a paper grain, an inner edge vignette and
+     * a concentric inner rule. All four are inert at their zero value, so the dark presets keep
+     * a flat fill and every existing frame stays byte-identical. */
+    if (t->surface_bottom.a > 0.0f) {
+        k->fill2 = modal_like ? velum_color_mix(&t->surface_raised, &t->surface_bottom, 0.55f)
+                              : t->surface_bottom;
+    }
+    k->effect[0] = t->panel_grain;
+    k->effect[1] = t->panel_vignette;
+    k->effect[2] = t->panel_inner_border * L->s;
+    k->effect[3] = L->s;
     k->glass = open_t;
     velum_shadow(k, t, L->s, open_t * (modal_like ? 1.4f : 1.0f));
     velum_border(k, modal_like ? t->hairline_strong : t->hairline, 1.0f * L->s);

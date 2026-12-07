@@ -858,6 +858,13 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
     c->has_custom_theme = have_custom;
     c->cfg.custom_theme = have_custom ? &c->custom_theme : NULL;
 
+    /* The optional primary face is copied for the same reason: the backend may open it long
+     * after the host's config went out of scope. */
+    if (c->cfg.font_path && *c->cfg.font_path) {
+        c->font_path = dup_str(c->cfg.font_path);
+        c->cfg.font_path = c->font_path;
+    }
+
     c->layout = c->cfg.layout_preset;
     c->panel.x = 0.0f; c->panel.target = 0.0f; c->panel.v = 0.0f;
     c->item = 0; c->page = 0; c->overlay = VELUM_OVERLAY_NONE;
@@ -914,6 +921,7 @@ static void ctx_destroy(velum_context_t *c) {
     free(c->pages);
     free(c->title);
     free(c->subtitle);
+    free(c->font_path);
     free(c->plan_buf);
     velum_info_free(c);
     pthread_mutex_destroy(&c->mu);
@@ -1367,6 +1375,9 @@ void velum_set_theme(velum_context_t *c, const velum_theme_t *theme) {
         velum_theme_builtin(&c->theme, c->cfg.theme_preset);
     }
     velum_theme_complete(&c->theme);
+
+    /* A palette swap can change the type family, which changes every advance in the frame. */
+    c->chrome_dirty = 1;
 
     /* Springs keep their current position but adopt the new constants, so a theme swap does not
      * teleport the panel or the focus ring. */

@@ -47,7 +47,7 @@ void velum_paint_switch(velum_context_t *c, const velum_item_t *it, int32_t focu
         kb->x = px + inset + travel * inert; kb->y = py + inset;
         kb->w = knob; kb->h = knob;
         kb->radius = knob * 0.5f;
-        kb->fill = c->theme.text_primary;
+        kb->fill = velum_control_thumb(&c->theme);
         kb->fill2 = kb->fill;
         /* A contact shadow, not a drop shadow: it only has to lift the thumb off the track. */
         kb->shadow = c->theme.bg_vignette;
@@ -253,7 +253,25 @@ void velum_paint_slider(velum_context_t *c, const velum_item_t *it, int32_t focu
                    tx, ty + th * 0.5f - tzh * 0.5f, track_w, tzh, VELUM_ZONE_PRIO_PART);
     velum_zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SLIDER_KNOB, item, focus, -1,
                    kcx - kzh * 0.5f, kcy - kzh * 0.5f, kzh, kzh, VELUM_ZONE_PRIO_PART + 1);
-    velum_rect_fill(c, kx, ky, kr * 2.0f, kr * 2.0f, kr, t->text_primary);
+    {
+        /* The knob is a control, not a glyph: on a light theme it needs its own ink, and a rim
+         * so a porcelain knob still reads against a pale track. At the zero value these tokens
+         * keep the dark presets exactly as they were: `text_primary`, no border, no shadow. */
+        velum_cmd_t *kb = velum_cmd_push(c, VELUM_CMD_RECT);
+        if (kb) {
+            kb->x = kx; kb->y = ky; kb->w = kr * 2.0f; kb->h = kr * 2.0f; kb->radius = kr;
+            kb->fill = velum_control_thumb(t);
+            kb->fill2 = kb->fill;
+            if (t->control_thumb.a > 0.0f) {
+                velum_border(kb, t->accent, 1.5f * s);
+                kb->shadow = t->bg_vignette;
+                kb->shadow.a = 1.0f;
+                kb->shadow_blur = 4.0f * s;
+                kb->shadow_off = 1.0f * s;
+                kb->shadow_alpha = t->shadow_alpha * 0.75f;
+            }
+        }
+    }
 
     char buf[32];
     snprintf(buf, sizeof buf, "%d", (int)(it->value.f + 0.5f));

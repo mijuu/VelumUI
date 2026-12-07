@@ -38,16 +38,24 @@ typedef struct velum_glyph_bmp_t {
 typedef struct velum_vk_font_t velum_vk_font_t;
 
 /* `locale` is a BCP 47 hint ("zh-Hans", "ja", ...) used only to order the CJK faces. NULL means
- * the platform default. Returns NULL when no rasterizer is compiled in or nothing could be
- * opened; the caller then falls back to velum_text_estimate for measurement. */
-velum_vk_font_t *velum_vk_font_create(const char *locale);
+ * the platform default. `font_path` is an optional file the host names as the primary face; NULL
+ * means the platform chain only. A path that does not open is not fatal -- the chain is still
+ * there. Returns NULL when no rasterizer is compiled in or nothing could be opened; the caller
+ * then falls back to velum_text_estimate for measurement. */
+velum_vk_font_t *velum_vk_font_create(const char *locale, const char *font_path);
 void             velum_vk_font_destroy(velum_vk_font_t *f);
 
-/* Rasterizes one codepoint at `size_px`. Returns 1 on success, 0 when no face in the chain has
- * the codepoint (or the build has no rasterizer). On success `out` is filled and
- * out->pixels is non-NULL for any glyph with ink; a space returns 1 with pixels == NULL, w == h
- * == 0 and a valid advance, which is exactly what the atlas wants. */
-int velum_vk_font_rasterize(velum_vk_font_t *f, uint32_t cp, float size_px, velum_glyph_bmp_t *out);
+/* Rasterizes one codepoint at `size_px`. `style_key` selects the family the theme asked for:
+ *   0  platform sans          (the historical single-font path)
+ *   1  platform serif         (VELUM_FONT_SERIF, regular weight)
+ *   2  platform serif, bold   (VELUM_FONT_SERIF, title tier)
+ * It is part of the cache key, so the same codepoint can live in the atlas twice at different
+ * weights. Returns 1 on success, 0 when no face in the chain has the codepoint (or the build has
+ * no rasterizer). On success `out` is filled and out->pixels is non-NULL for any glyph with ink;
+ * a space returns 1 with pixels == NULL, w == h == 0 and a valid advance, which is exactly what
+ * the atlas wants. */
+int velum_vk_font_rasterize(velum_vk_font_t *f, uint32_t cp, float size_px, int32_t style_key,
+                            velum_glyph_bmp_t *out);
 
 /* 1 when this build has a real rasterizer. The backend uses it to decide whether to allocate the
  * atlas at all. */

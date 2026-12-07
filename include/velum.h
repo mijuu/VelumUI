@@ -48,7 +48,11 @@ typedef enum velum_backend_t {
 typedef enum velum_theme_preset_t {
     VELUM_THEME_CONSOLE_OBSIDIAN = 0,  /* default: deep glass, cyan accent */
     VELUM_THEME_HORIZON_SLATE    = 1,  /* lighter graphite glass, mint accent */
-    VELUM_THEME_CUSTOM           = 2   /* use velum_config_t::custom_theme */
+    VELUM_THEME_CUSTOM           = 2,  /* use velum_config_t::custom_theme */
+    /* Opaque warm parchment with dark sepia ink, burnished bronze accent, near-square
+     * corners, a subtle paper grain and a concentric inner rule: a classical tactical-RPG
+     * menu. Serif type by default (see font_style). */
+    VELUM_THEME_PARCHMENT        = 3
 } velum_theme_preset_t;
 
 typedef enum velum_layout_preset_t {
@@ -58,6 +62,14 @@ typedef enum velum_layout_preset_t {
 
 /* A color authored in sRGB, straight (non-premultiplied) alpha. */
 typedef struct velum_color_t { float r, g, b, a; } velum_color_t;
+
+/* Typeface family hint. The library still owns glyph selection and the fallback chain: this
+ * only switches the platform family (a UI sans, or the platform's serif/Mincho/Songti), so a
+ * host never ships a font file to get a classical look. An explicit font_path overrides it. */
+typedef enum velum_font_style_t {
+    VELUM_FONT_SANS  = 0,   /* platform UI sans (default) */
+    VELUM_FONT_SERIF = 1    /* platform serif: Palatino/Songti/Hiragino Mincho on Apple, Noto Serif elsewhere */
+} velum_font_style_t;
 
 /* Every visual value the library uses. No other source of visual constants exists; see
  * docs/DESIGN_SPEC.md for the meaning and the default theme's values. Sizes are in dp. */
@@ -134,6 +146,16 @@ typedef struct velum_theme_t {
     float info_modal_w;
     float info_modal_max_h;
     float section_h;
+
+    /* Surface finish and type family (appended: hosts must recompile). Every one of these is
+     * inert at its zero value, so an older theme struct renders exactly as before. */
+    velum_color_t surface_bottom;   /* panel vertical gradient bottom; a == 0 = flat `surface` */
+    velum_color_t text_on_accent;   /* ink over a solid accent/warn/danger fill; a == 0 = `toast_bg` */
+    velum_color_t control_thumb;    /* switch/slider knob; a == 0 = `text_primary` */
+    float panel_grain;              /* 0..1 procedural paper grain on panels */
+    float panel_vignette;           /* 0..1 inner edge darkening on panels */
+    float panel_inner_border;       /* dp inset of a concentric inner hairline; 0 = off */
+    int32_t font_style;             /* velum_font_style_t */
 } velum_theme_t;
 
 /* ---------------------------------------------------------------------------------------------
@@ -410,6 +432,12 @@ typedef struct velum_config_t {
             int32_t has_dynamic_rendering;
         } vk;
     } be;
+
+    /* Optional first face of the glyph chain (appended: hosts must recompile). A path to a
+     * .ttf/.otf/.ttc on the device; the platform cascade still follows it, so a partial face
+     * never turns CJK or the controller glyphs into boxes. NULL = platform fonts only. The
+     * string is copied. */
+    const char *font_path;
 } velum_config_t;
 
 /* ---------------------------------------------------------------------------------------------

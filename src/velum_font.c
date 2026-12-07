@@ -287,6 +287,7 @@ static void font_open_serif(velum_font_t *f, const char *locale, int32_t bold) {
                            : sizeof latin_reg / sizeof latin_reg[0]);
     font_add_selected(f, "/system/fonts/NotoSerifCJK-Regular.ttc", cjk_family, weight);
     font_open_entries(f, symbols, sizeof symbols / sizeof symbols[0]);
+    (void)hant;   /* the Android chain picks Han through cjk_family, not this flag */
 #elif defined(__APPLE__)
     /* Palatino is the Latin serif CoreText uses here, so the two builds share a Latin face.
      * Songti supplies Han and Apple Symbols the controller glyphs -- a serif Latin face has

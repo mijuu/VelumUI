@@ -1,16 +1,15 @@
-/* Glyph rasterization: three builds, one interface. See velum_vk_font.h for the contract.
+/* Glyph rasterization: three builds, one interface. See velum_font.h for the contract.
  *
- * The CoreText build is a literal port of glyph_build() in src/metal/velum_metal.m. That is on
- * purpose: the macOS Vulkan snapshots are compared against the Metal ones, and if the two text
- * paths disagreed about a bearing or an advance the comparison would be measuring the port rather
- * than the renderer.
+ * Shared by both backends: the Metal backend and the Vulkan backend each own an atlas
+ * (src/velum_atlas.c) but neither owns a rasterizer, so the two can never disagree about a
+ * bearing or an advance. The snapshot harness relies on exactly that.
  *
  * The FreeType build is the shipping Android path. System fonts are opened as a *chain* rather
  * than one face: Android's default sans has no CJK and no controller glyphs, so a codepoint is
  * looked up in each face until one claims it. That is the same shape as the platform cascade
  * CoreText performs internally, done explicitly because FreeType does not do it for us.
  */
-#include "velum_vk_font.h"
+#include "velum_font.h"
 
 #include <math.h>
 #include <stddef.h>
@@ -28,7 +27,7 @@
 #include <ft2build.h>
 #include FT_FREETYPE_H
 
-struct velum_vk_font_t {
+struct velum_font_t {
     FT_Library lib;
     FT_Face    faces[VELUM_FONT_MAX_FACES];
     int32_t    n;
@@ -39,7 +38,7 @@ struct velum_vk_font_t {
     int32_t    count[3];
 };
 
-static int font_add(velum_vk_font_t *f, const char *path, int32_t face_index) {
+static int font_add(velum_font_t *f, const char *path, int32_t face_index) {
     if (f->n >= VELUM_FONT_MAX_FACES) return 0;
     FT_Face face = NULL;
     if (FT_New_Face(f->lib, path, (FT_Long)face_index, &face) != 0 || !face) return 0;
@@ -61,7 +60,7 @@ static int font_add(velum_vk_font_t *f, const char *path, int32_t face_index) {
  * adding them all fills the face array before the chain ever reaches the symbols face, and the
  * controller glyphs (‹ › ▾ ✕ △ □ ○) silently become boxes. Scoring and opening a single face per
  * file keeps the chain at roughly six entries: Latin, One CJK family, One symbol family. */
-static int font_add_selected(velum_vk_font_t *f, const char *path, const char *family_substr,
+static int font_add_selected(velum_font_t *f, const char *path, const char *family_substr,
                              const char *style_substr) {
     if (f->n >= VELUM_FONT_MAX_FACES) return 0;
 
@@ -96,7 +95,7 @@ static int font_add_selected(velum_vk_font_t *f, const char *path, const char *f
 }
 
 /* One face per file: the single face of a .ttf/.otf, or the best one out of a collection. */
-static int font_add_any(velum_vk_font_t *f, const char *path) {
+static int font_add_any(velum_font_t *f, const char *path) {
     return font_add_selected(f, path, NULL, NULL);
 }
 
@@ -118,7 +117,7 @@ typedef struct font_entry {
     const char *style;    /* style_name substring, or NULL for "prefer Regular" */
 } font_entry;
 
-static void font_open_entries(velum_vk_font_t *f, const font_entry *e, size_t n) {
+static void font_open_entries(velum_font_t *f, const font_entry *e, size_t n) {
     for (size_t i = 0; i < n; ++i) {
         if (e[i].family || e[i].style) font_add_selected(f, e[i].path, e[i].family, e[i].style);
         else font_add_any(f, e[i].path);
@@ -126,14 +125,14 @@ static void font_open_entries(velum_vk_font_t *f, const font_entry *e, size_t n)
 }
 
 /* Closes the run that started at `start` and records where it begins and how long it is. */
-static void font_close_run(velum_vk_font_t *f, int32_t style, int32_t start) {
+static void font_close_run(velum_font_t *f, int32_t style, int32_t start) {
     f->first[style] = start;
     f->count[style] = f->n - start;
 }
 
 /* The sans chain, which is what every theme used before font_style existed. Byte-for-byte the
  * file list the library has always opened, so a sans theme's atlas is unchanged. */
-static void font_open_sans(velum_vk_font_t *f, const char *locale) {
+static void font_open_sans(velum_font_t *f, const char *locale) {
     const char *cjk_family = cjk_family_for_locale(locale);
 #if defined(__ANDROID__)
     /* Android: the file set the platform itself uses. Roboto first for Latin, then one regional
@@ -215,12 +214,11 @@ static void font_open_sans(velum_vk_font_t *f, const char *locale) {
 
 /* The serif chain: Latin serif, one regional Han serif, the Mincho face, then the symbol face.
  *
- * This mirrors the cascade mtl_face() builds for CoreText -- Palatino for Latin, Songti for Han,
- * Hiragino Mincho for kana -- so the FreeType build lands on faces that *look* like the CoreText
- * one even though it cannot reproduce it exactly. Two chains, because a variable-weight file is
- * not something this build can be sure of: `bold` picks the Bold/W6 face outright rather than
- * synthesizing one. */
-static void font_open_serif(velum_vk_font_t *f, const char *locale, int32_t bold) {
+ * The FreeType build cannot reproduce the CoreText cascade exactly, but it can land on faces that
+ * look the same: Palatino for Latin, Songti for Han, Hiragino Mincho for kana. Two chains, because
+ * a variable-weight file is not something this build can be sure of: `bold` picks the Bold/W6 face
+ * outright rather than synthesizing one. */
+static void font_open_serif(velum_font_t *f, const char *locale, int32_t bold) {
     const char *cjk_family = cjk_family_for_locale(locale);
     int32_t hant = locale && (strstr(locale, "zh-Hant") || strstr(locale, "zh-TW") ||
                               strstr(locale, "zh-HK"));
@@ -289,7 +287,7 @@ static void font_open_serif(velum_vk_font_t *f, const char *locale, int32_t bold
 #endif
 }
 
-static void font_open_chain(velum_vk_font_t *f, const char *locale, const char *font_path) {
+static void font_open_chain(velum_font_t *f, const char *locale, const char *font_path) {
     int32_t start = 0;
 
     /* The host's face comes first in every run, so a theme that asks for sans still honours
@@ -309,8 +307,8 @@ static void font_open_chain(velum_vk_font_t *f, const char *locale, const char *
     font_close_run(f, 2, start);
 }
 
-velum_vk_font_t *velum_vk_font_create(const char *locale, const char *font_path) {
-    velum_vk_font_t *f = (velum_vk_font_t *)calloc(1, sizeof *f);
+velum_font_t *velum_font_create(const char *locale, const char *font_path) {
+    velum_font_t *f = (velum_font_t *)calloc(1, sizeof *f);
     if (!f) return NULL;
     if (FT_Init_FreeType(&f->lib) != 0) { free(f); return NULL; }
 
@@ -323,16 +321,16 @@ velum_vk_font_t *velum_vk_font_create(const char *locale, const char *font_path)
     return f;
 }
 
-void velum_vk_font_destroy(velum_vk_font_t *f) {
+void velum_font_destroy(velum_font_t *f) {
     if (!f) return;
     for (int32_t i = 0; i < f->n; ++i) FT_Done_Face(f->faces[i]);
     FT_Done_FreeType(f->lib);
     free(f);
 }
 
-int velum_vk_font_available(void) { return 1; }
+int velum_font_available(void) { return 1; }
 
-int velum_vk_font_rasterize(velum_vk_font_t *f, uint32_t cp, float size_px, int32_t style_key,
+int velum_font_rasterize(velum_font_t *f, uint32_t cp, float size_px, int32_t style_key,
                             velum_glyph_bmp_t *out) {
     if (!f || !out) return 0;
     memset(out, 0, sizeof *out);
@@ -426,13 +424,13 @@ int velum_vk_font_rasterize(velum_vk_font_t *f, uint32_t cp, float size_px, int3
 #include <CoreText/CoreText.h>
 #include <CoreGraphics/CoreGraphics.h>
 
-struct velum_vk_font_t {
+struct velum_font_t {
     char locale[16];             /* BCP 47 hint handed to CTFontCreateUIFontForLanguage */
     CTFontDescriptorRef custom;  /* NULL = platform faces only */
 };
 
-velum_vk_font_t *velum_vk_font_create(const char *locale, const char *font_path) {
-    velum_vk_font_t *f = (velum_vk_font_t *)calloc(1, sizeof *f);
+velum_font_t *velum_font_create(const char *locale, const char *font_path) {
+    velum_font_t *f = (velum_font_t *)calloc(1, sizeof *f);
     if (!f) return NULL;
     if (locale) {
         size_t n = strlen(locale);
@@ -457,21 +455,19 @@ velum_vk_font_t *velum_vk_font_create(const char *locale, const char *font_path)
     return f;
 }
 
-void velum_vk_font_destroy(velum_vk_font_t *f) {
+void velum_font_destroy(velum_font_t *f) {
     if (!f) return;
     if (f->custom) CFRelease(f->custom);
     free(f);
 }
 
-int velum_vk_font_available(void) { return 1; }
+int velum_font_available(void) { return 1; }
 
-/* The face for one (style, size). A literal mirror of mtl_face() in src/metal/velum_metal.m:
- * the two backends are diffed against each other glyph for glyph, so any divergence here shows up
- * as a false difference in the snapshot comparison. Style 0 with no host face is the platform UI
- * sans, created exactly as it always was. Styles 1 and 2 are the platform serif at regular and
- * bold weight, with an explicit Han/Mincho cascade: a serif Latin family has no CJK of its own,
- * and CoreText only falls back past the list it is given. */
-static CTFontRef vk_face(velum_vk_font_t *f, int32_t style, float size) {
+/* The face for one (style, size). Style 0 with no host face is the platform UI sans, created
+ * exactly as it always was. Styles 1 and 2 are the platform serif at regular and bold weight,
+ * with an explicit Han/Mincho cascade: a serif Latin family has no CJK of its own, and CoreText
+ * only falls back past the list it is given. */
+static CTFontRef ct_face(velum_font_t *f, int32_t style, float size) {
     int32_t bold = (style == 2);
     int32_t hant = 0, ja = 0;
     if (f) {
@@ -539,7 +535,7 @@ static CTFontRef vk_face(velum_vk_font_t *f, int32_t style, float size) {
     return out;
 }
 
-int velum_vk_font_rasterize(velum_vk_font_t *f, uint32_t cp, float size_px, int32_t style_key,
+int velum_font_rasterize(velum_font_t *f, uint32_t cp, float size_px, int32_t style_key,
                             velum_glyph_bmp_t *out) {
     if (!out) return 0;
     memset(out, 0, sizeof *out);
@@ -554,7 +550,7 @@ int velum_vk_font_rasterize(velum_vk_font_t *f, uint32_t cp, float size_px, int3
         n = 2;
     }
 
-    CTFontRef base = vk_face(f, style_key, size_px);
+    CTFontRef base = ct_face(f, style_key, size_px);
     if (!base) return 0;
     CFStringRef str = CFStringCreateWithCharacters(NULL, ch, (CFIndex)n);
     CTFontRef font = str ? CTFontCreateForString(base, str, CFRangeMake(0, n)) : NULL;
@@ -618,16 +614,16 @@ int velum_vk_font_rasterize(velum_vk_font_t *f, uint32_t cp, float size_px, int3
  * No rasterizer: the logic-test build, and an Android build that has not opted into FreeType.
  * ========================================================================================== */
 
-struct velum_vk_font_t { int unused; };
+struct velum_font_t { int unused; };
 
-velum_vk_font_t *velum_vk_font_create(const char *locale, const char *font_path) {
+velum_font_t *velum_font_create(const char *locale, const char *font_path) {
     (void)locale; (void)font_path;
     return NULL;
 }
-void             velum_vk_font_destroy(velum_vk_font_t *f) { (void)f; }
-int              velum_vk_font_available(void) { return 0; }
+void             velum_font_destroy(velum_font_t *f) { (void)f; }
+int              velum_font_available(void) { return 0; }
 
-int velum_vk_font_rasterize(velum_vk_font_t *f, uint32_t cp, float size_px, int32_t style_key,
+int velum_font_rasterize(velum_font_t *f, uint32_t cp, float size_px, int32_t style_key,
                             velum_glyph_bmp_t *out) {
     (void)f; (void)cp; (void)size_px; (void)style_key;
     if (out) memset(out, 0, sizeof *out);

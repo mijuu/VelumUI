@@ -38,8 +38,11 @@ CORE_SOURCES = (
     "src/velum_toast.c",
     "src/velum_padtest.c",
     "src/velum_info.c",
+    "src/velum_atlas.c",
+    "src/velum_font.c",
     "src/vk/velum_vk.c",
-    "src/vk/velum_vk_font.c",
+    "src/vk/velum_vk_res.c",
+    "src/vk/velum_vk_pipe.c",
 )
 
 ABI_TRIPLES = {

@@ -1,18 +1,17 @@
 /* Built-in Metal backend: cached Dual-Kawase backdrop, analytic-SDF rounded rectangles with
- * analytic soft shadows, and a CoreText glyph atlas with OS-level CJK fallback.
+ * analytic soft shadows, and the shared glyph atlas (src/velum_atlas.c) over CoreText.
  *
  * The MSL source is compiled at init, so the library ships no .metallib. Two pipeline sets are
  * built (linear and sRGB attachment formats) because a pipeline's colour format must match its
  * target; the frame's texture decides which set is used. */
 
 #import <Metal/Metal.h>
-#import <CoreText/CoreText.h>
-#import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "velum_atlas.h"
 #include "velum_internal.h"
 
 /* ---------------------------------------------------------------------------------------------
@@ -249,20 +248,12 @@ typedef struct { float size[2], pad0[2]; float dim[4], uv0[4], uv1[4], cover[4],
 
 #define MAX_RECTS 4096
 #define MAX_TV 65536
-#define ATLAS_W 2048
-#define ATLAS_H 2048
-#define GLYPH_SLOTS 8192
 
-typedef struct {
-    uint32_t cp;
-    float size;
-    float u0, v0, u1, v1;
-    float ox, oy, w, h, advance;
-    int32_t used;
-    /* 0 sans, 1 serif regular, 2 serif bold. Part of the cache key: a runtime theme swap
-     * between families must not hand back a glyph built from the other family's face. */
-    uint8_t style;
-} glyph_t;
+/* Entry of the clip stack: a clamped integer rect in target pixels. Both backends keep the same
+ * 8-deep intersection stack, so a nested clip composes and a pop restores the previous intersection
+ * instead of resetting to the whole target. */
+typedef struct { int32_t x0, y0, x1, y1; } clip_rect_t;
+#define CLIP_STACK_MAX 8
 
 typedef struct { id<MTLRenderPipelineState> capture, down, up, backdrop, rect, text; } pipes_t;
 
@@ -280,8 +271,9 @@ typedef struct {
     int32_t blur_valid;
 
     id<MTLTexture> atlas;
-    glyph_t *glyphs;
-    uint32_t shelf_x, shelf_y, shelf_h;
+    /* The glyph cache, shelf packer and text emitter are shared with the Vulkan backend
+     * (src/velum_atlas.c); this backend only says where a row lands and where a quad goes. */
+    velum_atlas_t glyph_atlas;
 
     id<MTLBuffer> rect_buf[3], tv_buf[3];
     uint32_t ring;
@@ -291,10 +283,8 @@ typedef struct {
 
     float W, H;
     int32_t encode_srgb;
-    char locale[16];        /* BCP 47 tag for glyph fallback; empty = platform default */
-    /* The context owns the theme and the optional custom face; the glyph builder reads both. */
+    /* The context owns the theme, so tightening the atlas reads font_style per tier. */
     const velum_context_t *ctx;
-    CTFontDescriptorRef custom_font;   /* NULL = platform faces only */
 } metal_impl;
 
 static inline MTLScissorRect make_scissor(NSUInteger x, NSUInteger y, NSUInteger w, NSUInteger h) {
@@ -306,229 +296,30 @@ static const MTLPixelFormat kFmtSrgb = MTLPixelFormatBGRA8Unorm_sRGB;
 
 /* ---------------------------------------------------------------------------------------------
  * Glyph atlas
+ *
+ * The cache, the shelf packer and the text emitter live in src/velum_atlas.c and are shared with
+ * the Vulkan backend, so the two renderers cannot disagree about an advance, a bearing or where an
+ * ellipsis lands. This backend supplies the two things that are actually Metal-specific: where a
+ * new row is written, and how one quad enters the frame.
  * ------------------------------------------------------------------------------------------- */
 
-static uint32_t glyph_lookup(glyph_t *g, uint32_t cp, float size, uint8_t style) {
-    uint32_t h = (cp * 2654435761u) ^ ((uint32_t)(size * 4.0f) * 40503u) ^ (uint32_t)style * 92345u;
-    for (uint32_t i = 0; i < GLYPH_SLOTS; ++i) {
-        uint32_t k = (h + i) % GLYPH_SLOTS;
-        if (!g[k].used) return k;
-        if (g[k].cp == cp && g[k].style == style && fabsf(g[k].size - size) < 0.02f) return k;
-    }
-    return GLYPH_SLOTS;
-}
-
-static int atlas_alloc(metal_impl *m, int w, int h, float *u0, float *v0) {
-    if (w <= 0 || h <= 0) return 0;
-    if (m->shelf_x + (uint32_t)w + 1 > ATLAS_W) {
-        m->shelf_x = 1;
-        m->shelf_y += m->shelf_h + 1;
-        m->shelf_h = 0;
-    }
-    if (m->shelf_y + (uint32_t)h + 1 > ATLAS_H) return 0;
-    *u0 = (float)m->shelf_x / ATLAS_W;
-    *v0 = (float)m->shelf_y / ATLAS_H;
-    m->shelf_x += (uint32_t)w + 1;
-    if ((uint32_t)h > m->shelf_h) m->shelf_h = (uint32_t)h;
+/* A glyph row lands straight in the shared-storage atlas texture: no staging, no barrier, and a
+ * frame never waits. Always accepted -- Metal has no per-frame row budget to exceed. */
+static int mtl_atlas_upload(void *user, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                            const uint8_t *pixels) {
+    metal_impl *m = (metal_impl *)user;
+    if (!m || !m->atlas || !pixels) return 0;
+    [m->atlas replaceRegion:MTLRegionMake2D((NSUInteger)x, (NSUInteger)y, (NSUInteger)w,
+                                           (NSUInteger)h)
+                mipmapLevel:0 withBytes:pixels bytesPerRow:(NSUInteger)w];
     return 1;
 }
-
-/* The face for one (style, size). Style 0 with no host face is the platform UI sans, created
- * exactly as it always was, so every existing snapshot stays byte-identical. Styles 1 and 2 are
- * the platform serif at regular and bold weight, with an explicit Han/Mincho cascade: a serif
- * Latin family has no CJK of its own, and CoreText only falls back past the list it is given. */
-static CTFontRef mtl_face(metal_impl *m, uint8_t style, float size) {
-    int32_t bold = (style == 2);
-    int32_t hant = m->locale[0] && (strstr(m->locale, "zh-Hant") || strstr(m->locale, "zh-TW") ||
-                                    strstr(m->locale, "zh-HK"));
-    int32_t ja = m->locale[0] && strstr(m->locale, "ja");
-
-    if (style == 0 && !m->custom_font) {
-        CFStringRef lang = NULL;
-        if (m->locale[0]) lang = CFStringCreateWithCString(NULL, m->locale, kCFStringEncodingUTF8);
-        CTFontRef f = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, lang);
-        if (lang) CFRelease(lang);
-        return f;
-    }
-
-    const char *latin = bold ? "Palatino-Bold" : "Palatino-Roman";
-    const char *cjk = hant ? (bold ? "STSongti-TC-Bold" : "STSongti-TC-Regular")
-                      : ja   ? (bold ? "HiraMinProN-W6" : "HiraMinProN-W3")
-                             : (bold ? "STSongti-SC-Bold" : "STSongti-SC-Regular");
-    const char *mincho = bold ? "HiraMinProN-W6" : "HiraMinProN-W3";
-
-    CFMutableArrayRef cascade = CFArrayCreateMutable(NULL, 2, &kCFTypeArrayCallBacks);
-    if (cascade) {
-        const char *names[2] = { cjk, mincho };
-        for (int32_t i = 0; i < 2; ++i) {
-            CFStringRef s = CFStringCreateWithCString(NULL, names[i], kCFStringEncodingUTF8);
-            if (!s) continue;
-            CTFontDescriptorRef d = CTFontDescriptorCreateWithNameAndSize(s, size);
-            if (d) { CFArrayAppendValue(cascade, d); CFRelease(d); }
-            CFRelease(s);
-        }
-    }
-
-    CTFontRef out = NULL;
-    CFMutableDictionaryRef attrs = CFDictionaryCreateMutable(NULL, 0,
-        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    if (attrs) {
-        if (m->custom_font) {
-            /* The host's face is the primary; the cascade (and the bold trait) rides along, so
-             * a face that only covers Latin never turns Han or a controller glyph into a box. */
-            CTFontDescriptorRef desc = NULL;
-            if (cascade) CFDictionarySetValue(attrs, kCTFontCascadeListAttribute, cascade);
-            desc = CTFontDescriptorCreateCopyWithAttributes(m->custom_font, attrs);
-            if (desc && bold) {
-                CTFontDescriptorRef b = CTFontDescriptorCreateCopyWithSymbolicTraits(
-                    desc, kCTFontTraitBold, kCTFontTraitBold);
-                if (b) { CFRelease(desc); desc = b; }
-            }
-            if (desc) { out = CTFontCreateWithFontDescriptor(desc, size, NULL); CFRelease(desc); }
-        } else {
-            CFStringRef latin_s = CFStringCreateWithCString(NULL, latin, kCFStringEncodingUTF8);
-            if (latin_s) {
-                CFDictionarySetValue(attrs, kCTFontNameAttribute, latin_s);
-                CFRelease(latin_s);
-            }
-            if (cascade) CFDictionarySetValue(attrs, kCTFontCascadeListAttribute, cascade);
-            CTFontDescriptorRef desc = CTFontDescriptorCreateWithAttributes(attrs);
-            if (desc) { out = CTFontCreateWithFontDescriptor(desc, size, NULL); CFRelease(desc); }
-        }
-        CFRelease(attrs);
-    }
-    if (cascade) CFRelease(cascade);
-    return out;
-}
-
-static int glyph_build(metal_impl *m, glyph_t *g, uint32_t cp, float size, uint8_t style) {
-    UniChar ch[2];
-    int n = 0;
-    if (cp < 0x10000u) { ch[0] = (UniChar)cp; n = 1; }
-    else {
-        uint32_t v = cp - 0x10000u;
-        ch[0] = (UniChar)(0xD800u + (v >> 10));
-        ch[1] = (UniChar)(0xDC00u + (v & 0x3FFu));
-        n = 2;
-    }
-
-    CTFontRef base = mtl_face(m, style, size);
-    if (!base) return 0;
-    CFStringRef str = CFStringCreateWithCharacters(NULL, ch, (CFIndex)n);
-    CTFontRef font = str ? CTFontCreateForString(base, str, CFRangeMake(0, n)) : NULL;
-    if (!font) font = (CTFontRef)CFRetain(base);
-
-    CGGlyph gl = 0;
-    if (!CTFontGetGlyphsForCharacters(font, ch, &gl, 1)) {
-        CFRelease(font); if (str) CFRelease(str); CFRelease(base);
-        return 0;
-    }
-
-    CGRect r = CTFontGetBoundingRectsForGlyphs(font, kCTFontOrientationHorizontal, &gl, NULL, 1);
-    CGSize adv = CGSizeMake(0, 0);
-    CTFontGetAdvancesForGlyphs(font, kCTFontOrientationHorizontal, &gl, &adv, 1);
-
-    int pw = (int)ceilf((float)r.size.width) + 2;
-    int ph = (int)ceilf((float)r.size.height) + 2;
-
-    g->cp = cp; g->size = size; g->style = style;
-    g->advance = (float)adv.width;
-    g->ox = (float)r.origin.x - 1.0f;
-    g->oy = (float)r.origin.y - 1.0f;
-    g->w = (float)pw; g->h = (float)ph;
-
-    if (pw <= 2 || ph <= 2) {
-        g->u0 = g->v0 = g->u1 = g->v1 = 0.0f;
-        g->used = 1;
-        CFRelease(font); if (str) CFRelease(str); CFRelease(base);
-        return 1;
-    }
-
-    float u0 = 0.0f, v0 = 0.0f;
-    if (!atlas_alloc(m, pw, ph, &u0, &v0)) {
-        CFRelease(font); if (str) CFRelease(str); CFRelease(base);
-        return 0;
-    }
-
-    uint8_t *buf = (uint8_t *)calloc((size_t)pw * (size_t)ph, 1);
-    if (!buf) { CFRelease(font); if (str) CFRelease(str); CFRelease(base); return 0; }
-
-    CGColorSpaceRef cs = CGColorSpaceCreateDeviceGray();
-    CGContextRef ctx = CGBitmapContextCreate(buf, (size_t)pw, (size_t)ph, 8, (size_t)pw, cs,
-                                             (CGBitmapInfo)kCGImageAlphaNone);
-    CGColorSpaceRelease(cs);
-    if (ctx) {
-        CGContextSetGrayFillColor(ctx, 1.0, 1.0);
-        CGContextSetShouldAntialias(ctx, true);
-        CGContextSetShouldSmoothFonts(ctx, false);
-        CGContextSetTextMatrix(ctx, CGAffineTransformIdentity);
-        CGPoint pos = CGPointMake(-g->ox, -g->oy);
-        CTFontDrawGlyphs(font, &gl, &pos, 1, ctx);
-        CGContextRelease(ctx);
-
-        [m->atlas replaceRegion:MTLRegionMake2D((NSUInteger)(u0 * ATLAS_W), (NSUInteger)(v0 * ATLAS_H),
-                                                (NSUInteger)pw, (NSUInteger)ph)
-                    mipmapLevel:0 withBytes:buf bytesPerRow:(NSUInteger)pw];
-    }
-    free(buf);
-
-    g->u0 = u0; g->v0 = v0;
-    g->u1 = u0 + (float)pw / ATLAS_W;
-    g->v1 = v0 + (float)ph / ATLAS_H;
-    g->used = 1;
-
-    CFRelease(font); if (str) CFRelease(str); CFRelease(base);
-    return 1;
-}
-
-/* Which face family one text tier draws in. Title takes the bold serif so a heading reads as a
- * heading; every other tier the regular weight. A sans theme is 0 for everything, which is the
- * historical single-font path. */
-static uint8_t mtl_style_key(const metal_impl *m, int32_t tier) {
-    if (!m || !m->ctx || m->ctx->theme.font_style != VELUM_FONT_SERIF) return 0;
-    return (tier == 0) ? 2 : 1;
-}
-
-static const glyph_t *glyph_get(metal_impl *m, uint32_t cp, float size, uint8_t style,
-                                float *advance) {
-    uint32_t k = glyph_lookup(m->glyphs, cp, size, style);
-    if (k >= GLYPH_SLOTS) { *advance = size * 0.55f; return NULL; }
-    if (!m->glyphs[k].used && !glyph_build(m, &m->glyphs[k], cp, size, style)) {
-        *advance = size * 0.55f;
-        return NULL;
-    }
-    *advance = m->glyphs[k].advance;
-    return &m->glyphs[k];
-}
-
-/* ---------------------------------------------------------------------------------------------
- * Measurement
- * ------------------------------------------------------------------------------------------- */
-
-/* Measurement: per-codepoint advances from the same glyph cache the renderer draws with, so
- * layout and drawing never disagree by a subpixel. `utf8_next` is declared below it. */
-static uint32_t utf8_next(const unsigned char **pp);
 
 static float mtl_measure(void *impl, const char *s, int32_t tier, float size_px) {
-    if (!s || !*s) return 0.0f;
     metal_impl *m = (metal_impl *)impl;
-    if (!m || !m->glyphs) return velum_text_estimate(s, size_px);
-    uint8_t style = mtl_style_key(m, tier);
-
-    float w = 0.0f;
-    for (const unsigned char *p = (const unsigned char *)s; *p; ) {
-        uint32_t cp;
-        if (*p < 0x80u) { cp = *p; p += 1; }
-        else if ((*p & 0xE0u) == 0xC0u) { cp = ((uint32_t)(p[0] & 0x1Fu) << 6) | (uint32_t)(p[1] & 0x3Fu); p += 2; }
-        else if ((*p & 0xF0u) == 0xE0u) { cp = ((uint32_t)(p[0] & 0x0Fu) << 12) | ((uint32_t)(p[1] & 0x3Fu) << 6) | (uint32_t)(p[2] & 0x3Fu); p += 3; }
-        else { cp = ((uint32_t)(p[0] & 0x07u) << 18) | ((uint32_t)(p[1] & 0x3Fu) << 12) | ((uint32_t)(p[2] & 0x3Fu) << 6) | (uint32_t)(p[3] & 0x3Fu); p += 4; }
-        float adv = 0.0f;
-        if (!glyph_get(m, cp, size_px, style, &adv)) adv = size_px * 0.55f;
-        w += adv;
-    }
-    return w;
+    if (!m) return velum_text_estimate(s, size_px);
+    return velum_atlas_measure(&m->glyph_atlas, m->ctx, s, tier, size_px);
 }
-
 /* ---------------------------------------------------------------------------------------------
  * Pipelines
  * ------------------------------------------------------------------------------------------- */
@@ -612,12 +403,6 @@ static void pass_fullscreen(metal_impl *m, id<MTLCommandBuffer> cb, id<MTLTextur
  * Drawing
  * ------------------------------------------------------------------------------------------- */
 
-static velum_color_t premul(velum_color_t straight) {
-    velum_color_t l = velum_color_linear(&straight);
-    l.r *= l.a; l.g *= l.a; l.b *= l.a;
-    return l;
-}
-
 /* Each flush copies its batch into the buffer slice that starts at the current base, and the
  * shader is told that base so instance ids stay absolute. Without this, a second flush would
  * overwrite the first batch in place before the GPU ever executed it. */
@@ -654,8 +439,11 @@ static void flush_text(metal_impl *m, id<MTLRenderCommandEncoder> e, frame_u *U,
     m->n_tv = 0;
 }
 
-static void push_glyph_quad(metal_impl *m, float x0, float y0, float x1, float y1,
-                            float u0, float v0, float u1, float v1, velum_color_t col) {
+/* The shared atlas hands over display pixels; the Metal vertex shader wants NDC. Vulkan keeps the
+ * display-pixel form and converts in its own shader, which is what lets the two share one atlas. */
+static void mtl_push_quad(void *user, float x0, float y0, float x1, float y1,
+                          float u0, float v0, float u1, float v1, velum_color_t col) {
+    metal_impl *m = (metal_impl *)user;
     if (m->tv_base + m->n_tv + 6 > MAX_TV) return;
     float ax = x0 / m->W * 2.0f - 1.0f, bx = x1 / m->W * 2.0f - 1.0f;
     float ay = 1.0f - y0 / m->H * 2.0f, by = 1.0f - y1 / m->H * 2.0f;
@@ -671,97 +459,6 @@ static void push_glyph_quad(metal_impl *m, float x0, float y0, float x1, float y
     m->n_tv += 6;
 }
 
-/* Decodes one UTF-8 codepoint and advances *pp. */
-static uint32_t utf8_next(const unsigned char **pp) {
-    const unsigned char *p = *pp;
-    uint32_t cp;
-    if (p[0] < 0x80u) { cp = p[0]; *pp = p + 1; }
-    else if ((p[0] & 0xE0u) == 0xC0u) { cp = ((uint32_t)(p[0] & 0x1Fu) << 6) | (p[1] & 0x3Fu); *pp = p + 2; }
-    else if ((p[0] & 0xF0u) == 0xE0u) {
-        cp = ((uint32_t)(p[0] & 0x0Fu) << 12) | ((uint32_t)(p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu);
-        *pp = p + 3;
-    } else {
-        cp = ((uint32_t)(p[0] & 0x07u) << 18) | ((uint32_t)(p[1] & 0x3Fu) << 12) |
-             ((uint32_t)(p[2] & 0x3Fu) << 6) | (p[3] & 0x3Fu);
-        *pp = p + 4;
-    }
-    return cp;
-}
-
-/* Draws the run [s, end) and returns the pen position after it. `sc` is the command's affine
- * glyph scale: only the quads and the advances take it, never the measure, so a scaling label
- * never re-runs the ellipsis or churns the glyph atlas while it animates. */
-static float emit_run(metal_impl *m, const char *s, const char *end, float pen, float base_y,
-                      float size, velum_color_t col, float sc, uint8_t style) {
-    const unsigned char *p = (const unsigned char *)s;
-    const unsigned char *stop = (const unsigned char *)end;
-    while (*p && p < stop) {
-        uint32_t cp = utf8_next(&p);
-        float adv = 0.0f;
-        const glyph_t *g = glyph_get(m, cp, size, style, &adv);
-        if (g && g->u1 > g->u0)
-            push_glyph_quad(m, pen + g->ox * sc, base_y - (g->oy + g->h) * sc,
-                            pen + (g->ox + g->w) * sc, base_y - g->oy * sc,
-                            g->u0, g->v0, g->u1, g->v1, col);
-        pen += adv * sc;
-    }
-    return pen;
-}
-
-static void emit_text(metal_impl *m, const velum_cmd_t *k) {
-    float size = k->size > 0.0f ? k->size : 16.0f;
-    const char *text = k->text;
-    const char *end = text + strlen(text);
-    const char *ell = "\u2026";
-    uint8_t style = mtl_style_key(m, k->tier);
-    float ell_w = 0.0f;
-    float w = mtl_measure(m, text, k->tier, size);
-
-    /* A label wider than its column is cut at a codepoint boundary and closed with an ellipsis,
-     * so a long German or Russian string never bleeds into the widget column beside it. */
-    if (k->max_w > 0.0f && w > k->max_w) {
-        ell_w = mtl_measure(m, ell, k->tier, size);
-        float budget = k->max_w - ell_w;
-        if (budget < 0.0f) budget = 0.0f;
-        const unsigned char *p = (const unsigned char *)text;
-        const unsigned char *cut = p;
-        float acc = 0.0f;
-        while (*p) {
-            uint32_t cp = utf8_next(&p);
-            float adv = 0.0f;
-            (void)glyph_get(m, cp, size, style, &adv);
-            if (acc + adv > budget) break;
-            acc += adv;
-            cut = p;
-        }
-        end = (const char *)cut;
-        w = acc + ell_w;
-    }
-
-    float x = k->x;
-    float off_x = 0.0f;
-    if (k->align == 1) off_x = (k->max_w - w) * 0.5f;
-    else if (k->align == 2) off_x = k->max_w - w;
-
-    velum_color_t col = premul(k->fill);
-    float sc = k->scale > 0.0f ? k->scale : 1.0f;
-    /* k->max_w and the measured width stay unscaled, so the alignment offset has to take the
-     * scale too: a shrinking label must stay centred (or right-aligned) in its own column. */
-    x += off_x * sc;
-    /* k->y is the line's top in layout units; the baseline follows the glyph scale so a
-     * shrinking label shrinks about its own origin and its optical centre stays put. */
-    float base_y = k->y + size * 0.86f * sc;
-    float pen = emit_run(m, text, end, x, base_y, size, col, sc, style);
-    if (ell_w > 0.0f)
-        (void)emit_run(m, ell, ell + strlen(ell), pen, base_y, size, col, sc, style);
-}
-
-/* One entry of the clip stack: a clamped integer rect in target pixels. Both backends keep the
- * same 8-deep intersection stack, so a nested clip composes and a pop restores the previous
- * intersection instead of resetting to the whole target. */
-typedef struct { int32_t x0, y0, x1, y1; } clip_rect_t;
-#define CLIP_STACK_MAX 8
-
 static void clip_apply(id<MTLRenderCommandEncoder> e, const clip_rect_t *r) {
     NSUInteger w = r->x1 > r->x0 ? (NSUInteger)(r->x1 - r->x0) : 0u;
     NSUInteger h = r->y1 > r->y0 ? (NSUInteger)(r->y1 - r->y0) : 0u;
@@ -773,7 +470,7 @@ static void clip_apply(id<MTLRenderCommandEncoder> e, const clip_rect_t *r) {
     [e setScissorRect:make_scissor((NSUInteger)r->x0, (NSUInteger)r->y0, w, h)];
 }
 
-static int mtl_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *f) {
+static int mtl_render(void *impl, velum_context_t *c, const velum_frame_t *f) {
     metal_impl *m = (metal_impl *)impl;
     if (!m || !f->be.mtl.target_texture || !f->be.mtl.cmd_buffer) return 0;
 
@@ -902,7 +599,7 @@ static int mtl_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *
                 r->a.v[1] = k->y + k->h * 0.5f;
                 r->a.v[2] = k->w * 0.5f;
                 r->a.v[3] = k->h * 0.5f;
-                velum_color_t t0 = premul(k->fill), t1 = premul(k->fill2);
+                velum_color_t t0 = velum_premul_linear(k->fill), t1 = velum_premul_linear(k->fill2);
                 r->f0.v[0] = t0.r; r->f0.v[1] = t0.g; r->f0.v[2] = t0.b; r->f0.v[3] = t0.a;
                 r->f1.v[0] = t1.r; r->f1.v[1] = t1.g; r->f1.v[2] = t1.b; r->f1.v[3] = t1.a;
                 r->p.v[0] = k->radius;
@@ -911,7 +608,7 @@ static int mtl_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *
                 r->p.v[3] = k->shadow_off;
                 velum_color_t sc = velum_color_linear(&k->shadow);
                 r->sh.v[0] = sc.r; r->sh.v[1] = sc.g; r->sh.v[2] = sc.b; r->sh.v[3] = k->shadow_alpha;
-                velum_color_t bc = premul(k->border);
+                velum_color_t bc = velum_premul_linear(k->border);
                 r->bd.v[0] = bc.r; r->bd.v[1] = bc.g; r->bd.v[2] = bc.b; r->bd.v[3] = bc.a;
                 r->g.v[0] = k->effect[0];
                 r->g.v[1] = k->effect[1];
@@ -921,7 +618,7 @@ static int mtl_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *
             }
             case VELUM_CMD_TEXT:
                 flush_rects(m, e, &U, pipes);
-                emit_text(m, k);
+                velum_atlas_emit_text(&m->glyph_atlas, c, k, mtl_push_quad, m);
                 break;
             case VELUM_CMD_CLIP:
                 flush_rects(m, e, &U, pipes);
@@ -957,13 +654,6 @@ static int mtl_frame_begin(void *impl, velum_context_t *c, const velum_frame_t *
     return 1;
 }
 
-static int mtl_draw(void *impl, const velum_cmd_t *cmds, int32_t n) {
-    (void)impl; (void)cmds; (void)n;
-    return 0;   /* everything is encoded in frame_begin */
-}
-
-static void mtl_frame_end(void *impl) { (void)impl; }
-
 static void mtl_destroy(void *impl) {
     metal_impl *m = (metal_impl *)impl;
     if (!m) return;
@@ -977,8 +667,7 @@ static void mtl_destroy(void *impl) {
     [m->unorm.capture release]; [m->unorm.down release]; [m->unorm.up release];
     [m->unorm.backdrop release]; [m->unorm.rect release]; [m->unorm.text release];
     [m->samp release]; [m->lib release]; [m->q release]; [m->dev release];
-    if (m->custom_font) CFRelease(m->custom_font);
-    free(m->glyphs);
+    velum_atlas_destroy(&m->glyph_atlas);
     free(m->rects);
     free(m->tvs);
     free(m);
@@ -993,31 +682,9 @@ int velum_metal_attach(velum_context_t *c) {
     if (!m->dev) { free(m); return -1; }
     [m->dev retain];
 
-    if (c->cfg.locale) {
-        size_t ln = strlen(c->cfg.locale);
-        if (ln >= sizeof m->locale) ln = sizeof m->locale - 1;
-        memcpy(m->locale, c->cfg.locale, ln);
-        m->locale[ln] = 0;
-    }
-
-    /* The theme and the optional host face stay live on the impl: the glyph builder reads them
-     * per glyph, so a runtime set_theme() switches family without rebuilding the atlas. */
+    /* The context owns the theme; the shared atlas reads font_style per tier, so a runtime
+     * set_theme() switches family without rebuilding the atlas. */
     m->ctx = c;
-    if (c->cfg.font_path && *c->cfg.font_path) {
-        CFURLRef url = CFURLCreateFromFileSystemRepresentation(
-            NULL, (const UInt8 *)c->cfg.font_path, (CFIndex)strlen(c->cfg.font_path), false);
-        if (url) {
-            CFArrayRef descs = CTFontManagerCreateFontDescriptorsFromURL(url);
-            if (descs) {
-                if (CFArrayGetCount(descs) > 0)
-                    m->custom_font = (CTFontDescriptorRef)CFRetain(
-                        CFArrayGetValueAtIndex(descs, 0));
-                CFRelease(descs);
-            }
-            CFRelease(url);
-        }
-        /* A path that does not open is not fatal: the platform chain is still there. */
-    }
 
     m->q = [m->dev newCommandQueue];
     NSError *err = nil;
@@ -1032,20 +699,25 @@ int velum_metal_attach(velum_context_t *c) {
 
     MTLTextureDescriptor *td = [[MTLTextureDescriptor alloc] init];
     td.pixelFormat = MTLPixelFormatR8Unorm;
-    td.width = ATLAS_W; td.height = ATLAS_H;
+    td.width = VELUM_ATLAS_W; td.height = VELUM_ATLAS_H;
     td.usage = MTLTextureUsageShaderRead;
     td.storageMode = MTLStorageModeShared;
     m->atlas = [m->dev newTextureWithDescriptor:td];
     [td release];
-    uint8_t *zero = (uint8_t *)calloc(ATLAS_W * ATLAS_H, 1);
+    uint8_t *zero = (uint8_t *)calloc(VELUM_ATLAS_W * VELUM_ATLAS_H, 1);
     if (m->atlas && zero) {
-        [m->atlas replaceRegion:MTLRegionMake2D(0, 0, ATLAS_W, ATLAS_H) mipmapLevel:0
-                     withBytes:zero bytesPerRow:ATLAS_W];
+        [m->atlas replaceRegion:MTLRegionMake2D(0, 0, VELUM_ATLAS_W, VELUM_ATLAS_H)
+                    mipmapLevel:0 withBytes:zero bytesPerRow:VELUM_ATLAS_W];
     }
     free(zero);
-    m->shelf_x = 1; m->shelf_y = 1; m->shelf_h = 0;
 
-    m->glyphs = (glyph_t *)calloc(GLYPH_SLOTS, sizeof(glyph_t));
+    /* The atlas must have its texture before its first upload, so this comes after the texture
+     * above. A build with no rasterizer still succeeds: it measures through the estimator. */
+    if (!velum_atlas_init(&m->glyph_atlas, c->cfg.locale, c->cfg.font_path, mtl_atlas_upload, m)) {
+        mtl_destroy(m);
+        return -1;
+    }
+
     m->rects = (rect_inst *)calloc(MAX_RECTS, sizeof(rect_inst));
     m->tvs = (text_vert *)calloc(MAX_TV, sizeof(text_vert));
     m->rect_buf[0] = [m->dev newBufferWithLength:sizeof(rect_inst) * MAX_RECTS
@@ -1070,9 +742,7 @@ int velum_metal_attach(velum_context_t *c) {
     [sd release];
 
     c->be.impl = m;
-    c->be.frame_begin = mtl_frame_begin;
-    c->be.draw = mtl_draw;
-    c->be.frame_end = mtl_frame_end;
+    c->be.render = mtl_render;
     c->be.measure = mtl_measure;
     c->be.destroy = mtl_destroy;
     return 0;

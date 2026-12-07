@@ -122,13 +122,15 @@ target ──▶ [ composite: dim + vignette + mix(sharp, blurred, open_t) ]
 - The core measures text through a backend callback; when there is no backend (`VELUM_BACKEND_NULL`)
   it uses a deterministic width estimator so layout and unit tests agree exactly.
 
-### The Vulkan text path
+### The text path
 
-`src/vk/velum_vk_font.c` is one interface with three builds, selected by a single define:
+One module produces glyph bytes and one module caches and draws them; both backends use both.
+
+`src/velum_font.c` is one rasterizer interface with three builds, selected by a single define:
 
 | Build | Used by | Rasterizer |
 |---|---|---|
-| `VELUM_FONT_CORETEXT` | `libvelum.dylib` (macOS preview, MoltenVK snapshots) | CoreText/CoreGraphics, a literal port of `glyph_build()` in `velum_metal.m` |
+| `VELUM_FONT_CORETEXT` | `libvelum.dylib` (Metal, and MoltenVK snapshots) | CoreText/CoreGraphics, pure C |
 | `VELUM_FONT_FREETYPE` | the Android `.so` (`tools/build_android.py --freetype`) | FreeType over a prioritized system-font chain |
 | neither | `libvelum.a` and `build/test_core` | the stub: measures, never draws |
 
@@ -144,11 +146,18 @@ before `Apple Symbols.ttf` was ever opened.
 is the only honest way to claim the Android text path is right on a machine with no Android device
 attached.
 
-Uploading is staged. `vk_frame_begin` warms every codepoint the frame's text commands can reach
-(including the ellipsis a truncation may append), so all new glyph rows exist before any pass opens;
-they are then drained in one `vkCmdCopyBufferToImage` batch, outside any render pass, on that frame's
-own ring's staging buffer. A glyph that does not fit the 1 MiB ring or the atlas renders at its
-fallback advance and is retried next frame, so text degrades to a wrong width instead of vanishing.
+`src/velum_atlas.c` is the other half: a shelf packer, a hash-probed glyph cache, the ellipsis
+truncation and the quad emitter. It takes two callbacks, and those are the entire difference
+between the renderers:
+
+| Callback | Metal | Vulkan |
+|---|---|---|
+| `upload(user, x, y, w, h, px)` | `replaceRegion` straight into an `R8Unorm` texture | parks the row in the frame's staging ring; drained by `vk_atlas_flush` |
+| `push_quad(user, …)` | converts display px to NDC | stores display px; `text.vert` converts |
+
+Because the hash probe, the shelf cursor, the advance fallback and the style key are one copy of
+the code, the two backends cannot drift on a bearing or an advance, and a golden-image comparison
+measures the renderers rather than a duplicated text path.
 
 ## 5. Schema
 
@@ -232,9 +241,12 @@ One compilation unit each, all inside the single `libvelum`:
 | `velum_info.c` | the read-only scrollable info modal surface, start to finish | mutate the schema |
 | `velum_theme.c` | colors, text utilities, presets, `struct_size`-safe copies, chrome strings | know geometry |
 | `velum_spring.c` | the damped spring | invent a frame clock anywhere else |
-| `src/metal/velum_metal.m` | the Metal backend: pipelines, blur cache, glyph atlas | be reachable from the core |
-| `src/vk/velum_vk.c` | the Vulkan backend: the same command walk, the same blur cache, both render-pass paths | resolve a `vk*` symbol at link time |
-| `src/vk/velum_vk_font.c` | glyph rasterization (CoreText / FreeType / stub) | know about draw commands or layout |
+| `velum_font.c` | glyph rasterization (CoreText / FreeType / stub) | know about draw commands, layout or a backend |
+| `velum_atlas.c` | the shelf packer, the glyph cache and the text emitter both backends share | name a Metal or Vulkan type |
+| `src/metal/velum_metal.m` | the Metal backend: pipelines, blur cache, atlas upload | be reachable from the core |
+| `src/vk/velum_vk.c` | the Vulkan frame: the command walk, batching, clipping, attach/destroy | resolve a `vk*` symbol at link time |
+| `src/vk/velum_vk_res.c` | Vulkan memory, buffers, textures, barriers, deferred destruction, atlas drain | record a draw |
+| `src/vk/velum_vk_pipe.c` | Vulkan modules, layouts, render passes, pipelines, framebuffers, the blur chain | know the command list |
 
 `src/velum_internal.h` is the shared state and the cross-module contracts;
 `src/velum_draw.h` is layout-private (draw list, zones, widgets, surfaces) and is included only

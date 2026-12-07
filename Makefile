@@ -23,11 +23,11 @@ BUILD   := build
 
 CORE_SRC := src/velum_spring.c src/velum_theme.c src/velum_core.c src/velum_input.c \
             src/velum_layout.c src/velum_widgets.c src/velum_overlay.c src/velum_toast.c \
-            src/velum_padtest.c src/velum_info.c
+            src/velum_padtest.c src/velum_info.c src/velum_atlas.c
 CORE_OBJ := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE_SRC))
-VK_OBJ      := $(BUILD)/velum_vk.o
-VK_FONT_CT  := $(BUILD)/velum_vk_font_ct.o
-VK_FONT_NUL := $(BUILD)/velum_vk_font_null.o
+VK_OBJ      := $(BUILD)/velum_vk.o $(BUILD)/velum_vk_res.o $(BUILD)/velum_vk_pipe.o
+FONT_CT     := $(BUILD)/velum_font_ct.o
+FONT_NUL    := $(BUILD)/velum_font_null.o
 VK_HOST_OBJ := $(BUILD)/vk_host.o
 MTL_OBJ     := $(BUILD)/velum_metal.o
 
@@ -64,13 +64,19 @@ $(BUILD):
 $(BUILD)/%.o: src/%.c | $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(VK_OBJ): src/vk/velum_vk.c | $(BUILD)
+$(BUILD)/velum_vk.o: src/vk/velum_vk.c | $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(VK_FONT_CT): src/vk/velum_vk_font.c | $(BUILD)
+$(BUILD)/velum_vk_res.o: src/vk/velum_vk_res.c | $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/velum_vk_pipe.o: src/vk/velum_vk_pipe.c | $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(FONT_CT): src/velum_font.c | $(BUILD)
 	$(CC) $(CFLAGS) -DVELUM_FONT_CORETEXT -MMD -MP -c $< -o $@
 
-$(VK_FONT_NUL): src/vk/velum_vk_font.c | $(BUILD)
+$(FONT_NUL): src/velum_font.c | $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
 $(VK_HOST_OBJ): preview/vk_host.c | $(BUILD)
@@ -82,16 +88,16 @@ $(BUILD)/velum_metal.o: src/metal/velum_metal.m | $(BUILD)
 # Header dependencies, so a struct change in velum_internal.h rebuilds every consumer.
 -include $(wildcard $(BUILD)/*.d)
 
-$(DYLIB): $(CORE_OBJ) $(VK_OBJ) $(VK_FONT_CT) $(MTL_OBJ)
+$(DYLIB): $(CORE_OBJ) $(VK_OBJ) $(FONT_CT) $(MTL_OBJ)
 	$(CC) -dynamiclib -install_name @rpath/libvelum.dylib -o $@ $^ $(FRAMEWORKS)
 
-$(STLIB): $(CORE_OBJ) $(VK_OBJ) $(VK_FONT_NUL)
+$(STLIB): $(CORE_OBJ) $(VK_OBJ) $(FONT_NUL)
 	@rm -f $@
 	ar rcs $@ $^
 
-$(TESTBIN): tests/test_core.c tests/stub_metal.c $(CORE_OBJ) $(VK_OBJ) $(VK_FONT_NUL) | $(BUILD)
+$(TESTBIN): tests/test_core.c tests/stub_metal.c $(CORE_OBJ) $(VK_OBJ) $(FONT_NUL) | $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -MF $(BUILD)/test_core.d -o $@ tests/test_core.c tests/stub_metal.c \
-		$(CORE_OBJ) $(VK_OBJ) $(VK_FONT_NUL) -lpthread
+		$(CORE_OBJ) $(VK_OBJ) $(FONT_NUL) -lpthread
 
 $(PREVIEW): preview/mac_preview.m $(VK_HOST_OBJ) $(DYLIB)
 	$(CC) $(OBJCFLAGS) -MMD -MP -MF $(BUILD)/velum_preview.d -o $@ preview/mac_preview.m \
@@ -239,13 +245,13 @@ snapshot-vk: $(PREVIEW)
 $(BUILD)/ft:
 	@mkdir -p $(BUILD)/ft
 
-$(BUILD)/ft/velum_vk_font_ft.o: src/vk/velum_vk_font.c | $(BUILD)/ft
+$(BUILD)/ft/velum_font_ft.o: src/velum_font.c | $(BUILD)/ft
 	$(CC) $(CFLAGS) -DVELUM_FONT_FREETYPE -I$(FT_PREFIX)/include/freetype2 -MMD -MP -c $< -o $@
 
 $(BUILD)/ft/vk_host.o: preview/vk_host.c | $(BUILD)/ft
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/ft/libvelum.dylib: $(CORE_OBJ) $(VK_OBJ) $(BUILD)/ft/velum_vk_font_ft.o $(MTL_OBJ)
+$(BUILD)/ft/libvelum.dylib: $(CORE_OBJ) $(VK_OBJ) $(BUILD)/ft/velum_font_ft.o $(MTL_OBJ)
 	$(CC) -dynamiclib -install_name @rpath/libvelum.dylib -o $@ $^ $(FRAMEWORKS) \
 		-L$(FT_PREFIX)/lib -lfreetype -Wl,-rpath,$(FT_PREFIX)/lib
 

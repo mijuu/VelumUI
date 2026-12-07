@@ -812,9 +812,7 @@ void velum_render(velum_context_t *c, int64_t now_ns, const velum_frame_t *f) {
 
     velum_layout_frame(c, frame.width, frame.height, frame.dpi);
 
-    if (!c->be.frame_begin || c->be.frame_begin(c->be.impl, c, &frame) != 0) return;
-    if (c->be.draw) c->be.draw(c->be.impl, c->cmds, c->cmd_n);
-    if (c->be.frame_end) c->be.frame_end(c->be.impl);
+    if (c->be.render) c->be.render(c->be.impl, c, &frame);
 }
 
 /* ---------------------------------------------------------------------------------------------

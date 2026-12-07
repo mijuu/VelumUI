@@ -251,9 +251,11 @@ typedef struct velum_cmd_t {
 
 typedef struct velum_backend_vt {
     void *impl;
-    int   (*frame_begin)(void *impl, velum_context_t *ctx, const velum_frame_t *f);
-    int   (*draw)(void *impl, const velum_cmd_t *cmds, int32_t n);
-    void  (*frame_end)(void *impl);
+    /* Records the whole frame. Both backends emit every command inside this one entry point:
+     * the Vulkan backend has work that is illegal inside a render pass (the atlas copy, the
+     * cached blur) and the host hands over a command buffer that is already recording. There is
+     * therefore no separate draw or frame_end step that could fall out of step with it. */
+    int   (*render)(void *impl, velum_context_t *ctx, const velum_frame_t *f);
     float (*measure)(void *impl, const char *text, int32_t tier, float size_px);
     void  (*destroy)(void *impl);
 } velum_backend_vt;

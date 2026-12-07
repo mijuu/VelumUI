@@ -1,4 +1,18 @@
-/* Internal state. Nothing here is public: hosts include only velum.h. */
+/* Internal state. Nothing here is public: hosts include only velum.h.
+ *
+ * Module map (one compilation unit each, all inside the single libvelum):
+ *   core     context, schema, lifecycle, focus/value motion, the exported table
+ *   input    gamepad/pointer queues and the root semantics; overlay input is delegated
+ *   layout   draw list, hit zones, paragraphs, panels, the two presets
+ *   widgets  the closed widget set (switch, segmented, select, slider)
+ *   overlay  the option list and the confirm modal, plus the surface registry
+ *   padtest  the controller test, a self-contained read-only surface
+ *   theme    colors, text utilities, presets, struct_size-safe copies, chrome strings
+ *   spring   the damped spring
+ *
+ * A surface (overlay) is not a schema item: it registers a velum_surface_ops_t so the
+ * lifecycle, input, want_frame and layout each ask the active surface instead of switching on
+ * a magic number. Adding a surface is one file plus one row in velum_overlay_ops(). */
 #ifndef VELUM_INTERNAL_H
 #define VELUM_INTERNAL_H
 
@@ -61,6 +75,24 @@ uint64_t velum_hash_str(uint64_t h, const char *s);
 int64_t velum_now_ns(void);
 
 /* ---------------------------------------------------------------------------------------------
+ * struct_size-safe copies
+ *
+ * Every public descriptor is append-only, so a host built against an older header passes a
+ * shorter struct. These copy only the bytes the host actually declared and leave the rest at
+ * zero, which makes an appended field read as "not provided" instead of as garbage.
+ *
+ * `src_size == 0` means "the whole struct": a caller that never filled struct_size (a
+ * zero-initialized custom theme is the common case) is still read whole, and the appended
+ * fields complete from the theme defaults. velum_copy_strings is stricter: an all-zero
+ * strings struct is "no chrome provided", so a zero size copies nothing.
+ * ------------------------------------------------------------------------------------------- */
+
+void velum_copy_struct(void *dst, size_t dst_size, const void *src, uint32_t src_size);
+/* Copies each string field the source actually declares; unprovided fields stay NULL, so
+ * velum_str falls back per field instead of dropping the host's whole chrome. */
+void velum_copy_strings(velum_strings_t *dst, const velum_strings_t *src, size_t max_bytes);
+
+/* ---------------------------------------------------------------------------------------------
  * Localized chrome
  * ------------------------------------------------------------------------------------------- */
 
@@ -84,7 +116,6 @@ typedef enum velum_string_kind_t {
     VELUM_STR_COUNT
 } velum_string_kind_t;
 
-const velum_strings_t *velum_strings(const velum_context_t *c);   /* never NULL */
 const char *velum_str(const velum_context_t *c, velum_string_kind_t kind);
 const char *velum_default_string(velum_string_kind_t kind);
 /* The built-in default for one kind under a controller family; hint kinds vary, the rest is
@@ -210,12 +241,49 @@ typedef struct velum_backend_vt {
 } velum_backend_vt;
 
 /* ---------------------------------------------------------------------------------------------
+ * Overlays
+ * ------------------------------------------------------------------------------------------- */
+
+/* Named values for c->overlay: the numeric values are part of the tests' expectations and of
+ * the state the closing fade reads back. */
+typedef enum velum_overlay_kind_t {
+    VELUM_OVERLAY_NONE    = 0,
+    VELUM_OVERLAY_LIST    = 1,
+    VELUM_OVERLAY_CONFIRM = 2,
+    VELUM_OVERLAY_PADTEST = 3
+} velum_overlay_kind_t;
+
+typedef struct velum_layout_t velum_layout_t;   /* defined in velum_draw.h, layout-private */
+
+/* What one surface contributes to the lifecycle. A member may be NULL: a surface that draws
+ * only (the controller test has no schema-backed selection) leaves the rest out. */
+typedef struct velum_surface_ops_t {
+    velum_surface_t hit_surface;
+    int32_t captures_menu;   /* 1 = owns the Menu button too, so Menu cannot close the menu */
+    /* The surface is leaving: drop its own state. Called before c->overlay is cleared. */
+    void    (*on_close)(velum_context_t *c);
+    void    (*on_gamepad)(velum_context_t *c, uint32_t btn, uint32_t pressed, int64_t now_ns);
+    /* Every advance, pad or no pad: a surface may run on the clock (a hold-to-exit timer). */
+    void    (*on_pad_state)(velum_context_t *c, int32_t pad_changed, int64_t now_ns);
+    void    (*on_pointer_down)(velum_context_t *c, const velum_hit_t *hit);
+    void    (*on_pointer_activate)(velum_context_t *c, const velum_press_t *pr);
+    int32_t (*want_frame)(velum_context_t *c, int64_t now_ns);
+    int32_t (*hint_strings)(const velum_context_t *c, const char *out[4]);
+    void    (*layout)(velum_context_t *c, const velum_layout_t *L, const velum_theme_t *t,
+                      float open_t, float ot, int32_t interactive);
+} velum_surface_ops_t;
+
+/* ---------------------------------------------------------------------------------------------
  * Context
  * ------------------------------------------------------------------------------------------- */
 
 struct velum_context_t {
     velum_config_t cfg;
     velum_theme_t theme;
+    /* The host's custom theme, copied: cfg.custom_theme points here so a host may free the
+     * struct it passed, and set_theme(NULL) still restores it after a live override. */
+    velum_theme_t custom_theme;
+    int32_t has_custom_theme;
     velum_layout_preset_t layout;
     velum_lifecycle_t state;
     velum_gamepad_type_t gamepad_type;  /* chrome labels only, never semantics */
@@ -231,7 +299,7 @@ struct velum_context_t {
 
     int32_t page;               /* current page index */
     int32_t item;               /* index among the page's visible focusable items */
-    int32_t overlay;            /* 0 none, 1 list overlay, 2 confirm modal */
+    int32_t overlay;            /* velum_overlay_kind_t */
     int32_t overlay_sel;
     int32_t overlay_page;       /* PAGED_LIST page inside the overlay */
 
@@ -270,7 +338,7 @@ struct velum_context_t {
     velum_spring_t overlay_sel_anim;   /* row within the page, or the modal's button */
     velum_spring_t overlay_page_anim;  /* 0 -> 1 when the overlay page changes */
     int32_t overlay_page_dir;
-    int32_t overlay_closing;           /* 0 none, 1 list overlay, 2 confirm modal */
+    int32_t overlay_closing;           /* velum_overlay_kind_t */
     int32_t overlay_closing_item;
     int32_t overlay_closing_sel;
     int32_t overlay_closing_page;
@@ -343,12 +411,17 @@ struct velum_context_t {
     velum_backend_vt be;
 };
 
-/* core.c */
+/* core.c — schema and focus */
 void velum_page_span(const velum_context_t *c, uint32_t page, uint32_t *first, uint32_t *count);
 int32_t velum_item_visible(const velum_context_t *c, const velum_item_t *it);
 int32_t velum_page_visible_focusable(const velum_context_t *c, uint32_t page);
 const velum_item_t *velum_find_item(const velum_context_t *c, const char *id, uint32_t *page, uint32_t *index);
 void    velum_advance(velum_context_t *c, int64_t now_ns);
+/* Lifecycle entry points the input surface and the api table both call. */
+void    velum_open(velum_context_t *c, int64_t now_ns);
+void    velum_request_close(velum_context_t *c, int64_t now_ns);
+void    velum_post_toast(velum_context_t *c, const char *message, int32_t is_error,
+                         uint32_t duration_ms);
 void    velum_server_set_value(velum_context_t *c, const velum_item_t *it, velum_value_t v);
 uint32_t velum_total_visible_focusable(const velum_context_t *c);
 /* 1 when the item's value differs from the baseline taken at open, so it is waiting for a
@@ -356,6 +429,48 @@ uint32_t velum_total_visible_focusable(const velum_context_t *c);
 int32_t velum_item_pending_restart(const velum_context_t *c, const velum_item_t *it);
 /* The single source of truth for how many options one overlay page holds. */
 uint32_t velum_option_page_size(const velum_item_t *it);
+
+/* core.c — state transitions the input and overlay modules drive */
+void velum_sfx(velum_context_t *c, velum_sfx_t id);
+const velum_item_t *velum_focused_item(const velum_context_t *c);
+velum_item_t *velum_item_at(velum_context_t *c, int32_t index);
+void    velum_clamp_focus(velum_context_t *c);
+void    velum_sync_focus_spring(velum_context_t *c, int32_t snap);
+void    velum_switch_page(velum_context_t *c, int32_t new_page, int32_t dir);
+void    velum_value_set(velum_context_t *c, velum_item_t *it, velum_value_t v);
+void    velum_step_item(velum_context_t *c, velum_item_t *it, int32_t dir);
+void    velum_row_ticker_clear(velum_context_t *c);
+/* The layout decides whether a SEGMENTED row shows pills or a select; input reads it back. */
+int32_t velum_row_select_form(const velum_context_t *c, const velum_item_t *it);
+
+/* input.c */
+void velum_submit_gamepad(velum_context_t *c, const velum_gamepad_t *pad, int64_t now_ns);
+void velum_submit_pointer(velum_context_t *c, const velum_pointer_t *p, int64_t now_ns);
+void velum_press_clear(velum_context_t *c);
+void velum_scroll_gesture_end(velum_context_t *c);
+/* Applies one gamepad snapshot: overlay surfaces first, then the root truth table. */
+void velum_input_handle_gamepad(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
+                                int64_t now_ns);
+void velum_input_handle_pointer(velum_context_t *c, const velum_pointer_t *p, int64_t now_ns);
+/* One frame of scroll: the wheel band release and the two springs. */
+void velum_input_step_scroll(velum_context_t *c, float dt, int64_t now_ns);
+
+/* overlay.c */
+/* The active surface's contribution, or NULL at the root list. */
+const velum_surface_ops_t *velum_overlay_ops(velum_overlay_kind_t kind);
+void velum_overlay_enter(velum_context_t *c, int32_t kind, const velum_item_t *it);
+void velum_overlay_close(velum_context_t *c);
+void velum_open_option_overlay(velum_context_t *c, const velum_item_t *it);
+void velum_open_confirm_modal(velum_context_t *c, const velum_item_t *it);
+void velum_confirm_fire(velum_context_t *c, const velum_item_t *it, int32_t confirmed);
+/* Dims the frame and asks the active (or closing) surface to lay itself out. */
+void velum_layout_overlay(velum_context_t *c, const velum_layout_t *L, const velum_theme_t *t,
+                          float open_t);
+
+/* padtest.c */
+void velum_padtest_reset(velum_context_t *c);
+void velum_open_gamepad_test(velum_context_t *c, int64_t now_ns);
+extern const velum_surface_ops_t velum_surface_padtest;
 
 /* theme.c */
 void velum_theme_builtin(velum_theme_t *t, velum_theme_preset_t preset);

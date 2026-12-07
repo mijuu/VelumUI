@@ -29,7 +29,11 @@ CORE_SOURCES = (
     "src/velum_spring.c",
     "src/velum_theme.c",
     "src/velum_core.c",
+    "src/velum_input.c",
     "src/velum_layout.c",
+    "src/velum_widgets.c",
+    "src/velum_overlay.c",
+    "src/velum_padtest.c",
     "src/vk/velum_vk_stub.c",
 )
 

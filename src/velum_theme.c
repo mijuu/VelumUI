@@ -257,19 +257,59 @@ void velum_theme_complete(velum_theme_t *t) {
 }
 
 /* ------------------------------------------------------------------------------------------ */
-/* Chrome strings: a NULL field means the built-in English default.                            */
+/* struct_size-safe copies                                                                    */
 
-const velum_strings_t *velum_strings(const velum_context_t *c) {
-    static const velum_strings_t k_default = {
-        (uint32_t)sizeof(velum_strings_t),
-        "A  Select", "B  Back", "X  Reset", "L1 / R1  Category",
-        "Cancel", "Confirm", "RESTART", "Settings", "Confirm",
-        "Reset to default", "%d / %d", "← / →  Page",
-        "Controller Test", "Close", "Hold B to exit", "Press any button or move a stick"
-    };
-    return (c && c->cfg.strings.struct_size >= (uint32_t)sizeof(velum_strings_t))
-               ? &c->cfg.strings : &k_default;
+/* Only the bytes the host declared are read. A short struct therefore leaves every appended
+ * field at zero instead of reading past its end, and `size == 0` keeps meaning "the whole
+ * struct" so a zero-initialized custom theme still works. */
+void velum_copy_struct(void *dst, size_t dst_size, const void *src, uint32_t src_size) {
+    if (!dst || dst_size == 0) return;
+    memset(dst, 0, dst_size);
+    if (!src) return;
+    size_t n = src_size ? (size_t)src_size : dst_size;
+    if (n > dst_size) n = dst_size;
+    memcpy(dst, src, n);
 }
+
+/* Per field, not all-or-nothing: a host built against an older header keeps the chrome it did
+ * provide and falls back per field for everything it did not. A zero `struct_size` is "no
+ * chrome provided" rather than "read the whole struct", because a zeroed config is normal. */
+void velum_copy_strings(velum_strings_t *dst, const velum_strings_t *src, size_t max_bytes) {
+    if (!dst) return;
+    memset(dst, 0, sizeof *dst);
+    dst->struct_size = (uint32_t)sizeof *dst;
+    if (!src) return;
+    uint32_t declared = src->struct_size;
+    if (declared < (uint32_t)sizeof(uint32_t)) return;
+    size_t avail = (size_t)declared;
+    if (max_bytes > 0 && avail > max_bytes) avail = max_bytes;
+    if (avail > sizeof *dst) avail = sizeof *dst;
+#define VELUM_COPY_STR(field)                                                        \
+    do {                                                                             \
+        if (offsetof(velum_strings_t, field) + sizeof(dst->field) <= avail)           \
+            dst->field = src->field;                                                 \
+    } while (0)
+    VELUM_COPY_STR(hint_select);
+    VELUM_COPY_STR(hint_back);
+    VELUM_COPY_STR(hint_reset);
+    VELUM_COPY_STR(hint_category);
+    VELUM_COPY_STR(cancel);
+    VELUM_COPY_STR(confirm);
+    VELUM_COPY_STR(restart_badge);
+    VELUM_COPY_STR(settings_title);
+    VELUM_COPY_STR(confirm_title);
+    VELUM_COPY_STR(reset_to_default);
+    VELUM_COPY_STR(page_counter_format);
+    VELUM_COPY_STR(hint_page);
+    VELUM_COPY_STR(padtest_title);
+    VELUM_COPY_STR(padtest_close);
+    VELUM_COPY_STR(padtest_hold_exit);
+    VELUM_COPY_STR(padtest_hint);
+#undef VELUM_COPY_STR
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Chrome strings: a NULL field means the built-in English default.                            */
 
 static const char *string_field(const velum_strings_t *s, velum_string_kind_t kind) {
     switch (kind) {
@@ -294,9 +334,9 @@ static const char *string_field(const velum_strings_t *s, velum_string_kind_t ki
     return NULL;
 }
 
-/* Host string if it fully provided one, otherwise the family default. A host whose strings
- * struct is incomplete (an old host) is ignored entirely rather than wholesale replaced, so
- * the family labels still show. */
+/* Host string if it provided one, otherwise the family default. velum_copy_strings already
+ * normalised a short incoming struct to "provided field or NULL", so this reads per field and
+ * never needs to know the host's struct_size. */
 const char *velum_str(const velum_context_t *c, velum_string_kind_t kind) {
     if (c && c->cfg.strings.struct_size >= (uint32_t)sizeof(velum_strings_t)) {
         const char *v = string_field(&c->cfg.strings, kind);

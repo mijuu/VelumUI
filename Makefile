@@ -12,7 +12,8 @@
 CC      ?= clang
 BUILD   := build
 
-CORE_SRC := src/velum_spring.c src/velum_theme.c src/velum_core.c src/velum_layout.c
+CORE_SRC := src/velum_spring.c src/velum_theme.c src/velum_core.c src/velum_input.c \
+            src/velum_layout.c src/velum_widgets.c src/velum_overlay.c src/velum_padtest.c
 CORE_OBJ := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE_SRC))
 VK_OBJ   := $(BUILD)/velum_vk_stub.o
 MTL_OBJ  := $(BUILD)/velum_metal.o

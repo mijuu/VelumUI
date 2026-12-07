@@ -16,8 +16,10 @@ Host game process
   │    └─ system: monotonic time, theme package files, OS font discovery
   ├─ C ABI (include/velum.h, versioned, dlopen-able via velum_get_api)
   └─ libvelum (prebuilt)
-       ├─ core (C11): schema, focus stack, springs, input, draw list
-       ├─ layout: DRAWER_LEFT / CARD_CENTER, dpi + safe area, hit testing
+       ├─ core: schema, focus stack, springs, input, lifecycle (velum_core.c, velum_input.c)
+       ├─ layout: DRAWER_LEFT / CARD_CENTER, dpi + safe area, hit testing (velum_layout.c)
+       ├─ widgets: the closed control set (velum_widgets.c)
+       ├─ surfaces: option list, confirm modal, controller test (velum_overlay.c, velum_padtest.c)
        └─ backends: Metal (in-tree), Vulkan (host function pointers)
 ```
 
@@ -133,24 +135,45 @@ includes, no per-game flags — and emits a single stripped shared object with
 - No accessibility tree (screen readers) in v1.
 - No window management, no arbitrary DOM, no scripting.
 - No host engine includes, no host globals, no host environment reads.
+- No build-time feature flags and no plugin ABI: one full-featured library. An unused surface
+  costs a few KB of text and nothing per frame, so a second ABI-compatible variant would be a
+  worse trade than carrying it (see 8.6).
 
 ## 8. Internal contracts and current gaps
 
 ### 8.1 Module responsibilities and dependency direction
 
-| Module | Owns | Must not |
-|---|---|---|
-| core | schema copy, lifecycle, focus/overlay state, semantic actions (gamepad and pointer dispatch), ticker state, `want_frame` | know draw commands or backend state |
-| layout | one pass over state + theme + viewport that emits the draw list and hit zones; text measurement via a read-only oracle | change page/focus/selection, or call the backend draw path |
-| input | gamepad and pointer events → semantic actions; pointer reads the last layout's zones | re-derive geometry |
-| widgets | the closed set `ROW`/`SWITCH`/`SEGMENTED`/`SLIDER`/`DROPDOWN`/`PAGED_LIST`, modal and toast, internal to layout | be extendable from the host |
-| motion | springs, the ticker, toast timing and the unified `want_frame` | invent a frame clock anywhere else |
-| backend | consumes the draw list; owns GPU state, its clip strategy and text rasterization/measure | mutate context state or read the schema |
+One compilation unit each, all inside the single `libvelum`:
 
-Dependency order: layout depends on state, theme and a text-measure oracle — never on input events
-or backend draw state. Pointer input consumes the layout result; gamepad input is declarative and
-does not. The backend only consumes the draw list.
-Core owns the semantic actions and is the only writer of page, focus and selection.
+| File | Owns | Must not |
+|---|---|---|
+| `velum_core.c` | context, schema copy, lifecycle, focus/value motion and the exported table | know draw commands, geometry or backend state |
+| `velum_input.c` | gamepad and pointer queues, root semantics, slider drag, touch/wheel scroll | re-derive geometry, or name a surface |
+| `velum_layout.c` | draw primitives, hit zones, paragraphs, panels, the two presets, hit testing | change page/focus/selection |
+| `velum_widgets.c` | the closed set `ROW`/`SWITCH`/`SEGMENTED`/`SLIDER`/`DROPDOWN`/`PAGED_LIST` paints | be extendable from the host |
+| `velum_overlay.c` | the option list, the confirm modal, the surface registry | know the root list's geometry |
+| `velum_padtest.c` | the controller test surface, start to finish | mutate the schema |
+| `velum_theme.c` | colors, text utilities, presets, `struct_size`-safe copies, chrome strings | know geometry |
+| `velum_spring.c` | the damped spring | invent a frame clock anywhere else |
+
+`src/velum_internal.h` is the shared state and the cross-module contracts;
+`src/velum_draw.h` is layout-private (draw list, zones, widgets, surfaces) and is included only
+by `velum_layout.c`, `velum_widgets.c`, `velum_overlay.c` and `velum_padtest.c`. Core and input
+therefore cannot emit a draw command, and layout cannot mutate state.
+
+### 8.1a Surfaces
+
+An overlay is not a schema item and not a widget: it is a surface that answers the same five
+questions through `velum_surface_ops_t` (`on_gamepad`, `on_pointer_*`, `on_pad_state`,
+`want_frame`, `hint_strings`, `layout`). `velum_overlay_ops(kind)` is the only place that maps
+an overlay kind to behavior, so `core`, `input` and `layout` never switch on a numeric overlay
+and adding a surface is one file plus one registry row. `captures_menu` says whether a surface
+owns the Menu button (the controller test does: showing every button is its whole job).
+
+Dependency order: layout depends on state, theme and a text-measure oracle — never on input
+events or backend draw state. Pointer input consumes the layout result; gamepad input is
+declarative and does not. The backend only consumes the draw list. Core owns the semantic
+actions and is the only writer of page, focus and selection.
 
 ### 8.2 Hit testing
 
@@ -227,14 +250,21 @@ contract; the stack is Phase 3, and no new manual restores should be added.
 
 - Public structs are append-only: new fields go at the end, `struct_size` records the host's
   struct, and hosts rebuild against a new header.
+- Every descriptor that crosses the boundary is copied with `velum_copy_struct`, which reads only
+  the bytes the host declared and leaves the rest zero: `velum_config_t`, `velum_theme_t` (both
+  `cfg.custom_theme` and `set_theme`), `velum_item_t`, `velum_gamepad_t`, `velum_pointer_t` and
+  `velum_frame_t`. An appended field therefore reads as "not provided" instead of as garbage past
+  the host's struct. `struct_size == 0` keeps meaning "the whole struct", so a zero-initialized
+  custom theme is still completed from the defaults.
+- `velum_strings_t` is copied per field (`velum_copy_strings`): an old host keeps every string it
+  did declare and falls back per field for everything it did not, including under the configured
+  struct's own `strings` member. This replaces the former all-or-nothing fallback.
 - Runtime chrome control is added by appending function pointers to `velum_api_t`
-  (`set_gamepad_type`, `set_strings`), not by growing `velum_config_t`; `VELUM_API_VERSION`
-  stays 1. `set_strings` itself treats a short incoming struct as "not provided" instead of
-  reading past it.
-- Known gap: `velum_strings()` falls back wholesale when `struct_size` is smaller than the current
-  struct, so an old host loses every localized string rather than only the appended field.
-  Per-field fallback is the target.
-- Known issue: `ctx_create` copies the whole config (`c->cfg = *cfg`) without consulting
-  `cfg->struct_size`, so a host built against an older, shorter `velum_config_t` is read past its
-  end. The new chrome API deliberately avoids adding fields to that struct.
-- Internal structs (context, hit zones, draw commands) never appear in `include/velum.h`.
+  (`set_gamepad_type`, `set_strings`, `open_gamepad_test`, `set_gamepad_name`), not by growing
+  `velum_config_t`; `VELUM_API_VERSION` stays 1.
+- The single full-featured library is a deliberate boundary: there are no build-time feature
+  flags and no plugin ABI. A capability that a host does not use costs a few KB of text and zero
+  frames while idle (`want_frame` is a spring check, not a timer), which is far cheaper than
+  shipping several ABI-compatible variants of one `.so`.
+- Internal structs (context, hit zones, draw commands, surface ops) never appear in
+  `include/velum.h`.

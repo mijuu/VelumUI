@@ -438,9 +438,10 @@ typedef struct velum_api_t {
 
     /* Replace the localized chrome at runtime; the context copies the struct but keeps the
      * host's string pointers, so they must stay alive until the next call. NULL restores the
-     * built-in defaults. A struct_size smaller than the current struct is treated as "not
-     * provided", so an old host never causes an out-of-bounds read. Call from the render
-     * thread, like set_theme. */
+     * built-in defaults. A struct_size smaller than the current struct is read field by field:
+     * the strings the host did declare are kept and every other field falls back to its built-in
+     * default, so an old host never causes an out-of-bounds read and never loses chrome it did
+     * provide. Call from the render thread, like set_theme. */
     void (*set_strings)(velum_context_t *ctx, const velum_strings_t *strings);
 
     /* Open the built-in controller test as a modal surface over the menu (appended: hosts must

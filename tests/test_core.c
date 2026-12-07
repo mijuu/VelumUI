@@ -2845,6 +2845,187 @@ static void test_gamepad_strings_priority(void) {
     API()->destroy(o);
 }
 
+/* Every public descriptor is copied with struct_size: a host built against an older header must
+ * never have bytes past its declared end read, and everything it did not declare must fall back
+ * to the built-in value. Each case poisons the truncated tail so a stray read would be visible. */
+static void test_abi_short_structs(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    CHECK(c != NULL, "create for the ABI cases");
+    if (!c) return;
+
+    /* 1. A strings struct that ends before the controller-test chrome keeps `cancel` and falls
+     * back for the field past its end. */
+    velum_strings_t s;
+    memset(&s, 0, sizeof s);
+    s.struct_size = (uint32_t)offsetof(velum_strings_t, padtest_title);
+    s.cancel = "取消";
+    s.padtest_title = "OOB";
+    API()->set_strings(c, &s);
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "取消") == 0,
+          "a declared string must survive, got %s", velum_str(c, VELUM_STR_CANCEL));
+    CHECK(strcmp(velum_str(c, VELUM_STR_PADTEST_TITLE), "Controller Test") == 0,
+          "a field past struct_size must fall back, got %s",
+          velum_str(c, VELUM_STR_PADTEST_TITLE));
+    API()->destroy(c);
+
+    /* 2a. A config that ends exactly at `strings` provides no chrome at all. */
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    VELUM_INIT_STRUCT(&cfg.strings);
+    cfg.strings.cancel = "OOB";
+    cfg.strings.hint_select = "OOB";
+    cfg.struct_size = (uint32_t)offsetof(velum_config_t, strings);
+    velum_context_t *a = API()->create(&cfg);
+    CHECK(a != NULL, "create with a config ending at strings");
+    if (a) {
+        CHECK(strcmp(velum_str(a, VELUM_STR_CANCEL), "Cancel") == 0,
+              "an undeclared strings block must fall back entirely");
+        CHECK(strcmp(velum_str(a, VELUM_STR_HINT_SELECT), "A  Select") == 0,
+              "and the family labels stay reachable");
+        API()->destroy(a);
+    }
+
+    /* 2b. A config that ends inside `strings` keeps only the fields that fit. */
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    VELUM_INIT_STRUCT(&cfg.strings);
+    cfg.strings.hint_select = "OK  Select";
+    cfg.strings.cancel = "OOB";
+    cfg.struct_size = (uint32_t)(offsetof(velum_config_t, strings) +
+                                 offsetof(velum_strings_t, hint_back));
+    velum_context_t *b = API()->create(&cfg);
+    CHECK(b != NULL, "create with a config ending inside strings");
+    if (b) {
+        CHECK(strcmp(velum_str(b, VELUM_STR_HINT_SELECT), "OK  Select") == 0,
+              "the field that fits must be used, got %s",
+              velum_str(b, VELUM_STR_HINT_SELECT));
+        CHECK(strcmp(velum_str(b, VELUM_STR_CANCEL), "Cancel") == 0,
+              "a field past the declared end must fall back, got %s",
+              velum_str(b, VELUM_STR_CANCEL));
+        API()->destroy(b);
+    }
+
+    /* 3. A custom theme that ends before the controller-test tokens: the palette it did declare
+     * is kept and every missing token is completed, never read as garbage. */
+    velum_theme_t def;
+    API()->theme_preset(&def, VELUM_THEME_CONSOLE_OBSIDIAN);
+
+    velum_theme_t short_t = def;
+    short_t.struct_size = (uint32_t)offsetof(velum_theme_t, padtest_w);
+    short_t.accent = (velum_color_t){ 0.9f, 0.2f, 0.4f, 1.0f };
+    short_t.padtest_w = 999.0f;
+    short_t.padtest_h = 999.0f;
+    short_t.padtest_exit_hold = 99.0f;
+
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.theme_preset = VELUM_THEME_CUSTOM;
+    cfg.custom_theme = &short_t;
+    velum_context_t *t = API()->create(&cfg);
+    CHECK(t != NULL, "create with a short custom theme");
+    if (t) {
+        CHECK(t->theme.accent.r == 0.9f, "the declared accent must be kept, got %.2f",
+              (double)t->theme.accent.r);
+        CHECK(t->theme.padtest_w == def.padtest_w && t->theme.padtest_h == def.padtest_h &&
+              t->theme.padtest_exit_hold == def.padtest_exit_hold,
+              "the truncated tokens must be completed, got %.1f/%.1f/%.2f",
+              (double)t->theme.padtest_w, (double)t->theme.padtest_h,
+              (double)t->theme.padtest_exit_hold);
+
+        /* A runtime swap of the same shape completes the same way... */
+        velum_theme_t other = def;
+        other.struct_size = (uint32_t)offsetof(velum_theme_t, padtest_w);
+        other.accent = (velum_color_t){ 0.1f, 0.2f, 0.9f, 1.0f };
+        other.padtest_w = 999.0f;
+        other.padtest_h = 999.0f;
+        other.padtest_exit_hold = 99.0f;
+        API()->set_theme(t, &other);
+        CHECK(t->theme.accent.b == 0.9f, "set_theme must adopt the short theme's palette");
+        CHECK(t->theme.padtest_w == def.padtest_w && t->theme.padtest_h == def.padtest_h &&
+              t->theme.padtest_exit_hold == def.padtest_exit_hold,
+              "set_theme must complete the truncated tokens");
+
+        /* ...and NULL goes back to the theme the host configured, still complete. */
+        API()->set_theme(t, NULL);
+        CHECK(t->theme.accent.r == 0.9f, "set_theme(NULL) restores the custom theme");
+        CHECK(t->theme.padtest_w == def.padtest_w && t->theme.padtest_exit_hold == def.padtest_exit_hold,
+              "the restored custom theme must still be complete");
+        API()->destroy(t);
+    }
+
+    /* 4. A pointer event that ends before `scroll_dy` is a no-op, not a huge scroll. */
+    static velum_item_t rows[20];
+    static velum_page_t rpage[1];
+    static velum_schema_t rschema;
+    static char rids[20][8], rlabels[20][16];
+    for (int i = 0; i < 20; ++i) {
+        snprintf(rids[i], sizeof rids[i], "r%d", i);
+        snprintf(rlabels[i], sizeof rlabels[i], "Row %d", i);
+        item(&rows[i], rids[i], rlabels[i], VELUM_ITEM_SWITCH);
+    }
+    memset(rpage, 0, sizeof rpage);
+    rpage[0].struct_size = (uint32_t)sizeof rpage[0];
+    rpage[0].id = "long"; rpage[0].title = "Long";
+    rpage[0].items = rows; rpage[0].item_count = 20;
+    memset(&rschema, 0, sizeof rschema);
+    rschema.struct_size = (uint32_t)sizeof rschema;
+    rschema.game_title = "G"; rschema.pages = rpage; rschema.page_count = 1;
+
+    velum_context_t *p = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(p, &rschema);
+    API()->open(p, g_now);
+    advance_ms(p, 600);
+    render_null(p, 1920, 1080);
+    CHECK(p->scroll_max > 0.0f, "the pointer case needs a scrollable list");
+
+    velum_pointer_t sp;
+    memset(&sp, 0, sizeof sp);
+    sp.struct_size = (uint32_t)offsetof(velum_pointer_t, scroll_dy);
+    sp.kind = VELUM_POINTER_SCROLL;
+    sp.x = 600.0f; sp.y = 300.0f;
+    sp.scroll_dy = 99.0f;
+    API()->submit_pointer(p, &sp, g_now);
+    (void)API()->want_frame(p, g_now);
+    CHECK(p->scroll_target == 0.0f && p->scroll_band == 0.0f,
+          "an unscrollable descriptor must not scroll: target=%.2f band=%.2f",
+          (double)p->scroll_target, (double)p->scroll_band);
+    CHECK(!p->wheel_mode, "an undeclared scroll_dy must not start a wheel gesture");
+    API()->destroy(p);
+
+    /* 5. A schema item that ends before the appended confirm fields reads as "not provided". */
+    static velum_item_t short_item;
+    static velum_page_t ipage[1];
+    static velum_schema_t ischema;
+    memset(&short_item, 0, sizeof short_item);
+    short_item.struct_size = (uint32_t)offsetof(velum_item_t, confirm_title);
+    short_item.id = "only";
+    short_item.label = "Only";
+    short_item.kind = VELUM_ITEM_ROW;
+    short_item.focusable = 1;
+    short_item.confirm_title = "OOB";
+    short_item.confirm_body = "OOB";
+    memset(ipage, 0, sizeof ipage);
+    ipage[0].struct_size = (uint32_t)sizeof ipage[0];
+    ipage[0].id = "p"; ipage[0].title = "P";
+    ipage[0].items = &short_item; ipage[0].item_count = 1;
+    memset(&ischema, 0, sizeof ischema);
+    ischema.struct_size = (uint32_t)sizeof ischema;
+    ischema.game_title = "G"; ischema.pages = ipage; ischema.page_count = 1;
+
+    velum_context_t *it = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(it, &ischema);
+    CHECK(it->item_total == 1, "the short item must still be adopted");
+    CHECK(it->items[0].confirm_title == NULL && it->items[0].confirm_body == NULL,
+          "fields past a short item's struct_size must read as absent");
+    CHECK(it->items[0].id && strcmp(it->items[0].id, "only") == 0,
+          "the fields inside struct_size must be copied");
+    API()->destroy(it);
+}
+
 /* The family label is chrome only: the same button still toggles a switch and fires a row. */
 static void test_gamepad_type_keeps_semantics(void) {
     const velum_gamepad_type_t types[3] = { VELUM_GAMEPAD_GENERIC, VELUM_GAMEPAD_PLAYSTATION,
@@ -3841,6 +4022,7 @@ int main(void) {
     test_gamepad_type_labels();
     test_gamepad_type_preserves_state();
     test_gamepad_strings_priority();
+    test_abi_short_structs();
     test_gamepad_type_keeps_semantics();
     test_padtest_open_guard();
     test_padtest_swallows_input();

@@ -216,6 +216,10 @@ snapshot: $(PREVIEW)
 		--preset drawer --theme parchment --lang zh --modal --toast --srgb 1 --size 1920x1080
 	$(PREVIEW) --headless --out $(SNAPDIR)/42_parchment_overlay_card_zh.png \
 		--preset card --theme parchment --lang zh --paged --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/43_blackout_drawer_zh.png \
+		--preset drawer --theme blackout --lang zh --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/44_gunmetal_card_en.png \
+		--preset card --theme gunmetal --lang en --srgb 1 --size 1920x1080
 
 # The same scenarios, recorded by the Vulkan backend through MoltenVK. The flags are identical to
 # `snapshot` above, plus --backend vulkan, so a pixel diff measures the two renderers and nothing

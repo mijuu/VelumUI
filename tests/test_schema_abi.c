@@ -1,0 +1,1117 @@
+/* Schema and ABI: lifecycle, incremental updates and struct_size safety.
+ *
+ * Shared fixtures live in test_harness.h; anything used only here is static below. */
+
+#include "test_harness.h"
+
+#include <dlfcn.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../src/vk/velum_vk_abi.h"
+
+/* ------------------------------------------------------------------------------------------ */
+/* The Vulkan backend must refuse an incomplete host cleanly, not crash on the way out.
+ *
+ * This is the one path that cannot be exercised against a real device in a unit test, and it is
+ * also the path a host takes when it forgets a field: attach runs partway down a 40-entry function
+ * table, hits a NULL, and unwinds through vk_impl_destroy() with half the Destroy* pointers still
+ * unresolved. A segfault there would reach the user as "the menu crashes on startup", so each
+ * stage of that unwind is exercised here. */
+
+static PFN_vkVoidFunction fake_gipa_null(VkInstance i, const char *name) {
+    (void)i; (void)name;
+    return NULL;
+}
+
+static PFN_vkVoidFunction fake_gdpa_partial(VkDevice d, const char *name) {
+    (void)d;
+    if (!name) return NULL;
+    /* Only the very first Create* resolves, so VK_LOAD_DEV fails on the second one and the
+     * cleanup path runs with one entry point set and almost everything else NULL. */
+    if (strcmp(name, "vkCreateBuffer") == 0) return (PFN_vkVoidFunction)fake_gipa_null;
+    return NULL;
+}
+
+static PFN_vkVoidFunction fake_gipa_partial(VkInstance i, const char *name) {
+    (void)i;
+    if (!name) return NULL;
+    if (strcmp(name, "vkGetDeviceProcAddr") == 0) return (PFN_vkVoidFunction)fake_gdpa_partial;
+    if (strcmp(name, "vkGetPhysicalDeviceMemoryProperties") == 0)
+        return (PFN_vkVoidFunction)fake_gipa_null;   /* only resolved, never called */
+    if (strcmp(name, "vkGetPhysicalDeviceFormatProperties") == 0)
+        return (PFN_vkVoidFunction)fake_gipa_null;
+    return NULL;
+}
+
+/* Fills the four handles a Vulkan attach needs, so each case below varies one thing only. */
+static void vk_cfg_with_handles(velum_config_t *cfg, PFN_vkGetInstanceProcAddr gipa) {
+    VELUM_INIT_STRUCT(cfg);
+    cfg->backend = VELUM_BACKEND_VULKAN;
+    cfg->be.vk.instance = (void *)(uintptr_t)1;
+    cfg->be.vk.physical_device = (void *)(uintptr_t)1;
+    cfg->be.vk.device = (void *)(uintptr_t)1;
+    cfg->be.vk.get_instance_proc_addr = (void *)gipa;
+}
+
+/* Moves focus to `id` from wherever it is. Up clamps at the top and Down at the bottom, so the
+ * walk first rewinds to the first row and then steps forward; the target is always found whatever
+ * the starting focus. */
+static void focus_id(velum_context_t *c, const char *id) {
+    for (int i = 0; i < 64 && c->item > 0; ++i) { pad(c, VELUM_BTN_UP); pad(c, 0); }
+    for (int i = 0; i < 64; ++i) {
+        const velum_item_t *f = velum_focused_item(c);
+        if (f && f->id && strcmp(f->id, id) == 0) return;
+        pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    }
+}
+
+/* on_change reports user-driven value changes and nothing else, and survives a callback that
+ * replaces the page or patches a row from underneath it. */
+static int g_chg_n = 0;
+
+static char g_chg_id[32];
+
+static velum_value_t g_chg_val;
+
+static velum_context_t *g_chg_ctx = NULL;
+
+static int g_chg_hook = 0;
+
+static velum_page_t g_chg_page;
+
+static velum_item_t g_chg_pitems[1];
+
+static void change_cb(void *user, const char *id, velum_value_t value) {
+    (void)user;
+    ++g_chg_n;
+    snprintf(g_chg_id, sizeof g_chg_id, "%s", (id && *id) ? id : "");
+    g_chg_val = value;
+    if (!g_chg_ctx) return;
+    if (g_chg_hook == 1) {
+        API()->set_item_state(g_chg_ctx, "fps", 1, "hooked");
+    } else if (g_chg_hook == 2) {
+        API()->set_page(g_chg_ctx, "graphics", &g_chg_page);
+    }
+}
+
+/* Create, replace and destroy a context carrying every owned kind of schema data: item strings,
+ * option arrays, action buttons, page headers and a host font path. Leaks here would show up as
+ * unbounded growth in a host that swaps language or pages at runtime; the ASan build of this
+ * suite is what proves the teardown, this test proves it also stays coherent. */
+static void test_schema_lifecycle_cleanup(void) {
+    static const char *const k_a[] = { "Alpha", "Bravo", "Charlie" };
+    static const char *const k_b[] = { "One", "Two" };
+    static velum_action_btn_t btns[2];
+    static velum_item_t items[3];
+    static velum_page_t pages[2];
+    static velum_schema_t sc;
+
+    memset(btns, 0, sizeof btns);
+    for (int32_t b = 0; b < 2; ++b) {
+        btns[b].struct_size = (uint32_t)sizeof btns[b];
+        btns[b].id = b == 0 ? "act_a" : "act_b";
+        btns[b].label = b == 0 ? "Apply" : "Discard";
+        btns[b].confirm_title = b == 1 ? "Discard changes?" : NULL;
+        btns[b].confirm_body = b == 1 ? "Every edit is lost." : NULL;
+    }
+
+    memset(items, 0, sizeof items);
+    item(&items[0], "opt", "Option", VELUM_ITEM_DROPDOWN);
+    items[0].options = k_a; items[0].option_count = 3;
+    item(&items[1], "bar", "Actions", VELUM_ITEM_ACTION_BAR);
+    items[1].actions = btns; items[1].action_count = 2;
+    item(&items[2], "opt2", "Other", VELUM_ITEM_PAGED_LIST);
+    items[2].options = k_b; items[2].option_count = 2; items[2].page_size = 1;
+
+    memset(pages, 0, sizeof pages);
+    pages[0].struct_size = (uint32_t)sizeof pages[0];
+    pages[0].id = "alpha"; pages[0].title = "Alpha"; pages[0].glyph = "A";
+    pages[0].items = &items[0]; pages[0].item_count = 2;
+    pages[1].struct_size = (uint32_t)sizeof pages[1];
+    pages[1].id = "beta"; pages[1].title = "Beta"; pages[1].glyph = "B";
+    pages[1].items = &items[2]; pages[1].item_count = 1;
+
+    memset(&sc, 0, sizeof sc);
+    sc.struct_size = (uint32_t)sizeof sc;
+    sc.game_title = "Lifecycle";
+    sc.subtitle = "owned copies";
+    sc.pages = pages; sc.page_count = 2;
+
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+    cfg.font_path = "/nonexistent/velum-lifecycle.ttf";
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "a config with a font path must still create a context");
+    if (!c) return;
+    CHECK(c->font_path != NULL && strcmp(c->font_path, cfg.font_path) == 0,
+          "the host font path must be copied into the context");
+
+    API()->set_schema(c, &sc);
+    API()->open(c, g_now);
+    advance_ms(c, 400);
+    render_null(c, 1920, 1080);
+    CHECK(c->page_count == 2 && c->item_total == 3,
+          "the full schema must copy every page and item (%u pages, %u items)",
+          c->page_count, c->item_total);
+    CHECK(c->items[0].options != k_a && c->items[0].options[0] != k_a[0],
+          "option strings must be owned copies, not the host's pointers");
+    CHECK(c->items[1].actions != NULL && c->items[1].action_count == 2,
+          "action buttons must survive the copy");
+    CHECK(c->items[1].actions[1].confirm_title != NULL,
+          "a per-button confirmation must survive the copy");
+    CHECK(c->pages[0].id != pages[0].id && strcmp(c->pages[0].id, "alpha") == 0,
+          "a page id must be an owned copy");
+
+    /* Replacing the schema releases the whole previous copy and takes the new one. */
+    API()->set_schema(c, &sc);
+    CHECK(c->item_total == 3 && c->page_count == 2, "a schema swap must rebuild the copy");
+
+    /* Replacing one page in place shifts the flat item array and keeps the other page. */
+    API()->set_page(c, "beta", &pages[1]);
+    CHECK(c->item_total == 3, "a page swap must keep the total item count");
+    CHECK(c->pages[1].id != pages[1].id && strcmp(c->pages[1].id, "beta") == 0,
+          "the replaced page must own its id");
+
+    /* A patch only touches the named row. */
+    API()->set_item_state(c, "opt", 1, "paused");
+    CHECK(c->items[0].disabled == 1, "set_item_state must patch the row");
+
+    API()->destroy(c);
+}
+
+/* Switching the schema is how a host changes language; values the user already edited must
+ * survive it, matched by item id. */
+static void test_language_switch_keeps_values(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 400);
+
+    velum_value_t v = { .i = 0, .f = 0.0f };
+    v.i = 0;                                   /* fps default is 2 */
+    API()->set_value(c, "fps", &v);
+    v.i = 0;
+    CHECK(API()->get_value(c, "fps", &v) && v.i == 0, "the value must be applied before the switch");
+    CHECK(API()->is_modified(c, "fps"), "the edited value must read as modified");
+
+    /* Same ids, different strings: a translation, not a different schema. */
+    static velum_item_t tr[4];
+    static velum_page_t tpage[2];
+    static velum_schema_t sch;
+    memcpy(tr, &g_items[0], sizeof tr);
+    tr[2].label = "Bildwiederholungsrate";
+    memcpy(tpage, g_pages, sizeof tpage);
+    tpage[0].items = tr;
+    memset(&sch, 0, sizeof sch);
+    sch.struct_size = (uint32_t)sizeof sch;
+    sch.game_title = "Testspiel";
+    sch.pages = tpage;
+    sch.page_count = 2;
+
+    API()->set_schema(c, &sch);
+    v.i = -1;
+    CHECK(API()->get_value(c, "fps", &v) && v.i == 0,
+          "the edited value must survive a language switch, got %d", v.i);
+    CHECK(API()->is_modified(c, "fps"), "the row must still read as modified after the switch");
+
+    API()->destroy(c);
+}
+
+/* Chrome strings: defaults when unset, per-field override when set. */
+static void test_chrome_strings(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Cancel") == 0, "default cancel string");
+    CHECK(strcmp(velum_str(c, VELUM_STR_COUNTER_FMT), "%d / %d") == 0, "default counter format");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_PAGE), "← / →  Page") == 0, "default page hint");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_DETAIL), "Y  Details") == 0, "default detail hint");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SECTION), "L2 / R2  Jump") == 0, "default jump hint");
+    CHECK(strcmp(velum_str(c, VELUM_STR_INFO_CLOSE), "Close") == 0, "default info close label");
+    CHECK(strcmp(velum_str(c, VELUM_STR_INFO_SCROLL), "↑ / ↓  Scroll") == 0,
+          "default info scroll hint");
+    API()->destroy(c);
+
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    VELUM_INIT_STRUCT(&cfg.strings);
+    cfg.strings.cancel = "取消";
+    cfg.strings.settings_title = "设置";
+    cfg.strings.hint_page = "翻页";
+    cfg.strings.hint_detail = "说明";
+    cfg.strings.info_close = "关闭";
+    /* Everything else left NULL must fall back individually, not wholesale. */
+
+    velum_context_t *z = API()->create(&cfg);
+    CHECK(z != NULL, "create with partial strings must succeed");
+    if (!z) return;
+    CHECK(strcmp(velum_str(z, VELUM_STR_CANCEL), "取消") == 0, "an overridden string is used");
+    CHECK(strcmp(velum_str(z, VELUM_STR_SETTINGS), "设置") == 0, "a second override is used");
+    CHECK(strcmp(velum_str(z, VELUM_STR_CONFIRM), "Confirm") == 0,
+          "an unset string keeps its default, got %s", velum_str(z, VELUM_STR_CONFIRM));
+    CHECK(strcmp(velum_str(z, VELUM_STR_HINT_PAGE), "翻页") == 0,
+          "a per-field hint_page override must be used");
+    CHECK(strcmp(velum_str(z, VELUM_STR_HINT_DETAIL), "说明") == 0,
+          "a per-field hint_detail override must be used");
+    CHECK(strcmp(velum_str(z, VELUM_STR_INFO_CLOSE), "关闭") == 0,
+          "a per-field info_close override must be used");
+    CHECK(strcmp(velum_str(z, VELUM_STR_HINT_SECTION), "L2 / R2  Jump") == 0,
+          "an unset hint_section keeps its default, got %s", velum_str(z, VELUM_STR_HINT_SECTION));
+    API()->destroy(z);
+}
+
+/* Gamepad type selects chrome labels only. GENERIC keeps the historical strings and every
+ * face-button family uses position semantics (bottom confirm, right back, left reset). */
+static void test_gamepad_type_labels(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "A  Select") == 0,
+          "GENERIC select keeps the existing default");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_BACK), "B  Back") == 0, "GENERIC back");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_RESET), "X  Reset") == 0, "GENERIC reset");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_CATEGORY), "L1 / R1  Category") == 0,
+          "GENERIC category");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_PAGE), "← / →  Page") == 0, "GENERIC page");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_DETAIL), "Y  Details") == 0, "GENERIC detail");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SECTION), "L2 / R2  Jump") == 0, "GENERIC jump");
+
+    API()->set_gamepad_type(c, VELUM_GAMEPAD_XBOX);
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "A  Select") == 0, "XBOX select");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_RESET), "X  Reset") == 0, "XBOX reset");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_CATEGORY), "LB / RB  Category") == 0,
+          "XBOX category labels the bumpers");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_DETAIL), "Y  Details") == 0, "XBOX detail is Y");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SECTION), "LT / RT  Jump") == 0,
+          "XBOX jump labels the analog triggers");
+
+    API()->set_gamepad_type(c, VELUM_GAMEPAD_PLAYSTATION);
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "✕  Select") == 0, "PS select is cross");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_BACK), "○  Back") == 0, "PS back is circle");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_RESET), "□  Reset") == 0, "PS reset is square");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_CATEGORY), "L1 / R1  Category") == 0, "PS category");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_DETAIL), "△  Details") == 0,
+          "PS detail is triangle");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SECTION), "L2 / R2  Jump") == 0,
+          "PS jump keeps the L2 / R2 labels");
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Cancel") == 0,
+          "non-hint strings are unchanged by the type");
+
+    API()->set_gamepad_type(c, VELUM_GAMEPAD_SWITCH);
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "B  Select") == 0,
+          "Switch confirm is the bottom physical B");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_BACK), "A  Back") == 0,
+          "Switch back is the right physical A");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_RESET), "Y  Reset") == 0,
+          "Switch reset is the left physical Y");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_CATEGORY), "L / R  Category") == 0,
+          "Switch category labels the shoulders");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_DETAIL), "X  Details") == 0,
+          "Switch detail is the left physical X");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SECTION), "ZL / ZR  Jump") == 0,
+          "Switch jump labels ZL / ZR");
+
+    /* An unknown type is GENERIC, not a crash and not a leftover value. */
+    API()->set_gamepad_type(c, (velum_gamepad_type_t)99);
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "A  Select") == 0,
+          "an out-of-range type falls back to GENERIC");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_DETAIL), "Y  Details") == 0,
+          "the detail hint follows the same fallback");
+    API()->destroy(c);
+}
+
+/* A type or string swap while the menu is open keeps page, focus, overlay and lifecycle, and
+ * asks for exactly one repaint even when every spring is at rest. */
+static void test_gamepad_type_preserves_state(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+
+    pad(c, VELUM_BTN_DOWN);
+    pad(c, 0);
+    pad(c, VELUM_BTN_DOWN);
+    pad(c, 0);
+    pad(c, VELUM_BTN_DOWN);
+    pad(c, 0);
+    pad(c, VELUM_BTN_A);   /* open the Filter dropdown */
+    pad(c, 0);
+    advance_ms(c, 650);   /* three focus moves plus the overlay enter must settle */
+    render_null(c, 1920, 1080);
+    CHECK(c->overlay == 1, "the dropdown must be open before the swap, overlay=%d", c->overlay);
+
+    int32_t page = c->page, item = c->item, sel = c->overlay_sel;
+    velum_lifecycle_t st = API()->lifecycle(c);
+    API()->set_gamepad_type(c, VELUM_GAMEPAD_SWITCH);
+    CHECK(c->page == page && c->item == item && c->overlay_sel == sel,
+          "a type swap must preserve page/focus/overlay selection");
+    CHECK(API()->lifecycle(c) == st, "a type swap must not change the lifecycle");
+
+    int32_t frames = 0;
+    for (int i = 0; i < 4; ++i)
+        frames += API()->want_frame(c, g_now) ? 1 : 0;
+    CHECK(frames == 1, "a type swap must request exactly one extra frame, got %d", frames);
+
+    /* The same setter value is a no-op: no frame is requested. */
+    API()->set_gamepad_type(c, VELUM_GAMEPAD_SWITCH);
+    CHECK(API()->want_frame(c, g_now) == 0, "setting the same type must not dirty the chrome");
+
+    /* set_strings follows the same contract: state survives and one frame is requested. */
+    velum_strings_t s;
+    VELUM_INIT_STRUCT(&s);
+    s.cancel = "Zurück";
+    API()->set_strings(c, &s);
+    CHECK(c->page == page && c->item == item && c->overlay_sel == sel,
+          "a string swap must preserve page/focus/overlay selection");
+    CHECK(API()->want_frame(c, g_now) == 1 && API()->want_frame(c, g_now) == 0,
+          "a string swap must request exactly one frame");
+
+    API()->destroy(c);
+}
+
+/* Host strings win field by field; a NULL field falls back to the family default, and an
+ * incomplete strings struct is ignored entirely instead of hiding the family labels. */
+static void test_gamepad_strings_priority(void) {
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    VELUM_INIT_STRUCT(&cfg.strings);
+    cfg.strings.cancel = "取消";
+    cfg.strings.hint_select = "Enter  选择";   /* host wins over the type default */
+    cfg.strings.hint_back = NULL;              /* NULL falls back to the type default */
+
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "create with partial strings must succeed");
+    if (!c) return;
+
+    API()->set_gamepad_type(c, VELUM_GAMEPAD_SWITCH);
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "Enter  选择") == 0,
+          "a provided hint wins over the family default");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_BACK), "A  Back") == 0,
+          "a NULL hint falls back to the family default, got %s",
+          velum_str(c, VELUM_STR_HINT_BACK));
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "取消") == 0, "a non-hint override survives");
+
+    /* A full replacement, then NULL restores the built-in type default. */
+    velum_strings_t s;
+    VELUM_INIT_STRUCT(&s);
+    s.cancel = "Abbrechen";
+    s.hint_reset = "Zurücksetzen";
+    API()->set_strings(c, &s);
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Abbrechen") == 0, "set_strings overrides");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_RESET), "Zurücksetzen") == 0,
+          "set_strings replaces the whole struct, so the host field wins");
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "B  Select") == 0,
+          "a field dropped by set_strings falls back to the family default");
+    API()->set_strings(c, NULL);
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Cancel") == 0,
+          "set_strings(NULL) restores the built-in defaults");
+    API()->set_gamepad_type(c, VELUM_GAMEPAD_XBOX);
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "A  Select") == 0,
+          "and the restored chrome still follows the current family");
+    API()->destroy(c);
+
+    /* An old host: struct_size below the current struct. Its fields must not be read and the
+     * family default must still be reachable. */
+    velum_config_t old;
+    VELUM_INIT_STRUCT(&old);
+    old.backend = VELUM_BACKEND_NULL;
+    old.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    memset(&old.strings, 0, sizeof old.strings);
+    old.strings.struct_size = (uint32_t)offsetof(velum_strings_t, hint_back);
+    old.strings.cancel = "legacy";
+    velum_context_t *o = API()->create(&old);
+    CHECK(o != NULL, "create with an old strings struct must succeed");
+    if (!o) return;
+    API()->set_gamepad_type(o, VELUM_GAMEPAD_PLAYSTATION);
+    CHECK(strcmp(velum_str(o, VELUM_STR_CANCEL), "Cancel") == 0,
+          "an incomplete strings struct must be ignored, not partially read");
+    CHECK(strcmp(velum_str(o, VELUM_STR_HINT_SELECT), "✕  Select") == 0,
+          "an old host still gets the family labels");
+    API()->destroy(o);
+}
+
+/* Every public descriptor is copied with struct_size: a host built against an older header must
+ * never have bytes past its declared end read, and everything it did not declare must fall back
+ * to the built-in value. Each case poisons the truncated tail so a stray read would be visible. */
+static void test_abi_short_structs(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    CHECK(c != NULL, "create for the ABI cases");
+    if (!c) return;
+
+    /* 1. A strings struct that ends before the controller-test chrome keeps `cancel` and falls
+     * back for the field past its end. */
+    velum_strings_t s;
+    memset(&s, 0, sizeof s);
+    s.struct_size = (uint32_t)offsetof(velum_strings_t, padtest_title);
+    s.cancel = "取消";
+    s.padtest_title = "OOB";
+    API()->set_strings(c, &s);
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "取消") == 0,
+          "a declared string must survive, got %s", velum_str(c, VELUM_STR_CANCEL));
+    CHECK(strcmp(velum_str(c, VELUM_STR_PADTEST_TITLE), "Controller Test") == 0,
+          "a field past struct_size must fall back, got %s",
+          velum_str(c, VELUM_STR_PADTEST_TITLE));
+    API()->destroy(c);
+
+    /* 1b. A strings struct that ends exactly at the detail chrome keeps everything before it and
+     * falls back for both the detail hint and the info-modal labels. */
+    memset(&s, 0, sizeof s);
+    s.struct_size = (uint32_t)offsetof(velum_strings_t, hint_detail);
+    s.hint_section = "OOB";
+    s.info_close = "OOB";
+    s.hint_page = "Seite";
+    velum_context_t *sd = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_strings(sd, &s);
+    CHECK(strcmp(velum_str(sd, VELUM_STR_HINT_PAGE), "Seite") == 0,
+          "a declared string before the cut must survive, got %s",
+          velum_str(sd, VELUM_STR_HINT_PAGE));
+    CHECK(strcmp(velum_str(sd, VELUM_STR_HINT_DETAIL), "Y  Details") == 0,
+          "hint_detail past struct_size must fall back, got %s",
+          velum_str(sd, VELUM_STR_HINT_DETAIL));
+    CHECK(strcmp(velum_str(sd, VELUM_STR_INFO_CLOSE), "Close") == 0,
+          "info_close past struct_size must fall back, got %s",
+          velum_str(sd, VELUM_STR_INFO_CLOSE));
+    API()->destroy(sd);
+
+    /* 2a. A config that ends exactly at `strings` provides no chrome at all. */
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    VELUM_INIT_STRUCT(&cfg.strings);
+    cfg.strings.cancel = "OOB";
+    cfg.strings.hint_select = "OOB";
+    cfg.struct_size = (uint32_t)offsetof(velum_config_t, strings);
+    velum_context_t *a = API()->create(&cfg);
+    CHECK(a != NULL, "create with a config ending at strings");
+    if (a) {
+        CHECK(strcmp(velum_str(a, VELUM_STR_CANCEL), "Cancel") == 0,
+              "an undeclared strings block must fall back entirely");
+        CHECK(strcmp(velum_str(a, VELUM_STR_HINT_SELECT), "A  Select") == 0,
+              "and the family labels stay reachable");
+        API()->destroy(a);
+    }
+
+    /* 2b. A config that ends inside `strings` keeps only the fields that fit. */
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    VELUM_INIT_STRUCT(&cfg.strings);
+    cfg.strings.hint_select = "OK  Select";
+    cfg.strings.cancel = "OOB";
+    cfg.struct_size = (uint32_t)(offsetof(velum_config_t, strings) +
+                                 offsetof(velum_strings_t, hint_back));
+    velum_context_t *b = API()->create(&cfg);
+    CHECK(b != NULL, "create with a config ending inside strings");
+    if (b) {
+        CHECK(strcmp(velum_str(b, VELUM_STR_HINT_SELECT), "OK  Select") == 0,
+              "the field that fits must be used, got %s",
+              velum_str(b, VELUM_STR_HINT_SELECT));
+        CHECK(strcmp(velum_str(b, VELUM_STR_CANCEL), "Cancel") == 0,
+              "a field past the declared end must fall back, got %s",
+              velum_str(b, VELUM_STR_CANCEL));
+        API()->destroy(b);
+    }
+
+    /* 3. A custom theme that ends before the controller-test tokens: the palette it did declare
+     * is kept and every missing token is completed, never read as garbage. */
+    velum_theme_t def;
+    API()->theme_preset(&def, VELUM_THEME_CONSOLE_OBSIDIAN);
+
+    velum_theme_t short_t = def;
+    short_t.struct_size = (uint32_t)offsetof(velum_theme_t, padtest_w);
+    short_t.accent = (velum_color_t){ 0.9f, 0.2f, 0.4f, 1.0f };
+    short_t.padtest_w = 999.0f;
+    short_t.padtest_h = 999.0f;
+    short_t.padtest_exit_hold = 99.0f;
+
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.theme_preset = VELUM_THEME_CUSTOM;
+    cfg.custom_theme = &short_t;
+    velum_context_t *t = API()->create(&cfg);
+    CHECK(t != NULL, "create with a short custom theme");
+    if (t) {
+        CHECK(t->theme.accent.r == 0.9f, "the declared accent must be kept, got %.2f",
+              (double)t->theme.accent.r);
+        CHECK(t->theme.padtest_w == def.padtest_w && t->theme.padtest_h == def.padtest_h &&
+              t->theme.padtest_exit_hold == def.padtest_exit_hold,
+              "the truncated tokens must be completed, got %.1f/%.1f/%.2f",
+              (double)t->theme.padtest_w, (double)t->theme.padtest_h,
+              (double)t->theme.padtest_exit_hold);
+
+        /* A runtime swap of the same shape completes the same way... */
+        velum_theme_t other = def;
+        other.struct_size = (uint32_t)offsetof(velum_theme_t, padtest_w);
+        other.accent = (velum_color_t){ 0.1f, 0.2f, 0.9f, 1.0f };
+        other.padtest_w = 999.0f;
+        other.padtest_h = 999.0f;
+        other.padtest_exit_hold = 99.0f;
+        API()->set_theme(t, &other);
+        CHECK(t->theme.accent.b == 0.9f, "set_theme must adopt the short theme's palette");
+        CHECK(t->theme.padtest_w == def.padtest_w && t->theme.padtest_h == def.padtest_h &&
+              t->theme.padtest_exit_hold == def.padtest_exit_hold,
+              "set_theme must complete the truncated tokens");
+
+        /* ...and NULL goes back to the theme the host configured, still complete. */
+        API()->set_theme(t, NULL);
+        CHECK(t->theme.accent.r == 0.9f, "set_theme(NULL) restores the custom theme");
+        CHECK(t->theme.padtest_w == def.padtest_w && t->theme.padtest_exit_hold == def.padtest_exit_hold,
+              "the restored custom theme must still be complete");
+        API()->destroy(t);
+    }
+
+    /* 3b. A theme that ends at the info-modal tokens: the three appended geometry values are
+     * completed from the defaults, never read as garbage past the host's struct. */
+    velum_theme_t info_t = def;
+    info_t.struct_size = (uint32_t)offsetof(velum_theme_t, info_modal_w);
+    info_t.accent = (velum_color_t){ 0.2f, 0.8f, 0.3f, 1.0f };
+    info_t.info_modal_w = 9999.0f;
+    info_t.info_modal_max_h = 9999.0f;
+    info_t.section_h = 9999.0f;
+
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.theme_preset = VELUM_THEME_CUSTOM;
+    cfg.custom_theme = &info_t;
+    velum_context_t *it2 = API()->create(&cfg);
+    CHECK(it2 != NULL, "create with a theme that ends at the info tokens");
+    if (it2) {
+        CHECK(it2->theme.accent.g == 0.8f, "the declared palette must be kept");
+        CHECK(it2->theme.info_modal_w == def.info_modal_w &&
+              it2->theme.info_modal_max_h == def.info_modal_max_h &&
+              it2->theme.section_h == def.section_h,
+              "the info-modal tokens must be completed, got %.0f/%.0f/%.0f",
+              (double)it2->theme.info_modal_w, (double)it2->theme.info_modal_max_h,
+              (double)it2->theme.section_h);
+        API()->destroy(it2);
+    }
+
+    /* 4. A pointer event that ends before `scroll_dy` is a no-op, not a huge scroll. */
+    static velum_item_t rows[20];
+    static velum_page_t rpage[1];
+    static velum_schema_t rschema;
+    static char rids[20][8], rlabels[20][16];
+    for (int i = 0; i < 20; ++i) {
+        snprintf(rids[i], sizeof rids[i], "r%d", i);
+        snprintf(rlabels[i], sizeof rlabels[i], "Row %d", i);
+        item(&rows[i], rids[i], rlabels[i], VELUM_ITEM_SWITCH);
+    }
+    memset(rpage, 0, sizeof rpage);
+    rpage[0].struct_size = (uint32_t)sizeof rpage[0];
+    rpage[0].id = "long"; rpage[0].title = "Long";
+    rpage[0].items = rows; rpage[0].item_count = 20;
+    memset(&rschema, 0, sizeof rschema);
+    rschema.struct_size = (uint32_t)sizeof rschema;
+    rschema.game_title = "G"; rschema.pages = rpage; rschema.page_count = 1;
+
+    velum_context_t *p = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(p, &rschema);
+    API()->open(p, g_now);
+    advance_ms(p, 600);
+    render_null(p, 1920, 1080);
+    CHECK(p->scroll_max > 0.0f, "the pointer case needs a scrollable list");
+
+    velum_pointer_t sp;
+    memset(&sp, 0, sizeof sp);
+    sp.struct_size = (uint32_t)offsetof(velum_pointer_t, scroll_dy);
+    sp.kind = VELUM_POINTER_SCROLL;
+    sp.x = 600.0f; sp.y = 300.0f;
+    sp.scroll_dy = 99.0f;
+    API()->submit_pointer(p, &sp, g_now);
+    (void)API()->want_frame(p, g_now);
+    CHECK(p->scroll_target == 0.0f && p->scroll_band == 0.0f,
+          "an unscrollable descriptor must not scroll: target=%.2f band=%.2f",
+          (double)p->scroll_target, (double)p->scroll_band);
+    CHECK(!p->wheel_mode, "an undeclared scroll_dy must not start a wheel gesture");
+    API()->destroy(p);
+
+    /* 5. A schema item that ends before the appended confirm fields reads as "not provided". */
+    static velum_item_t short_item;
+    static velum_page_t ipage[1];
+    static velum_schema_t ischema;
+    memset(&short_item, 0, sizeof short_item);
+    short_item.struct_size = (uint32_t)offsetof(velum_item_t, confirm_title);
+    short_item.id = "only";
+    short_item.label = "Only";
+    short_item.kind = VELUM_ITEM_ROW;
+    short_item.focusable = 1;
+    short_item.confirm_title = "OOB";
+    short_item.confirm_body = "OOB";
+    memset(ipage, 0, sizeof ipage);
+    ipage[0].struct_size = (uint32_t)sizeof ipage[0];
+    ipage[0].id = "p"; ipage[0].title = "P";
+    ipage[0].items = &short_item; ipage[0].item_count = 1;
+    memset(&ischema, 0, sizeof ischema);
+    ischema.struct_size = (uint32_t)sizeof ischema;
+    ischema.game_title = "G"; ischema.pages = ipage; ischema.page_count = 1;
+
+    velum_context_t *it = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(it, &ischema);
+    CHECK(it->item_total == 1, "the short item must still be adopted");
+    CHECK(it->items[0].confirm_title == NULL && it->items[0].confirm_body == NULL,
+          "fields past a short item's struct_size must read as absent");
+    CHECK(it->items[0].id && strcmp(it->items[0].id, "only") == 0,
+          "the fields inside struct_size must be copied");
+    API()->destroy(it);
+
+    /* 6. An item that ends before the appended static presentation fields reads as "not
+     * provided": a section style of 0 and no detail text, never garbage. */
+    static velum_item_t static_item_short;
+    static velum_page_t spage[1];
+    static velum_schema_t sschema;
+    memset(&static_item_short, 0, sizeof static_item_short);
+    static_item_short.struct_size = (uint32_t)offsetof(velum_item_t, static_style);
+    static_item_short.id = "s";
+    static_item_short.label = "S";
+    static_item_short.kind = VELUM_ITEM_ROW;
+    static_item_short.focusable = 1;
+    static_item_short.static_style = VELUM_STATIC_NOTE_WARN;   /* past the declared end */
+    static_item_short.detail_text = "OOB";
+    memset(spage, 0, sizeof spage);
+    spage[0].struct_size = (uint32_t)sizeof spage[0];
+    spage[0].id = "p"; spage[0].title = "P";
+    spage[0].items = &static_item_short; spage[0].item_count = 1;
+    memset(&sschema, 0, sizeof sschema);
+    sschema.struct_size = (uint32_t)sizeof sschema;
+    sschema.game_title = "G"; sschema.pages = spage; sschema.page_count = 1;
+
+    velum_context_t *sc_ctx = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(sc_ctx, &sschema);
+    CHECK(sc_ctx->item_total == 1, "the short static item must still be adopted");
+    CHECK(sc_ctx->items[0].static_style == VELUM_STATIC_SECTION,
+          "a static_style past struct_size must read as the first enum value, got %d",
+          (int)sc_ctx->items[0].static_style);
+    CHECK(sc_ctx->items[0].detail_text == NULL,
+          "a detail_text past struct_size must read as absent");
+    API()->destroy(sc_ctx);
+
+    /* 7. An item that ends before the appended action-strip fields reads as "no buttons": the
+     * array pointer is NULL and the count is zero, so a short descriptor can never be walked as
+     * a strip of garbage. */
+    static velum_item_t bar_short;
+    static velum_action_btn_t bar_btns[2];
+    static velum_page_t bpage[1];
+    static velum_schema_t bschema;
+    memset(bar_btns, 0, sizeof bar_btns);
+    bar_btns[0].struct_size = (uint32_t)sizeof bar_btns[0];
+    bar_btns[0].id = "b0"; bar_btns[0].label = "Zero";
+    bar_btns[1].struct_size = (uint32_t)sizeof bar_btns[1];
+    bar_btns[1].id = "b1"; bar_btns[1].label = "One";
+    memset(&bar_short, 0, sizeof bar_short);
+    bar_short.struct_size = (uint32_t)offsetof(velum_item_t, actions);
+    bar_short.id = "bar";
+    bar_short.label = "Bar";
+    bar_short.kind = VELUM_ITEM_ACTION_BAR;
+    bar_short.focusable = 1;
+    bar_short.actions = bar_btns;      /* past the declared end */
+    bar_short.action_count = 2;
+    memset(bpage, 0, sizeof bpage);
+    bpage[0].struct_size = (uint32_t)sizeof bpage[0];
+    bpage[0].id = "p"; bpage[0].title = "P";
+    bpage[0].items = &bar_short; bpage[0].item_count = 1;
+    memset(&bschema, 0, sizeof bschema);
+    bschema.struct_size = (uint32_t)sizeof bschema;
+    bschema.game_title = "G"; bschema.pages = bpage; bschema.page_count = 1;
+
+    velum_context_t *bc = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(bc, &bschema);
+    CHECK(bc->item_total == 1, "the short strip must still be adopted");
+    CHECK(bc->items[0].actions == NULL,
+          "an actions pointer past struct_size must read as absent");
+    CHECK(bc->items[0].action_count == 0,
+          "an action_count past struct_size must read as zero, got %u",
+          bc->items[0].action_count);
+    API()->destroy(bc);
+}
+
+static void test_vk_attach_guards(void) {
+    const velum_api_t *api = API();
+
+    /* 1. Nothing provided at all. */
+    {
+        velum_config_t cfg;
+        VELUM_INIT_STRUCT(&cfg);
+        cfg.backend = VELUM_BACKEND_VULKAN;
+        CHECK(api->create(&cfg) == NULL, "a Vulkan config with no handles must be refused");
+    }
+
+    /* 2. Handles present, but the loader resolves nothing. */
+    {
+        velum_config_t cfg;
+        vk_cfg_with_handles(&cfg, fake_gipa_null);
+        CHECK(api->create(&cfg) == NULL,
+              "a Vulkan loader that resolves nothing must be refused");
+    }
+
+    /* 3. A loader that answers the device queries and exactly one entry point, so attach fails
+     *    inside VK_LOAD_DEV with a partly-built table to unwind. */
+    {
+        velum_config_t cfg;
+        vk_cfg_with_handles(&cfg, fake_gipa_partial);
+        CHECK(api->create(&cfg) == NULL,
+              "a half-resolved entry-point table must be refused, not crash on cleanup");
+    }
+
+    /* 4. No get_device_proc_addr, and an instance loader that cannot supply one. */
+    {
+        velum_config_t cfg;
+        vk_cfg_with_handles(&cfg, fake_gipa_null);
+        cfg.be.vk.get_device_proc_addr = NULL;
+        CHECK(api->create(&cfg) == NULL,
+              "a Vulkan config without vkGetDeviceProcAddr must be refused");
+    }
+
+    /* A NULL-backend context must still work afterwards: a failed attach may not leave anything
+     * global behind. */
+    {
+        velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+        CHECK(c != NULL, "a NULL-backend context must still be creatable after failed attaches");
+        if (c) api->destroy(c);
+    }
+}
+
+static void test_dlopen(void) {
+    void *h = dlopen("build/libvelum.dylib", RTLD_NOW | RTLD_LOCAL);
+    if (!h) {
+        fprintf(stderr, "note: dlopen check skipped (%s)\n", dlerror());
+        return;
+    }
+    typedef const velum_api_t *(*get_api_fn)(uint32_t);
+    get_api_fn get = (get_api_fn)dlsym(h, "velum_get_api");
+    CHECK(get != NULL, "velum_get_api must be exported");
+    if (get) {
+        const velum_api_t *api = get(VELUM_API_VERSION);
+        CHECK(api != NULL, "the exported table must answer the current version");
+        if (api) {
+            CHECK(api->api_version == VELUM_API_VERSION, "the table must report its version");
+            CHECK(api->create && api->render && api->want_frame, "the table must be populated");
+            CHECK(api->set_gamepad_type && api->set_strings,
+                  "the appended chrome setters must be populated");
+            CHECK(api->open_gamepad_test && api->set_gamepad_name,
+                  "the appended controller-test entry points must be populated");
+            CHECK(api->post_toast_ex, "the appended typed toast entry point must be populated");
+            CHECK(api->set_toast_anchor,
+                  "the appended toast-anchor setter must be populated");
+        }
+        CHECK(get(VELUM_API_VERSION + 7) == NULL, "an unknown version must return NULL");
+    }
+    dlclose(h);
+}
+
+/* set_page replaces one page in place: other pages keep their values and restart baselines, the
+ * page's own title survives a NULL, focus is restored by id, and a stale overlay is dropped. */
+static void test_set_page_preserves_other_pages(void) {
+    static velum_item_t g_items2[4];
+    static velum_page_t g_pages2[2];
+    static velum_schema_t g_scope;
+    static const char *const k_opts3[] = { "A", "B", "C" };
+
+    item(&g_items2[0], "sr", "Super Resolution", VELUM_ITEM_SWITCH);
+    g_items2[0].has_default = 1;
+    item(&g_items2[1], "fps", "Frame Rate", VELUM_ITEM_SEGMENTED);
+    g_items2[1].value.i = 2; g_items2[1].default_value.i = 2; g_items2[1].has_default = 1;
+    g_items2[1].options = k_fps; g_items2[1].option_count = 5;
+    g_items2[1].apply_mode = VELUM_APPLY_RESTART_REQUIRED;
+    item(&g_items2[2], "c1", "First code", VELUM_ITEM_SWITCH);
+    item(&g_items2[3], "c2", "Second code", VELUM_ITEM_PAGED_LIST);
+    g_items2[3].options = k_opts3; g_items2[3].option_count = 3; g_items2[3].page_size = 2;
+
+    memset(g_pages2, 0, sizeof g_pages2);
+    g_pages2[0].struct_size = (uint32_t)sizeof g_pages2[0];
+    g_pages2[0].id = "graphics"; g_pages2[0].title = "Graphics"; g_pages2[0].glyph = "G";
+    g_pages2[0].items = &g_items2[0]; g_pages2[0].item_count = 2;
+    g_pages2[1].struct_size = (uint32_t)sizeof g_pages2[1];
+    g_pages2[1].id = "cheats"; g_pages2[1].title = "Cheats"; g_pages2[1].glyph = "C";
+    g_pages2[1].items = &g_items2[2]; g_pages2[1].item_count = 2;
+
+    memset(&g_scope, 0, sizeof g_scope);
+    g_scope.struct_size = (uint32_t)sizeof g_scope;
+    g_scope.game_title = "G"; g_scope.pages = g_pages2; g_scope.page_count = 2;
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_scope);
+    API()->open(c, g_now);
+    advance_ms(c, 700);
+
+    /* Leave a restart-pending edit on the page we are not replacing. */
+    velum_value_t v;
+    memset(&v, 0, sizeof v);
+    v.i = 4;
+    API()->set_value(c, "fps", &v);
+    CHECK(API()->needs_restart(c), "the fixture needs a restart-pending value");
+
+    pad(c, VELUM_BTN_R1); pad(c, 0);
+    render_null(c, 1920, 1080);
+    focus_id(c, "c2");
+    const velum_item_t *f = velum_focused_item(c);
+    CHECK(f && f->id && strcmp(f->id, "c2") == 0, "focus must be on c2 before the swap");
+
+    /* Replace the cheats page: c2 survives at a new index, a row is added, title/glyph NULL. */
+    static velum_item_t n_items[3];
+    static velum_page_t n_page;
+    item(&n_items[0], "c0new", "Brand new", VELUM_ITEM_SWITCH);
+    item(&n_items[1], "c2", "Second code", VELUM_ITEM_PAGED_LIST);
+    n_items[1].options = k_opts3; n_items[1].option_count = 3; n_items[1].page_size = 2;
+    n_items[1].value.i = 1;
+    item(&n_items[2], "c3", "Third code", VELUM_ITEM_SWITCH);
+    memset(&n_page, 0, sizeof n_page);
+    n_page.struct_size = (uint32_t)sizeof n_page;
+    n_page.id = "cheats";
+    n_page.title = NULL;         /* keep the existing title */
+    n_page.glyph = NULL;         /* and the existing glyph */
+    n_page.items = n_items; n_page.item_count = 3;
+
+    API()->set_page(c, "cheats", &n_page);
+    CHECK(c->page_count == 2, "set_page must not add or remove pages");
+    CHECK(c->pages[1].title && strcmp(c->pages[1].title, "Cheats") == 0,
+          "a NULL title must keep the page's own, got %s",
+          c->pages[1].title ? c->pages[1].title : "(null)");
+    CHECK(c->pages[1].glyph && strcmp(c->pages[1].glyph, "C") == 0,
+          "a NULL glyph must keep the page's own");
+    CHECK(c->pages[1].item_count == 3, "the page must carry the new count");
+    CHECK(c->item_total == 5, "the flat array must be resized, got %u", c->item_total);
+
+    f = velum_focused_item(c);
+    CHECK(f && f->id && strcmp(f->id, "c2") == 0,
+          "focus must follow the row's id, got %s", f && f->id ? f->id : "(none)");
+    CHECK(c->item == 1, "c2 now sits at focus index 1, got %d", c->item);
+    CHECK(API()->get_value(c, "c2", &v) && v.i == 1,
+          "a surviving row keeps the value the host passed, got %d", v.i);
+
+    /* The other page is untouched: value and restart baseline both survived. */
+    CHECK(API()->get_value(c, "fps", &v) && v.i == 4,
+          "the untouched page must keep its value, got %d", v.i);
+    CHECK(API()->needs_restart(c), "the untouched page must keep its restart baseline");
+
+    /* Replacing again with a page that no longer contains the focused id: focus resets. */
+    render_null(c, 1920, 1080);
+    c->scroll_target = 40.0f;      /* give the reset something to clear */
+    static velum_page_t e_page;
+    item(&n_items[0], "only", "Only row", VELUM_ITEM_SWITCH);
+    memset(&e_page, 0, sizeof e_page);
+    e_page.struct_size = (uint32_t)sizeof e_page;
+    e_page.id = "cheats";
+    e_page.items = n_items; e_page.item_count = 1;
+    API()->set_page(c, "cheats", &e_page);
+    CHECK(c->item == 0, "a missing focused id must reset focus to the top, got %d", c->item);
+    CHECK(c->scroll_target == 0.0f, "a reset focus must also reset the scroll, got %.1f",
+          (double)c->scroll_target);
+    f = velum_focused_item(c);
+    CHECK(f && f->id && strcmp(f->id, "only") == 0, "focus must land on the new first row");
+
+    /* A stale option overlay cannot outlive the page it was built from. */
+    static velum_item_t o_items[1];
+    static velum_page_t o_page;
+    item(&o_items[0], "pick", "Pick", VELUM_ITEM_PAGED_LIST);
+    o_items[0].options = k_opts3; o_items[0].option_count = 3; o_items[0].page_size = 2;
+    memset(&o_page, 0, sizeof o_page);
+    o_page.struct_size = (uint32_t)sizeof o_page;
+    o_page.id = "cheats";
+    o_page.items = o_items; o_page.item_count = 1;
+    API()->set_page(c, "cheats", &o_page);
+    advance_ms(c, 400);
+    render_null(c, 1920, 1080);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_LIST, "the fixture must open the option list");
+    API()->set_page(c, "cheats", &e_page);
+    CHECK(c->overlay == VELUM_OVERLAY_NONE, "set_page must drop a stale overlay, got %d",
+          c->overlay);
+    API()->destroy(c);
+}
+
+/* set_item_state patches one row's runtime chrome without moving focus or rebuilding a page. */
+static void test_set_item_state(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 700);
+    render_null(c, 1920, 1080);
+
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->item == 1, "focus must be on the second row, got %d", c->item);
+
+    const velum_item_t *sr = velum_find_item(c, "sr", NULL, NULL);
+    CHECK(sr != NULL, "the fixture must contain sr");
+    if (!sr) { API()->destroy(c); return; }
+
+    API()->set_item_state(c, "sr", 1, "2 / 6");
+    sr = velum_find_item(c, "sr", NULL, NULL);
+    CHECK(sr && sr->disabled == 1, "set_item_state must disable the row");
+    CHECK(sr && sr->right_badge && strcmp(sr->right_badge, "2 / 6") == 0,
+          "set_item_state must set the badge, got %s",
+          sr && sr->right_badge ? sr->right_badge : "(null)");
+    CHECK(c->item == 1, "patching a row must not move focus, got %d", c->item);
+
+    /* -1 and NULL mean "leave it alone". */
+    API()->set_item_state(c, "sr", -1, NULL);
+    sr = velum_find_item(c, "sr", NULL, NULL);
+    CHECK(sr && sr->disabled == 1, "-1 must leave the disabled flag alone");
+    CHECK(sr && sr->right_badge && strcmp(sr->right_badge, "2 / 6") == 0,
+          "NULL must leave the badge alone");
+
+    /* An empty string clears the badge. */
+    API()->set_item_state(c, "sr", 0, "");
+    sr = velum_find_item(c, "sr", NULL, NULL);
+    CHECK(sr && sr->disabled == 0, "0 must re-enable the row");
+    CHECK(sr && sr->right_badge == NULL, "an empty badge must be freed, got %s",
+          sr && sr->right_badge ? sr->right_badge : "(null)");
+
+    /* An unknown id is a no-op, not a crash. */
+    int32_t before = c->item;
+    API()->set_item_state(c, "nope", 1, "x");
+    CHECK(c->item == before, "an unknown id must change nothing");
+
+    /* The badge draws in the row, in the control column. Only a ROW draws its right_badge, so
+     * the draw half of this test uses the ROW on the second page. */
+    pad(c, VELUM_BTN_R1); pad(c, 0);      /* page 1: "resetall" is a ROW */
+    render_null(c, 1920, 1080);
+    API()->set_item_state(c, "resetall", -1, "2 / 6");
+    render_null(c, 1920, 1080);
+    CHECK(find_text_cmd(c, "2 / 6", 1) != NULL, "a ROW's right badge must be drawn");
+    API()->destroy(c);
+}
+
+static void test_on_change_callback(void) {
+    static const char *const k_hook_opts[] = { "Off", "On" };
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 700);
+    API()->set_on_change(c, change_cb);
+    g_chg_ctx = c;
+    g_chg_hook = 0;
+
+    /* A switch toggle. */
+    g_chg_n = 0; g_chg_id[0] = 0;
+    focus_id(c, "sr");
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(g_chg_n == 1, "a switch toggle must report once, got %d", g_chg_n);
+    CHECK(strcmp(g_chg_id, "sr") == 0, "the reported id must be the row's, got %s", g_chg_id);
+    CHECK(g_chg_val.i == 1, "the reported value must be the new one, got %d", g_chg_val.i);
+
+    /* A slider step. */
+    g_chg_n = 0; g_chg_id[0] = 0;
+    focus_id(c, "sharp");
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(g_chg_n == 1 && strcmp(g_chg_id, "sharp") == 0,
+          "a slider step must report once (n=%d id=%s)", g_chg_n, g_chg_id);
+    CHECK(g_chg_val.f > 60.0f, "the slider value must have stepped, got %.1f",
+          (double)g_chg_val.f);
+
+    /* A segmented step, and the same key at the boundary: no change, no report. */
+    g_chg_n = 0; g_chg_id[0] = 0;
+    focus_id(c, "fps");
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(g_chg_n == 1 && strcmp(g_chg_id, "fps") == 0,
+          "a segmented step must report once (n=%d)", g_chg_n);
+    CHECK(g_chg_val.i == 3, "the value must have stepped from 2 to 3, got %d", g_chg_val.i);
+
+    velum_value_t v;
+    memset(&v, 0, sizeof v);
+    v.i = 4;
+    API()->set_value(c, "fps", &v);
+    g_chg_n = 0; g_chg_id[0] = 0;
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(g_chg_n == 0, "a step that clamps to the same value must not report, got %d", g_chg_n);
+
+    /* A host set_value is not a user change. */
+    g_chg_n = 0;
+    API()->set_value(c, "fps", &v);
+    CHECK(g_chg_n == 0, "set_value must never report, got %d", g_chg_n);
+
+    /* X resets to the default and reports it. */
+    g_chg_n = 0; g_chg_id[0] = 0;
+    pad(c, VELUM_BTN_X); pad(c, 0);
+    CHECK(g_chg_n == 1 && strcmp(g_chg_id, "fps") == 0, "X must report the reset");
+    CHECK(g_chg_val.i == 2, "the reset must report the default, got %d", g_chg_val.i);
+
+    /* Committing an option list reports once. */
+    g_chg_n = 0; g_chg_id[0] = 0;
+    focus_id(c, "filter");
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_LIST, "the fixture must open the filter list");
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(g_chg_n == 1 && strcmp(g_chg_id, "filter") == 0,
+          "committing a list must report once (n=%d id=%s)", g_chg_n, g_chg_id);
+
+    /* A callback that patches a row from inside the report is safe. */
+    g_chg_hook = 1;
+    g_chg_n = 0;
+    focus_id(c, "sr");
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    const velum_item_t *fps = velum_find_item(c, "fps", NULL, NULL);
+    CHECK(g_chg_n == 1, "the hooked change must still report once");
+    CHECK(fps && fps->disabled == 1, "the callback's patch must have landed");
+    CHECK(fps && fps->right_badge && strcmp(fps->right_badge, "hooked") == 0,
+          "the callback's badge must have landed");
+    CHECK(API()->lifecycle(c) != VELUM_STATE_CLOSING_WAIT_RELEASE,
+          "the menu must still be open after a re-entrant patch");
+    render_null(c, 1920, 1080);
+    CHECK(c->cmd_n > 0, "the layout must still run after a re-entrant patch");
+
+    /* Detaching stops the reporting. */
+    API()->set_on_change(c, NULL);
+    g_chg_hook = 0;
+    g_chg_n = 0;
+    focus_id(c, "sr");
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(g_chg_n == 0, "a detached callback must not fire, got %d", g_chg_n);
+    API()->destroy(c);
+
+    /* A callback that replaces the whole page from inside the report must not crash. */
+    g_chg_page.struct_size = (uint32_t)sizeof g_chg_page;
+    memset(&g_chg_page, 0, sizeof g_chg_page);
+    g_chg_page.struct_size = (uint32_t)sizeof g_chg_page;
+    g_chg_page.id = "graphics";
+    g_chg_page.title = "Replaced";
+    g_chg_page.items = g_chg_pitems; g_chg_page.item_count = 1;
+    memset(&g_chg_pitems[0], 0, sizeof g_chg_pitems[0]);
+    g_chg_pitems[0].struct_size = (uint32_t)sizeof g_chg_pitems[0];
+    g_chg_pitems[0].id = "only";
+    g_chg_pitems[0].label = "Only";
+    g_chg_pitems[0].kind = VELUM_ITEM_SEGMENTED;
+    g_chg_pitems[0].focusable = 1;
+    g_chg_pitems[0].options = k_hook_opts; g_chg_pitems[0].option_count = 2;
+
+    velum_context_t *rc = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(rc, &g_schema);
+    API()->open(rc, g_now);
+    advance_ms(rc, 700);
+    API()->set_on_change(rc, change_cb);
+    g_chg_ctx = rc;
+    g_chg_hook = 2;
+    g_chg_n = 0;
+    pad(rc, VELUM_BTN_RIGHT); pad(rc, 0);      /* toggles sr, callback replaces page 0 */
+    CHECK(g_chg_n == 1, "the replacing change must report once, got %d", g_chg_n);
+    CHECK(rc->pages[0].item_count == 1, "the callback's page must have landed");
+    CHECK(rc->item_total >= 2, "the flat array must have been rebuilt, got %u", rc->item_total);
+    render_null(rc, 1920, 1080);
+    CHECK(rc->cmd_n > 0, "the layout must still run after a re-entrant set_page");
+    g_chg_hook = 0;
+    g_chg_ctx = NULL;
+    API()->destroy(rc);
+}
+
+void run_suite_schema_abi(void) {
+    test_schema_lifecycle_cleanup();
+    test_language_switch_keeps_values();
+    test_chrome_strings();
+    test_gamepad_type_labels();
+    test_gamepad_type_preserves_state();
+    test_gamepad_strings_priority();
+    test_abi_short_structs();
+    test_set_page_preserves_other_pages();
+    test_set_item_state();
+    test_on_change_callback();
+    test_vk_attach_guards();
+    test_dlopen();
+}

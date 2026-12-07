@@ -31,6 +31,14 @@ FONT_CT     := $(BUILD)/velum_font_ct.o
 FONT_NUL    := $(BUILD)/velum_font_null.o
 VK_HOST_OBJ := $(BUILD)/vk_host.o
 MTL_OBJ     := $(BUILD)/velum_metal.o
+# The previewer's scenario tree is plain C11, so it builds without any framework.
+SCENARIOS_OBJ := $(BUILD)/scenarios.o
+
+# The headless suite: shared harness plus one file per concern, and the Metal stub that lets
+# the backend-attach cases run with no GPU.
+TEST_SRC := tests/test_harness.c tests/test_motion.c tests/test_input.c tests/test_layout.c \
+            tests/test_surfaces.c tests/test_schema_abi.c tests/test_main.c tests/stub_metal.c
+TEST_OBJ := $(patsubst tests/%.c,$(BUILD)/tests/%.o,$(TEST_SRC))
 
 CSTD   := -std=c11
 WARN   := -Wall -Wextra -Werror
@@ -83,11 +91,21 @@ $(FONT_NUL): src/velum_font.c | $(BUILD)
 $(VK_HOST_OBJ): preview/vk_host.c | $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
+$(SCENARIOS_OBJ): preview/scenarios.c preview/scenarios.h | $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/tests:
+	@mkdir -p $(BUILD)/tests
+
+$(BUILD)/tests/%.o: tests/%.c tests/test_harness.h | $(BUILD)/tests
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
 $(BUILD)/velum_metal.o: src/metal/velum_metal.m | $(BUILD)
 	$(CC) $(OBJCFLAGS) -MMD -MP -c $< -o $@
 
 # Header dependencies, so a struct change in velum_internal.h rebuilds every consumer.
 -include $(wildcard $(BUILD)/*.d)
+-include $(wildcard $(BUILD)/tests/*.d) $(wildcard $(BUILD)/ft/*.d)
 
 $(DYLIB): $(CORE_OBJ) $(VK_OBJ) $(FONT_CT) $(MTL_OBJ)
 	$(CC) -dynamiclib -install_name @rpath/libvelum.dylib -o $@ $^ $(FRAMEWORKS)
@@ -96,13 +114,12 @@ $(STLIB): $(CORE_OBJ) $(VK_OBJ) $(FONT_NUL)
 	@rm -f $@
 	ar rcs $@ $^
 
-$(TESTBIN): tests/test_core.c tests/stub_metal.c $(CORE_OBJ) $(VK_OBJ) $(FONT_NUL) | $(BUILD)
-	$(CC) $(CFLAGS) -MMD -MP -MF $(BUILD)/test_core.d -o $@ tests/test_core.c tests/stub_metal.c \
-		$(CORE_OBJ) $(VK_OBJ) $(FONT_NUL) -lpthread
+$(TESTBIN): $(TEST_OBJ) $(CORE_OBJ) $(VK_OBJ) $(FONT_NUL) | $(BUILD)
+	$(CC) $(CFLAGS) -o $@ $(TEST_OBJ) $(CORE_OBJ) $(VK_OBJ) $(FONT_NUL) -lpthread
 
-$(PREVIEW): preview/mac_preview.m $(VK_HOST_OBJ) $(DYLIB)
+$(PREVIEW): preview/mac_preview.m $(SCENARIOS_OBJ) $(VK_HOST_OBJ) $(DYLIB)
 	$(CC) $(OBJCFLAGS) -MMD -MP -MF $(BUILD)/velum_preview.d -o $@ preview/mac_preview.m \
-		$(VK_HOST_OBJ) -L$(BUILD) -lvelum -Wl,-rpath,@loader_path \
+		$(SCENARIOS_OBJ) $(VK_HOST_OBJ) -L$(BUILD) -lvelum -Wl,-rpath,@loader_path \
 		-framework Cocoa -framework Metal -framework QuartzCore -framework ImageIO \
 		-framework CoreGraphics -framework CoreText -framework CoreVideo \
 		-framework GameController
@@ -256,8 +273,11 @@ $(BUILD)/ft/libvelum.dylib: $(CORE_OBJ) $(VK_OBJ) $(BUILD)/ft/velum_font_ft.o $(
 	$(CC) -dynamiclib -install_name @rpath/libvelum.dylib -o $@ $^ $(FRAMEWORKS) \
 		-L$(FT_PREFIX)/lib -lfreetype -Wl,-rpath,$(FT_PREFIX)/lib
 
-$(BUILD)/ft/velum_preview: preview/mac_preview.m $(BUILD)/ft/vk_host.o $(BUILD)/ft/libvelum.dylib
-	$(CC) $(OBJCFLAGS) -o $@ preview/mac_preview.m $(BUILD)/ft/vk_host.o \
+$(BUILD)/ft/scenarios.o: preview/scenarios.c preview/scenarios.h | $(BUILD)/ft
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+$(BUILD)/ft/velum_preview: preview/mac_preview.m $(BUILD)/ft/scenarios.o $(BUILD)/ft/vk_host.o $(BUILD)/ft/libvelum.dylib
+	$(CC) $(OBJCFLAGS) -o $@ preview/mac_preview.m $(BUILD)/ft/scenarios.o $(BUILD)/ft/vk_host.o \
 		-L$(BUILD)/ft -lvelum -Wl,-rpath,@loader_path \
 		-framework Cocoa -framework Metal -framework QuartzCore -framework ImageIO \
 		-framework CoreGraphics -framework CoreText -framework CoreVideo \

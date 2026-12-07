@@ -257,6 +257,13 @@ by `velum_layout.c`, `velum_canvas.c`, `velum_widgets.c`, `velum_overlay.c`, `ve
 layout cannot mutate state. `velum_canvas.c` is the only producer of a `velum_cmd_t`; layout
 holds the geometry and asks for it.
 
+The headless suite mirrors that split: `tests/test_harness.{h,c}` holds the fixtures more than
+one suite needs (the check macro, `render_null`, the shared schema, the draw-list probes), and
+there is one file per concern — `test_motion.c`, `test_input.c`, `test_layout.c`,
+`test_surfaces.c`, `test_schema_abi.c` — plus `test_main.c`, which runs the five suites in a
+fixed order. A fixture only one suite uses stays static in that file, so the harness header is
+the whole cross-suite dependency.
+
 ### 8.1a Surfaces
 
 An overlay is not a schema item and not a widget: it is a surface that answers the same five
@@ -302,7 +309,7 @@ Consequences worth knowing:
 - A surface that emits one clip (the info modal's body) still emits exactly one, and nothing in
   this surface pushes another: one clip, one pop.
 - The two renderers must emit the same pixels, so any clip change lands in **both** at once.
-- `tests/test_core.c`'s `test_clip_stack_balance` asserts, for both presets, that pushes equal
+- `tests/test_layout.c`'s `test_clip_stack_balance` asserts, for both presets, that pushes equal
   pops, that the depth returns to 0, and that an underflow never happens.
 
 ### 8.4 Input state

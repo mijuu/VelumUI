@@ -1,0 +1,1093 @@
+/* Layout: geometry, hit zones, clipping and the theme tokens.
+ *
+ * Shared fixtures live in test_harness.h; anything used only here is static below. */
+
+#include "test_harness.h"
+
+/* Restart chips are the only rects with a zero-alpha fill and a border. */
+static int32_t collect_badges(velum_context_t *c, const velum_cmd_t *out[], int32_t cap) {
+    int32_t n = 0;
+    for (int32_t i = 0; i < c->cmd_n && n < cap; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind == VELUM_CMD_RECT && k->border_w > 0.0f && k->fill.a == 0.0f)
+            out[n++] = k;
+    }
+    return n;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Restart badge: state-driven, fixed slot, aligned, never hidden.                            */
+
+static velum_item_t badge_items[4];
+
+static velum_page_t badge_page[1];
+
+static velum_schema_t badge_schema;
+
+/* A SEGMENTED control whose options do not fit as pills degrades to a select. */
+static const char *const k_seg_short[] = { "30", "40", "60", "90", "120" };
+
+static const char *const k_seg_long_zh[] = { "均衡（40 帧）", "性能优先（解锁帧率）", "省电" };
+
+/* Every clip push in the recorded frame must have a matching pop: the backends keep a real
+ * intersection stack, so an unbalanced list would leave the next frame's first draw clipped to
+ * whatever was last pushed. `max_depth` reports the deepest nesting seen. */
+static void check_clip_balance(velum_context_t *c, const char *where, int32_t expect_depth,
+                               int32_t expect_max) {
+    int32_t depth = 0, max_depth = 0, pushes = 0, pops = 0, underflow = 0;
+    for (int32_t i = 0; i < c->cmd_n; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind != VELUM_CMD_CLIP) continue;
+        if (k->h < 0.0f) {
+            ++pops;
+            if (depth == 0) ++underflow;
+            else --depth;
+        } else {
+            ++pushes;
+            if (++depth > max_depth) max_depth = depth;
+        }
+    }
+    CHECK(underflow == 0, "%s: a clip pop must never underflow the stack (%d)", where, underflow);
+    CHECK(pushes == pops, "%s: clip pushes and pops must match (%d vs %d)", where, pushes, pops);
+    CHECK(depth == expect_depth, "%s: the clip stack must end at depth %d (got %d)", where,
+          expect_depth, depth);
+    if (expect_max >= 0)
+        CHECK(max_depth == expect_max, "%s: the deepest clip nesting must be %d (got %d)", where,
+              expect_max, max_depth);
+}
+
+/* The 7:1 floor has to hold on the *composited* panel, not on the raw token: the shader dims the
+ * frame, blends the panel's translucent fill over it, then draws text on top, all in linear space.
+ * A pure-white game frame is the worst case for a dark panel and a pure-black one for a light
+ * panel, so both are checked. The blend is per channel -- a warm parchment panel must be judged on
+ * its actual hue, not on the red channel alone. */
+static float channel_lin(const velum_color_t *c, int i) {
+    return velum_srgb_to_linear1(i == 0 ? c->r : i == 1 ? c->g : c->b);
+}
+
+static float composite_luminance(const velum_theme_t *t, int white_frame, int raised) {
+    const velum_color_t *s = raised ? &t->surface_raised : &t->surface;
+    float out = 0.0f;
+    for (int i = 0; i < 3; ++i) {
+        float g = white_frame ? 1.0f : 0.0f;              /* the frozen frame, linear */
+        float dim = channel_lin(&t->bg_dim, i);
+        float bg = g + (dim - g) * t->bg_dim.a;            /* backdrop dim */
+        float sr = channel_lin(s, i);
+        float mixed = sr * s->a + bg * (1.0f - s->a);      /* src-over, premultiplied */
+        out += (i == 0 ? 0.2126f : i == 1 ? 0.7152f : 0.0722f) * mixed;
+    }
+    return out;
+}
+
+static float relative_luminance(const velum_color_t *c) {
+    return 0.2126f * channel_lin(c, 0) + 0.7152f * channel_lin(c, 1) +
+           0.0722f * channel_lin(c, 2);
+}
+
+/* The Parchment preset is the first theme that is not just a different palette: it also asks for
+ * a vertical surface gradient, a paper grain, an inner vignette, a concentric inner rule and a
+ * serif face. Every one of those is a new optional token, so this test pins both halves of the
+ * contract -- the preset fills them in, and a zero value still means "off" for every host theme
+ * that predates them. */
+static const velum_cmd_t *panel_cmd(const velum_context_t *c) {
+    for (int32_t i = 0; i < c->cmd_n; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        /* The panel is the large rounded rect that carries the glass factor; nothing else
+         * in a drawer frame is both that big and that glassy. */
+        if (k->kind == VELUM_CMD_RECT && k->glass > 0.5f && k->w > 200.0f && k->h > 400.0f)
+            return k;
+    }
+    return NULL;
+}
+
+static void test_layout_and_hit(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_CARD_CENTER);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+
+    render_null(c, 1920, 1080);
+    CHECK(c->cmd_n > 0, "the layout must have produced commands");
+    CHECK(c->row_n > 0, "the layout must have produced hit-testable rows");
+    CHECK(c->tab_n == 2, "the card must have one tab per page, got %d", c->tab_n);
+    CHECK(c->zone_n > 0, "the layout must have produced hit zones");
+
+    CHECK(c->panel_x >= 95.0f, "the panel must clear the left inset (x=%.1f)", c->panel_x);
+    CHECK(c->panel_x + c->panel_w <= 1920.0f - 95.0f,
+          "the panel must clear the right inset (right=%.1f)", c->panel_x + c->panel_w);
+    CHECK(c->panel_y >= 23.0f, "the panel must clear the top inset (y=%.1f)", c->panel_y);
+
+    int32_t page0 = c->page, item0 = c->item, overlay0 = c->overlay;
+    int32_t sel0 = c->overlay_sel;
+
+    /* The label part of the first row is a ROW zone (sub-controls sit further right). */
+    float lx = c->rows[0].x + 20.0f * c->ui_scale;
+    float ly = c->rows[0].y + c->rows[0].h * 0.5f;
+    velum_hit_t h = velum_hit_test(c, lx, ly);
+    CHECK(h.surface == VELUM_SURFACE_ROOT && h.part == VELUM_ZONE_ROW,
+          "a point in the row label must hit its ROW zone (surface=%d part=%d)",
+          h.surface, h.part);
+    CHECK(h.item == 0 && h.focus == 0, "the row zone must name item 0/focus 0 (item=%d focus=%d)",
+          h.item, h.focus);
+    CHECK(h.outside == 0, "an inside hit must not report outside");
+
+    h = velum_hit_test(c, 4.0f, 4.0f);
+    CHECK(h.outside == 1 && h.part == VELUM_ZONE_NONE,
+          "a point outside the panel must report outside (outside=%d part=%d)",
+          h.outside, h.part);
+
+    CHECK(c->page == page0 && c->item == item0 && c->overlay == overlay0 &&
+          c->overlay_sel == sel0,
+          "hit_test must be pure (page=%d item=%d overlay=%d sel=%d)",
+          c->page, c->item, c->overlay, c->overlay_sel);
+
+    /* A pointer DOWN on a root row still focuses it. */
+    velum_pointer_t p;
+    VELUM_INIT_STRUCT(&p);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    render_null(c, 1920, 1080);
+    CHECK(c->item == 1, "gamepad focus must move before the pointer check (item=%d)", c->item);
+    p.kind = VELUM_POINTER_DOWN;
+    p.x = lx; p.y = ly;
+    API()->submit_pointer(c, &p, g_now);
+    (void)API()->want_frame(c, g_now);
+    CHECK(c->page == page0 && c->item == 0,
+          "a pointer DOWN on the first row must focus it (page=%d item=%d)", c->page, c->item);
+
+    int32_t tabx = (int32_t)(c->tabs[1].x + c->tabs[1].w * 0.5f);
+    int32_t taby = (int32_t)(c->tabs[1].y + c->tabs[1].h * 0.5f);
+    h = velum_hit_test(c, (float)tabx, (float)taby);
+    CHECK(h.surface == VELUM_SURFACE_ROOT && h.part == VELUM_ZONE_TAB && h.index == 1,
+          "a point on the second tab must hit TAB index 1 (part=%d index=%d)", h.part, h.index);
+    CHECK(c->page == page0 && c->item == item0 && c->overlay_sel == sel0,
+          "the tab hit must not change state by itself");
+
+    /* The pointer path activates on UP at the same target, not on DOWN. */
+    p.kind = VELUM_POINTER_DOWN;
+    p.x = (float)tabx; p.y = (float)taby;
+    API()->submit_pointer(c, &p, g_now);
+    (void)API()->want_frame(c, g_now);
+    CHECK(c->page == page0, "a tab DOWN alone must not switch pages (page=%d)", c->page);
+    p.kind = VELUM_POINTER_UP;
+    API()->submit_pointer(c, &p, g_now);
+    (void)API()->want_frame(c, g_now);
+    CHECK(c->page == 1 && c->item == 0,
+          "a tab UP on the same target must select that page (page=%d item=%d)",
+          c->page, c->item);
+
+    p.kind = VELUM_POINTER_UP;
+    p.x = 4.0f; p.y = 4.0f;
+    API()->submit_pointer(c, &p, g_now);
+    (void)API()->want_frame(c, g_now);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSING_WAIT_RELEASE,
+          "a pointer UP outside the panel must still request close");
+
+    API()->destroy(c);
+}
+
+/* Every interactive part the layout draws is also a hit zone, built from the same rect. */
+static void test_hit_zones(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+
+    /* Show the slider (sr on), then focus the dropdown stepper. */
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    render_null(c, 1920, 1080);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    render_null(c, 1920, 1080);
+    CHECK(c->item == 3, "focus must be on the dropdown row (item=%d)", c->item);
+
+    float s = c->ui_scale;
+    int32_t r0 = row_of_item(c, 0), r1 = row_of_item(c, 1);
+    int32_t r2 = row_of_item(c, 2), r3 = row_of_item(c, 3);
+    CHECK(r0 >= 0 && r1 >= 0 && r2 >= 0 && r3 >= 0, "all four rows must be laid out");
+    if (r0 < 0 || r1 < 0 || r2 < 0 || r3 < 0) { API()->destroy(c); return; }
+
+    CHECK(count_zones(c, VELUM_SURFACE_ROOT, VELUM_ZONE_TAB) == 2,
+          "the drawer must expose two tab zones");
+    if (find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_TAB, -1, 0))
+        CHECK(find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_TAB, -1, 0)->h >= 44.0f * s,
+              "tab targets must reach 44 dp");
+    CHECK(count_zones(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW) >= 4,
+          "each visible row must expose a ROW zone");
+    CHECK(count_zones(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SEG_CELL) == 5,
+          "the five-option segmented row must expose five cells");
+
+    float cx = c->rows[r0].x + 8.0f * s;
+    float cw = c->rows[r0].w - 16.0f * s;
+
+    /* Row zone matches the row table. */
+    const velum_zone_t *zr = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 0, -1);
+    CHECK(zr != NULL, "item 0 must expose a ROW zone");
+    if (zr) {
+        CHECK(fabsf(zr->x - c->rows[r0].x) < 0.01f &&
+              fabsf(zr->y - c->rows[r0].y) < 0.01f &&
+              fabsf(zr->w - c->rows[r0].w) < 0.01f &&
+              fabsf(zr->h - c->rows[r0].h) < 0.01f,
+              "the ROW zone must use the row rect");
+        CHECK(zr->focus == 0, "the ROW zone must carry the visible focus index");
+    }
+
+    /* Switch pill. */
+    const velum_zone_t *zs = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SWITCH, 0, -1);
+    CHECK(zs != NULL, "the switch must expose a SWITCH zone");
+    if (zs) {
+        float rh = c->rows[r0].h;
+        float right_w = 60.0f * s;
+        if (right_w > cw * 0.58f) right_w = cw * 0.58f;
+        if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
+        float wx = cx + cw - right_w;
+        float pill_h = rh * 0.5f;
+        if (pill_h > c->theme.switch_h * s) pill_h = c->theme.switch_h * s;
+        float pill_w = pill_h * c->theme.switch_aspect;
+        float px = wx + right_w - pill_w;
+        float touch = 44.0f * s;
+        float zh = pill_h > touch ? pill_h : touch;
+        if (zh > rh) zh = rh;
+        float zw = pill_w > touch ? pill_w : touch;
+        float zx = px + (pill_w - zw) * 0.5f;
+        float zy = c->rows[r0].y + (rh - zh) * 0.5f;
+        CHECK(fabsf(zs->x - zx) < 0.5f && fabsf(zs->y - zy) < 0.5f &&
+              fabsf(zs->w - zw) < 0.5f && fabsf(zs->h - zh) < 0.5f,
+              "the SWITCH zone must match the touch-expanded pill");
+        CHECK(zs->h >= touch && zs->w >= touch, "the switch target must reach 44 dp");
+    }
+
+    /* The pill itself is a fixed 42 x 24 dp on any row, and its track carries an edge and a
+     * lifted thumb: a saturated borderless blob at this scale outweighs the label beside it. */
+    {
+        float want_h = c->theme.switch_h * s;
+        float want_w = want_h * c->theme.switch_aspect;
+        float want_knob = want_h * 0.75f;   /* inset = height * 0.125 on each side */
+        const velum_cmd_t *track = NULL;
+        const velum_cmd_t *thumb = NULL;
+        for (int32_t i = 0; i < c->cmd_n; ++i) {
+            const velum_cmd_t *k = &c->cmds[i];
+            if (k->kind != VELUM_CMD_RECT) continue;
+            if (fabsf(k->h - want_h) < 0.5f && fabsf(k->w - want_w) < 0.5f) track = k;
+            if (fabsf(k->h - want_knob) < 0.5f && fabsf(k->w - want_knob) < 0.5f) thumb = k;
+        }
+        CHECK(track != NULL, "the switch track must be %.0f x %.0f dp",
+              (double)want_w, (double)want_h);
+        if (track) {
+            CHECK(track->border_w > 0.0f, "the switch track must carry a 1 dp edge");
+            CHECK(fabsf(track->radius - want_h * 0.5f) < 0.5f, "the track must stay a capsule");
+        }
+        CHECK(thumb != NULL, "the switch must draw a thumb");
+        if (thumb)
+            CHECK(thumb->shadow_blur > 0.0f && thumb->shadow_alpha > 0.0f,
+                  "the thumb must carry a contact shadow");
+        CHECK(fabsf(c->theme.switch_h - 24.0f) < 0.01f,
+              "switch_h must stay 24 dp, got %.1f", (double)c->theme.switch_h);
+    }
+
+    /* Slider track and knob. */
+    const velum_zone_t *zt = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SLIDER_TRACK, 1, -1);
+    const velum_zone_t *zk = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SLIDER_KNOB, 1, -1);
+    CHECK(zt != NULL && zk != NULL, "the slider must expose track and knob zones");
+    if (zt && zk) {
+        float rh = c->rows[r1].h, y0 = c->rows[r1].y;
+        float right_w = cw * 0.42f;
+        if (right_w > cw * 0.58f) right_w = cw * 0.58f;
+        if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
+        float wx = cx + cw - right_w;
+        float value_w = c->theme.slider_value_w * s;
+        float track_w = right_w - value_w - c->theme.button_gap * s;
+        if (track_w < 40.0f * s) track_w = 40.0f * s;
+        float th = c->theme.slider_track_h * s;
+        float tx = wx, ty = y0 + (rh - th) * 0.5f;
+        float touch = 44.0f * s;
+        float tzh = th > touch ? th : touch;
+        if (tzh > rh) tzh = rh;
+        CHECK(fabsf(zt->x - tx) < 0.5f &&
+              fabsf(zt->y - (ty + th * 0.5f - tzh * 0.5f)) < 0.5f &&
+              fabsf(zt->w - track_w) < 0.5f && fabsf(zt->h - tzh) < 0.5f,
+              "the TRACK zone must match the touch-expanded track");
+        CHECK(zt->h >= touch, "the track target must reach 44 dp");
+        float kr = c->theme.slider_knob * s;
+        if (kr > rh * 0.19f) kr = rh * 0.19f;
+        float f = 0.6f;   /* 60 of 0..100 */
+        float kx = tx + track_w * f - kr;
+        float ky = ty + th * 0.5f - kr;
+        float kzh = kr * 2.0f > touch ? kr * 2.0f : touch;
+        if (kzh > rh) kzh = rh;
+        float kcx = kx + kr, kcy = ky + kr;
+        CHECK(fabsf(zk->x - (kcx - kzh * 0.5f)) < 0.5f &&
+              fabsf(zk->y - (kcy - kzh * 0.5f)) < 0.5f &&
+              fabsf(zk->w - kzh) < 0.5f && fabsf(zk->h - kzh) < 0.5f,
+              "the KNOB zone must match the touch-expanded knob");
+        CHECK(zk->w >= touch && zk->h >= touch, "the knob target must reach 44 dp");
+        CHECK(zk->priority > zt->priority, "the knob must win over its track");
+    }
+
+    /* Segmented cell rect (index 0). */
+    const velum_zone_t *zc = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SEG_CELL, 2, 0);
+    CHECK(zc != NULL, "the segmented row must expose a cell zone");
+    if (zc) {
+        float rh = c->rows[r2].h, y0 = c->rows[r2].y;
+        float right_w = cw * 0.50f;
+        if (right_w > cw * 0.58f) right_w = cw * 0.58f;
+        if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
+        float wx = cx + cw - right_w;
+        float ph = rh * 0.58f;
+        if (ph > c->theme.segmented_h * s) ph = c->theme.segmented_h * s;
+        float py = y0 + (rh - ph) * 0.5f;
+        float inset = 3.0f * s;
+        float cell = (right_w - inset * 2.0f) / 5.0f;
+        float bh = ph - inset * 2.0f;
+        float touch = 44.0f * s;
+        float zc_h = bh > touch ? bh : touch;
+        if (zc_h > rh) zc_h = rh;
+        float zc_y = py + ph * 0.5f - zc_h * 0.5f;
+        CHECK(fabsf(zc->x - (wx + inset)) < 0.5f &&
+              fabsf(zc->y - zc_y) < 0.5f &&
+              fabsf(zc->w - cell) < 0.5f && fabsf(zc->h - zc_h) < 0.5f,
+              "the SEG_CELL zone must match the touch-expanded cell");
+        CHECK(zc->h >= 44.0f * s, "the segmented cell target must reach 44 dp");
+    }
+
+    /* Stepper slots on the focused dropdown (value 1 of 5: both arrows). */
+    const velum_zone_t *zl = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_LEFT, 3, -1);
+    const velum_zone_t *zv = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_VALUE, 3, -1);
+    const velum_zone_t *zrr = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_RIGHT, 3, -1);
+    const velum_zone_t *zo = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_LIST_OPENER, 3, -1);
+    CHECK(zl && zv && zrr && zo, "the focused dropdown must expose both arrows, value and ▾");
+    if (zl && zv && zrr && zo) {
+        float vx = 0.0f, vw = 0.0f;
+        stepper_geometry(c, 3, s, &vx, &vw);
+        float right_w = cw * 0.42f;
+        if (right_w > cw * 0.58f) right_w = cw * 0.58f;
+        if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
+        float wx = cx + cw - right_w;
+        float arrow_w = 16.0f * s, gap = 4.0f * s;
+        float zw = arrow_w > 24.0f * s ? arrow_w : 24.0f * s;
+        CHECK(fabsf(zl->x - (wx + arrow_w * 0.5f - zw * 0.5f)) < 0.5f &&
+              fabsf(zl->w - zw) < 0.5f,
+              "STEP_LEFT must use the expanded left arrow slot");
+        CHECK(zl->w >= 24.0f * s, "the step arrow target must reach 24 dp");
+        CHECK(fabsf(zv->x - vx) < 0.5f && fabsf(zv->w - vw) < 0.5f,
+              "STEP_VALUE must use the value window");
+        CHECK(fabsf(zrr->x - (vx + vw + gap + arrow_w * 0.5f - zw * 0.5f)) < 0.5f,
+              "STEP_RIGHT must use the expanded right arrow slot");
+        CHECK(fabsf(zo->x - (wx + right_w - arrow_w)) < 0.5f,
+              "LIST_OPENER must use the ▾ slot");
+        CHECK(zo->w >= 24.0f * s, "the list opener target must reach 24 dp");
+    }
+
+    /* Hit purity around a sub-control, and specificity beats the row. */
+    int32_t page0 = c->page, item0 = c->item, sel0 = c->overlay_sel;
+    if (zs) {
+        velum_hit_t h = velum_hit_test(c, zs->x + zs->w * 0.5f, zs->y + zs->h * 0.5f);
+        CHECK(h.surface == VELUM_SURFACE_ROOT && h.part == VELUM_ZONE_SWITCH &&
+              h.item == 0, "the switch pill must win over its row (part=%d)", h.part);
+    }
+    if (zc) {
+        float cxx = zc->x + zc->w * 2.5f;   /* cell index 2 */
+        velum_hit_t h = velum_hit_test(c, cxx, zc->y + zc->h * 0.5f);
+        CHECK(h.part == VELUM_ZONE_SEG_CELL && h.index == 2,
+              "a point in the third cell must hit SEG_CELL index 2 (part=%d index=%d)",
+              h.part, h.index);
+    }
+    CHECK(c->page == page0 && c->item == item0 && c->overlay_sel == sel0,
+          "hit queries must not change state");
+
+    /* Overlay: rows exist, root zones never leak through the scrim. */
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 1, "A must open the dropdown overlay");
+    render_null(c, 1920, 1080);
+    CHECK(count_zones(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW) == 5,
+          "the five-option overlay must expose five row zones");
+    const velum_zone_t *zrow = find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW,
+                                         3, 0);
+    CHECK(zrow != NULL, "the overlay must expose its first row");
+    if (zrow) {
+        CHECK(zrow->h >= 44.0f * s, "overlay row targets must reach 44 dp");
+        velum_hit_t h = velum_hit_test(c, zrow->x + zrow->w * 0.5f,
+                                       zrow->y + zrow->h * 0.5f);
+        CHECK(h.surface == VELUM_SURFACE_OVERLAY && h.part == VELUM_ZONE_OVERLAY_ROW &&
+              h.index == 0, "the overlay row must hit OVERLAY_ROW (part=%d idx=%d)",
+              h.part, h.index);
+    }
+    for (int32_t gx = 1; gx <= 4; ++gx) {
+        for (int32_t gy = 1; gy <= 4; ++gy) {
+            float px = c->panel_x + c->panel_w * (float)gx / 5.0f;
+            float py = c->panel_y + c->panel_h * (float)gy / 5.0f;
+            velum_hit_t h = velum_hit_test(c, px, py);
+            CHECK(h.surface != VELUM_SURFACE_ROOT,
+                  "the scrim must not leak a ROOT hit (gx=%d gy=%d part=%d)",
+                  gx, gy, h.part);
+            if (!h.outside && h.part != VELUM_ZONE_NONE)
+                CHECK(h.surface == VELUM_SURFACE_OVERLAY,
+                      "an inside overlay hit must stay on the overlay surface");
+        }
+    }
+
+    API()->destroy(c);
+}
+
+static void test_focus_pill_not_clipped(velum_layout_preset_t preset) {
+    velum_context_t *c = make_ctx(preset);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+    render_null(c, 1920, 1080);
+
+    int32_t clip_i = -1;
+    for (int32_t i = 0; i < c->cmd_n; ++i) {
+        if (c->cmds[i].kind == VELUM_CMD_CLIP && c->cmds[i].h >= 0.0f) { clip_i = i; break; }
+    }
+    CHECK(clip_i >= 0, "the rows must be emitted inside a viewport clip");
+    if (clip_i >= 0) {
+        const velum_cmd_t *clip = &c->cmds[clip_i];
+        const velum_cmd_t *pill = NULL;
+        for (int32_t i = clip_i + 1; i < c->cmd_n; ++i) {
+            const velum_cmd_t *k = &c->cmds[i];
+            if (k->kind == VELUM_CMD_CLIP && k->h < 0.0f) break;
+            if (k->kind == VELUM_CMD_RECT && k->border_w > 0.0f) { pill = k; break; }
+        }
+        CHECK(pill != NULL, "the focused row must draw a bordered focus pill");
+        if (pill) {
+            CHECK(pill->y >= clip->y - 0.01f,
+                  "the focus pill top %.1f must not be cut by the viewport top %.1f",
+                  pill->y, clip->y);
+            CHECK(pill->y + pill->h <= clip->y + clip->h + 0.01f,
+                  "the focus pill bottom %.1f must not be cut by the viewport bottom %.1f",
+                  pill->y + pill->h, clip->y + clip->h);
+        }
+    }
+    API()->destroy(c);
+}
+
+static void test_restart_badge(void) {
+    memset(badge_items, 0, sizeof badge_items);
+    item(&badge_items[0], "short", "A", VELUM_ITEM_SWITCH);
+    badge_items[0].apply_mode = VELUM_APPLY_RESTART_REQUIRED;
+    item(&badge_items[1], "long", "A considerably longer label", VELUM_ITEM_SWITCH);
+    badge_items[1].apply_mode = VELUM_APPLY_RESTART_REQUIRED;
+    item(&badge_items[2], "live", "Live", VELUM_ITEM_SWITCH);
+    badge_items[2].apply_mode = VELUM_APPLY_LIVE;
+    item(&badge_items[3], "sub", "Sub", VELUM_ITEM_SWITCH);
+    badge_items[3].subtitle = "second line";
+    badge_items[3].apply_mode = VELUM_APPLY_RESTART_REQUIRED;
+
+    memset(badge_page, 0, sizeof badge_page);
+    badge_page[0].struct_size = (uint32_t)sizeof badge_page[0];
+    badge_page[0].id = "p";
+    badge_page[0].title = "Page";
+    badge_page[0].items = badge_items;
+    badge_page[0].item_count = 4;
+    memset(&badge_schema, 0, sizeof badge_schema);
+    badge_schema.struct_size = (uint32_t)sizeof badge_schema;
+    badge_schema.game_title = "G";
+    badge_schema.pages = badge_page;
+    badge_schema.page_count = 1;
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &badge_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 2400, 1080);
+
+    const velum_cmd_t *b[8];
+    CHECK(collect_badges(c, b, 8) == 0, "an unmodified row must not show a badge");
+
+    set_i(c, "short", 1);
+    set_i(c, "long", 1);
+    set_i(c, "live", 1);
+    set_i(c, "sub", 1);
+    render_null(c, 2400, 1080);
+    CHECK(collect_badges(c, b, 8) == 3, "three restart rows must show three badges, got %d",
+          collect_badges(c, b, 8));
+    CHECK(API()->needs_restart(c), "the edited restart rows must report a pending restart");
+
+    /* Fixed slot: the badge x depends on the label column, not on the label length. */
+    CHECK(fabsf(b[0]->x - b[1]->x) < 0.01f,
+          "badges must not drift with label length (%.2f vs %.2f)", b[0]->x, b[1]->x);
+    CHECK(fabsf(b[0]->x - b[2]->x) < 0.01f,
+          "a two-line row must share the same badge column (%.2f vs %.2f)", b[0]->x, b[2]->x);
+
+    int32_t r0 = row_of_item(c, 0);
+    CHECK(r0 >= 0, "the row table must contain the badge row");
+    if (r0 >= 0) {
+        float s = c->ui_scale;
+        float cx = c->rows[r0].x + 8.0f * s;
+        float cw = c->rows[r0].w - 16.0f * s;
+        float right_w = 60.0f * s;
+        if (right_w > cw * 0.58f) right_w = cw * 0.58f;
+        if (right_w > cw - 60.0f * s) right_w = cw - 60.0f * s;
+        float label_w = cw - right_w - c->theme.pad_x * s * 0.7f;
+        if (label_w < 20.0f * s) label_w = 20.0f * s;
+        float bs = c->theme.type_caption * s;
+        float bw = velum_text_estimate("RESTART", bs) + c->theme.badge_pad_x * s;
+        float bh = c->theme.line_caption * s + 8.0f * s;
+        float wx = cx + cw - right_w;
+
+        CHECK(fabsf(b[0]->x - (cx + label_w - bw)) < 0.5f,
+              "the badge must right-align to the label column (%.2f, want %.2f)",
+              b[0]->x, cx + label_w - bw);
+        CHECK(b[0]->x + b[0]->w <= wx + 0.01f,
+              "the badge (right %.2f) must stay left of the control column (%.2f)",
+              b[0]->x + b[0]->w, wx);
+        CHECK(fabsf(b[0]->h - bh) < 0.01f, "badge height must be line_caption + 8dp (%.2f)",
+              b[0]->h);
+        CHECK(b[0]->fill.a == 0.0f, "the badge must be an outline, not a filled chip");
+        CHECK(fabsf(b[0]->border.a - 0.6f) < 0.01f, "the badge border is warn at 60%%");
+
+        const velum_cmd_t *lab = find_text_cmd(c, "A", 1);
+        CHECK(lab != NULL, "the label must be drawn");
+        if (lab) {
+            float gap = c->theme.button_gap * s;
+            CHECK(fabsf(lab->x + lab->max_w + gap - b[0]->x) < 0.5f,
+                  "the label column must stop one gap before the badge (%.2f vs %.2f)",
+                  lab->x + lab->max_w + gap, b[0]->x);
+        }
+
+        /* Vertical: centred on the first line, single-line and two-line rows alike. */
+        float body = c->theme.type_body * s;
+        CHECK(fabsf((b[0]->y + b[0]->h * 0.5f) - (c->rows[r0].y + c->rows[r0].h * 0.5f)) < 0.5f,
+              "a single-line badge must centre on the row");
+        const velum_cmd_t *sub_label = find_text_cmd(c, "Sub", 1);
+        CHECK(sub_label != NULL, "the two-line label must be drawn");
+        if (sub_label)
+            CHECK(fabsf((b[2]->y + b[2]->h * 0.5f) - (sub_label->y + body * 0.52f)) < 0.5f,
+                  "a two-line badge must centre on the first line");
+    }
+
+    /* Clearing one value removes only that badge; a live row never grows one. */
+    set_i(c, "short", 0);
+    set_i(c, "live", 0);
+    render_null(c, 2400, 1080);
+    CHECK(collect_badges(c, b, 8) == 2, "only the two still-changed rows keep a badge, got %d",
+          collect_badges(c, b, 8));
+
+    /* Closing and reopening the menu is not a game restart: the badge must survive. */
+    API()->request_close(c, g_now);
+    pad(c, 0);
+    advance_ms(c, 800);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSED, "the menu must close");
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN, "the menu must reopen");
+    render_null(c, 2400, 1080);
+    CHECK(collect_badges(c, b, 8) == 2,
+          "a pending restart must survive a close/reopen, got %d badges",
+          collect_badges(c, b, 8));
+    CHECK(API()->needs_restart(c), "needs_restart must still be true after a reopen");
+
+    API()->destroy(c);
+}
+
+/* The baseline is taken at first open, not on every open, and re-based on a schema swap. */
+static void test_restart_baseline(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+
+    set_i(c, "fps", 0);   /* default is 2, apply_mode is restart-required */
+    CHECK(API()->needs_restart(c), "a changed restart row must be pending");
+
+    API()->request_close(c, g_now);
+    pad(c, 0);
+    advance_ms(c, 800);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSED, "the menu must close");
+
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    CHECK(API()->needs_restart(c),
+          "reopening the menu must not re-baseline and clear the pending restart");
+
+    /* A schema swap while open rebuilds the baseline; the edited value survives, so the row
+     * still reads as pending. */
+    API()->set_schema(c, &g_schema);
+    CHECK(API()->needs_restart(c), "a schema swap must keep the edited value pending");
+
+    API()->destroy(c);
+}
+
+static void test_segmented_collapse(void) {
+    static velum_item_t it[3];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+    memset(it, 0, sizeof it);
+    item(&it[0], "short", "Short", VELUM_ITEM_SEGMENTED);
+    it[0].options = k_seg_short; it[0].option_count = 5; it[0].value.i = 2;
+    item(&it[1], "long", "Long", VELUM_ITEM_SEGMENTED);
+    it[1].options = k_seg_long; it[1].option_count = 3; it[1].value.i = 0;
+    item(&it[2], "cjk", "CJK", VELUM_ITEM_SEGMENTED);
+    it[2].options = k_seg_long_zh; it[2].option_count = 3; it[2].value.i = 1;
+
+    velum_context_t *c = make_single_item_ctx(it, 3, pg, &sc, VELUM_LAYOUT_DRAWER_LEFT);
+    render_null(c, 2400, 1080);
+
+    int32_t rs = row_of_item(c, 0), rl = row_of_item(c, 1), rc = row_of_item(c, 2);
+    CHECK(rs >= 0 && rl >= 0 && rc >= 0, "all three segmented rows must be laid out");
+    if (rs >= 0 && rl >= 0 && rc >= 0) {
+        CHECK(c->rows[rs].select_form == 0, "short options must stay pills");
+        CHECK(c->rows[rl].select_form == 1, "long latin options must collapse to a select");
+        CHECK(c->rows[rc].select_form == 1, "long CJK options must collapse to a select");
+
+        const velum_cmd_t *short_label = find_text_cmd(c, "Short", 1);
+        const velum_cmd_t *long_label = find_text_cmd(c, "Long", 1);
+        CHECK(short_label && long_label, "the labels must be drawn");
+        if (long_label) {
+            float cw = c->rows[rl].w - 16.0f * c->ui_scale;
+            float expect = cw - cw * 0.42f - c->theme.pad_x * c->ui_scale * 0.7f;
+            if (expect < 20.0f * c->ui_scale) expect = 20.0f * c->ui_scale;
+            CHECK(fabsf(long_label->max_w - expect) < 0.5f,
+                  "a collapsed row must use the 42%% stepper column (%.1f vs %.1f)",
+                  long_label->max_w, expect);
+            CHECK(long_label->max_w >= 20.0f * c->ui_scale,
+                  "the collapsed label column must stay readable (%.1f)", long_label->max_w);
+        }
+    }
+
+    /* A on a pill strip is a no-op; A on the collapsed form opens its list. */
+    c->item = 0;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 0, "A on a full pill strip must not open anything");
+    CHECK(c->items[0].value.i == 2, "A on a full pill strip must not change the value");
+
+    c->item = 1;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 1, "A on a collapsed segmented row must open the option overlay");
+    CHECK(c->overlay_sel == 0 && c->overlay_page == 0, "the overlay must open on the current value");
+
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->overlay_sel == 1, "down must move inside the overlay, sel=%d", c->overlay_sel);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == 0, "A must commit and pop the overlay");
+    CHECK(c->items[1].value.i == 1, "the selected segmented option must be written back, got %d",
+          c->items[1].value.i);
+
+    /* Left/Right still step in both forms. */
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->items[1].value.i == 2, "right must step a collapsed segmented row");
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->items[1].value.i == 2, "a segmented value must clamp at the last option");
+    pad(c, VELUM_BTN_LEFT); pad(c, 0);
+    CHECK(c->items[1].value.i == 1, "left must step back");
+
+    c->item = 0;
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->items[0].value.i == 3, "right must step a pill strip");
+
+    API()->destroy(c);
+}
+
+/* The clip stack must be balanced for every surface a frame can exercise, in both presets. A
+ * nested clip (the row ticker's value window, the info modal's body) pops back to its parent
+ * instead of resetting to the whole target. */
+static void test_clip_stack_balance(void) {
+    static const char *const k_long_balance[] = {
+        "A considerably longer option label than the value column can hold",
+        "Short", "Also short" };
+    static velum_item_t it[2];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+    memset(it, 0, sizeof it);
+    item(&it[0], "lbal", "Value", VELUM_ITEM_DROPDOWN);
+    it[0].options = k_long_balance; it[0].option_count = 3; it[0].value.i = 0;
+    it[0].detail_text = "A body long enough to need the scrolling info modal viewport, "
+                        "with several lines so the clip is real.";
+    item(&it[1], "sbal", "Toggle", VELUM_ITEM_SWITCH);
+
+    for (int32_t preset = 0; preset < 2; ++preset) {
+        const char *where = preset == 0 ? "drawer" : "card";
+        velum_context_t *c = make_single_item_ctx(it, 2, pg, &sc,
+                                                 preset == 0 ? VELUM_LAYOUT_DRAWER_LEFT
+                                                             : VELUM_LAYOUT_CARD_CENTER);
+        render_null(c, 1920, 1080);
+        /* A settled root list: the content viewport is the only clip. */
+        check_clip_balance(c, where, 0, 1);
+
+        /* A ticking row nests its value window inside that viewport. */
+        advance_ms(c, 900);
+        render_null(c, 1920, 1080);
+        CHECK(c->row_ticker_active == 1, "%s: the long value must tick for the clip check", where);
+        check_clip_balance(c, where, 0, 2);
+
+        /* The option list overlay's ticker may arm a value window; only the balance matters. */
+        pad(c, VELUM_BTN_A); pad(c, 0);
+        CHECK(c->overlay == (int32_t)VELUM_OVERLAY_LIST, "%s: A must open the list", where);
+        render_null(c, 1920, 1080);
+        check_clip_balance(c, where, 0, -1);
+        pad(c, VELUM_BTN_B); pad(c, 0);
+        render_null(c, 1920, 1080);
+
+        /* The read-only info modal wraps its body in one clip. */
+        CHECK(velum_open_row_info(c, g_now), "%s: the focused row must open its info modal",
+              where);
+        render_null(c, 1920, 1080);
+        CHECK(c->overlay == (int32_t)VELUM_OVERLAY_INFO, "%s: the info modal must be up", where);
+        check_clip_balance(c, where, 0, 1);
+        pad(c, VELUM_BTN_B); pad(c, 0);
+
+        API()->destroy(c);
+    }
+}
+
+static void test_theme_contrast(void) {
+    velum_theme_t t;
+    velum_theme_builtin(&t, VELUM_THEME_CONSOLE_OBSIDIAN);
+    velum_theme_builtin(&t, VELUM_THEME_HORIZON_SLATE);
+    velum_theme_builtin(&t, VELUM_THEME_CONSOLE_OBSIDIAN);
+
+    /* WCAG relative luminance, computed on the sRGB tokens. */
+    velum_color_t fg = t.text_primary, bg = t.surface;
+    float lum[2];
+    velum_color_t cs[2] = { fg, bg };
+    for (int i = 0; i < 2; ++i) {
+        lum[i] = 0.2126f * velum_srgb_to_linear1(cs[i].r) +
+                 0.7152f * velum_srgb_to_linear1(cs[i].g) +
+                 0.0722f * velum_srgb_to_linear1(cs[i].b);
+    }
+    float hi = lum[0] > lum[1] ? lum[0] : lum[1];
+    float lo = lum[0] > lum[1] ? lum[1] : lum[0];
+    float ratio = (hi + 0.05f) / (lo + 0.05f);
+    CHECK(ratio >= 7.0f, "text_primary on surface must reach 7:1, got %.2f", ratio);
+}
+
+static void test_contrast_on_composited_panel(void) {
+    const velum_theme_preset_t presets[3] = { VELUM_THEME_CONSOLE_OBSIDIAN,
+                                              VELUM_THEME_HORIZON_SLATE,
+                                              VELUM_THEME_PARCHMENT };
+    const char *names[3] = { "obsidian", "slate", "parchment" };
+
+    for (int i = 0; i < 3; ++i) {
+        velum_theme_t t;
+        velum_theme_builtin(&t, presets[i]);
+        float ink = relative_luminance(&t.text_primary);
+
+        for (int white = 0; white <= 1; ++white) {
+            float bg = composite_luminance(&t, white, 0);
+            float hi = ink > bg ? ink : bg, lo = ink > bg ? bg : ink;
+            float r = (hi + 0.05f) / (lo + 0.05f);
+            CHECK(r >= 7.0f, "%s: text on panel over a %s frame must reach 7:1, got %.2f",
+                  names[i], white ? "white" : "black", r);
+        }
+    }
+}
+
+/* user_scale used to be applied twice: once onto the theme in ctx_create and once more in the
+ * layout. The theme must stay in dp, and the layout must apply viewport scale * user_scale once. */
+static void test_user_scale(void) {
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+    cfg.user_scale = 1.5f;
+
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "create with user_scale must succeed");
+    if (!c) return;
+
+    velum_theme_t dp;
+    velum_theme_builtin(&dp, VELUM_THEME_CONSOLE_OBSIDIAN);
+    CHECK(c->theme.type_body == dp.type_body, "the theme must stay in dp, type_body=%.2f", c->theme.type_body);
+    CHECK(c->theme.pad_x == dp.pad_x, "the theme must stay in dp, pad_x=%.2f", c->theme.pad_x);
+    CHECK(c->theme.omega_panel == dp.omega_panel, "springs are not scaled, omega=%.2f", c->theme.omega_panel);
+
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 800);
+    render_null(c, 1920, 1080);   /* viewport scale 1.5 */
+
+    /* ui_scale is the one place both factors meet: 1.5 (viewport) * 1.5 (user). */
+    CHECK(fabsf(c->ui_scale - 2.25f) < 0.01f, "ui_scale must be 2.25, got %.3f", c->ui_scale);
+
+    float expected = dp.type_body * 1.5f * 1.5f;   /* 34.875 px */
+    CHECK(fabsf(dp.type_body * c->ui_scale - expected) < 0.01f, "body px must be %.2f, got %.2f",
+          expected, dp.type_body * c->ui_scale);
+
+    /* Find a body-tier text command and check its size was derived from the dp token. */
+    int32_t seen = 0;
+    for (int32_t i = 0; i < c->cmd_n; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind != VELUM_CMD_TEXT || k->tier != 1) continue;
+        ++seen;
+        CHECK(fabsf(k->size - expected) < 0.05f, "a body-tier label must be %.2f px, got %.2f", expected, k->size);
+    }
+    CHECK(seen > 0, "the layout must have emitted body text");
+
+    API()->destroy(c);
+}
+
+/* A custom theme that leaves geometry at 0 must be completed, not rendered at size 0. */
+static void test_theme_completion(void) {
+    velum_theme_t zero;
+    memset(&zero, 0, sizeof zero);
+    zero.accent = velum_color_srgb(255, 120, 0, 1.0f);
+
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.theme_preset = VELUM_THEME_CUSTOM;
+    cfg.custom_theme = &zero;
+
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "create with a zero-valued custom theme must succeed");
+    if (!c) return;
+
+    velum_theme_t d;
+    velum_theme_builtin(&d, VELUM_THEME_CONSOLE_OBSIDIAN);
+    CHECK(c->theme.type_body > 0.0f, "type_body must be filled in, got %.2f", c->theme.type_body);
+    CHECK(c->theme.pad_x > 0.0f, "pad_x must be filled in, got %.2f", c->theme.pad_x);
+    CHECK(c->theme.switch_h > 0.0f, "switch_h must be filled in");
+    CHECK(c->theme.modal_w > 0.0f, "modal_w must be filled in");
+    CHECK(c->theme.drawer_w == d.drawer_w, "geometry falls back to the default preset");
+    CHECK(c->theme.omega_panel > 0.0f, "springs must be filled in");
+    CHECK(fabsf(c->theme.ticker_delay - 0.7f) < 1e-6f, "ticker_delay must be filled in");
+    CHECK(fabsf(c->theme.ticker_speed - 32.0f) < 1e-6f, "ticker_speed must be filled in");
+    CHECK(fabsf(c->theme.ticker_gap - 24.0f) < 1e-6f, "ticker_gap must be filled in");
+    CHECK(fabsf(c->theme.scroll_over - 48.0f) < 1e-6f, "scroll_over must be filled in");
+    CHECK(fabsf(c->theme.scroll_resist - 0.25f) < 1e-6f, "scroll_resist must be filled in");
+    CHECK(fabsf(c->theme.scroll_over_delay - 0.15f) < 1e-6f, "scroll_over_delay must be filled in");
+    CHECK(fabsf(c->theme.omega_scroll_band - 14.0f) < 1e-6f, "omega_scroll_band must be filled in");
+    CHECK(fabsf(c->theme.zeta_scroll_band - 0.90f) < 1e-6f, "zeta_scroll_band must be filled in");
+    /* Colors are never invented: what the host supplied is used verbatim. */
+    CHECK(c->theme.accent.r == zero.accent.r && c->theme.accent.g == zero.accent.g,
+          "a supplied color must be kept as-is");
+
+    API()->destroy(c);
+}
+
+/* set_theme swaps the palette live without resetting the session. */
+static void test_set_theme_preserves_state(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+
+    c->item = 2;
+    c->page = 0;
+
+    velum_theme_t slate;
+    velum_theme_builtin(&slate, VELUM_THEME_HORIZON_SLATE);
+    API()->set_theme(c, &slate);
+
+    CHECK(c->theme.accent.g > c->theme.accent.r, "the slate accent is mint, so green must dominate");
+    CHECK(c->item == 2, "focus must survive a theme swap, item=%d", c->item);
+    CHECK(c->page == 0, "the page must survive a theme swap, page=%d", c->page);
+    CHECK(c->panel.omega == slate.omega_panel, "springs adopt the new constants");
+
+    /* NULL restores the configured preset, not an empty theme. */
+    API()->set_theme(c, NULL);
+    velum_theme_t obs;
+    velum_theme_builtin(&obs, VELUM_THEME_CONSOLE_OBSIDIAN);
+    CHECK(c->theme.accent.b > c->theme.accent.g, "NULL must restore the cyan obsidian preset");
+
+    API()->destroy(c);
+}
+
+static void test_parchment_theme_and_surface_tokens(void) {
+    velum_theme_t p;
+    velum_theme_builtin(&p, VELUM_THEME_PARCHMENT);
+
+    CHECK(p.surface_bottom.a > 0.0f, "parchment must give the panel a bottom stop");
+    CHECK(p.text_on_accent.a > 0.0f, "parchment must name the ink for accent-filled chrome");
+    CHECK(p.control_thumb.a > 0.0f, "parchment must name the switch and slider thumb");
+    CHECK(p.panel_grain > 0.0f, "parchment must ask for paper grain, got %.3f", p.panel_grain);
+    CHECK(p.panel_vignette > 0.0f, "parchment must ask for an inner vignette");
+    CHECK(p.panel_inner_border > 0.0f, "parchment must ask for the inner rule");
+    CHECK(p.font_style == VELUM_FONT_SERIF, "parchment is a serif theme, got %d", p.font_style);
+    CHECK(p.radius_panel == 12.0f && p.radius_row == 8.0f && p.radius_modal == 14.0f,
+          "parchment corners are restrained rounded, panel=%.1f row=%.1f modal=%.1f",
+          p.radius_panel, p.radius_row, p.radius_modal);
+
+    /* The light panel must stay legible over both a white and a black frame; see the 7:1 floor
+     * in test_contrast_on_composited_panel for the numeric half of this. */
+    CHECK(p.text_primary.r < p.surface.r, "parchment ink must be darker than its paper");
+
+    /* Derived chrome: a dark preset has no explicit tokens, so the fallbacks must reproduce the
+     * colours those three call sites used before the tokens existed. */
+    velum_theme_t o;
+    velum_theme_builtin(&o, VELUM_THEME_CONSOLE_OBSIDIAN);
+    velum_color_t oi = velum_ink_on_accent(&o);
+    CHECK(oi.r == o.toast_bg.r && oi.g == o.toast_bg.g && oi.b == o.toast_bg.b,
+          "the dark preset must fall back to toast_bg for accent ink");
+    CHECK(oi.a == 1.0f, "the accent ink fallback must be opaque, got %.2f", oi.a);
+    velum_color_t ot = velum_control_thumb(&o);
+    CHECK(ot.r == o.text_primary.r && ot.a == o.text_primary.a,
+          "the dark preset must fall back to text_primary for the thumb");
+
+    velum_color_t pi = velum_ink_on_accent(&p);
+    CHECK(pi.r == p.text_on_accent.r && pi.a == 1.0f,
+          "parchment ink on accent is its own token, not the toast surface");
+    velum_color_t pt = velum_control_thumb(&p);
+    CHECK(pt.r == p.control_thumb.r && pt.g == p.control_thumb.g,
+          "parchment thumbs are their own token, not the ink");
+
+    /* And the draw list: the panel must carry the gradient, grain, vignette and inner rule, while
+     * the dark preset must still emit a flat fill with every finish at zero. */
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    API()->set_theme(c, &p);
+    render_null(c, 1920, 1080);
+
+    const velum_cmd_t *k = panel_cmd(c);
+    CHECK(k != NULL, "the drawer must emit a panel rect");
+    if (k) {
+        CHECK(k->fill2.r != k->fill.r || k->fill2.g != k->fill.g,
+              "the parchment panel must be a gradient, top==bottom");
+        CHECK(k->fill2.r < k->fill.r, "the parchment gradient must darken downward");
+        CHECK(k->effect[0] > 0.0f && k->effect[0] == p.panel_grain, "grain reaches the draw list");
+        CHECK(k->effect[1] == p.panel_vignette, "vignette reaches the draw list");
+        CHECK(k->effect[2] > 0.0f, "the inner rule inset must be in pixels, got %.2f", k->effect[2]);
+        CHECK(k->effect[3] > 0.0f, "the dp factor must ride along for the grain cell");
+    }
+
+    API()->set_theme(c, &o);
+    render_null(c, 1920, 1080);
+    const velum_cmd_t *ok = panel_cmd(c);
+    CHECK(ok != NULL, "the dark drawer must emit a panel rect too");
+    if (ok) {
+        CHECK(ok->fill2.r == ok->fill.r && ok->fill2.a == ok->fill.a,
+              "a dark preset must keep a flat fill");
+        CHECK(ok->effect[0] == 0.0f && ok->effect[1] == 0.0f && ok->effect[2] == 0.0f,
+              "a dark preset must carry no grain, vignette or inner rule");
+    }
+    API()->destroy(c);
+
+    /* Short struct: a host built against the header from before these tokens existed passes a
+     * theme that stops at surface_bottom. Everything after it must read as zero/unset. */
+    velum_context_t *s = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    velum_theme_t short_t;
+    VELUM_INIT_STRUCT(&short_t);
+    velum_theme_builtin(&short_t, VELUM_THEME_CONSOLE_OBSIDIAN);
+    short_t.struct_size = (uint32_t)offsetof(velum_theme_t, surface_bottom);
+    API()->set_theme(s, &short_t);
+    CHECK(s->theme.surface_bottom.a == 0.0f, "a truncated theme must not invent a gradient stop");
+    CHECK(s->theme.panel_grain == 0.0f && s->theme.panel_inner_border == 0.0f,
+          "a truncated theme must not invent a finish");
+    CHECK(s->theme.font_style == VELUM_FONT_SANS, "a truncated theme must stay sans");
+    render_null(s, 1920, 1080);   /* and it must still lay out */
+    API()->destroy(s);
+}
+
+/* A page far larger than any screen: the layout culls to the viewport, so a 250-item page costs
+ * no more draw commands than a small one and never runs into a fixed cap. */
+static void test_large_page_viewport_culling(void) {
+    enum { N = 250 };
+    velum_item_t *items = (velum_item_t *)calloc(N, sizeof *items);
+    char (*ids)[16] = (char (*)[16])calloc(N, 16);
+    char (*labels)[24] = (char (*)[24])calloc(N, 24);
+    CHECK(items && ids && labels, "the culling fixture must allocate");
+    if (!items || !ids || !labels) { free(items); free(ids); free(labels); return; }
+
+    int32_t n = 0, focus_n = 0;
+    int32_t sec = 0;
+    int32_t last_focus = -1;
+    char last_id[16] = { 0 };
+    while (n < N) {
+        if (n % 27 == 0) {
+            snprintf(ids[n], 16, "h%d", sec);
+            snprintf(labels[n], 24, "Group %d", sec);
+            static_item(&items[n], ids[n], labels[n], NULL, VELUM_STATIC_SECTION);
+            ++n;
+            if (n < N) {
+                snprintf(ids[n], 16, "nt%d", sec);
+                snprintf(labels[n], 24, "Group %d", sec);
+                static_item(&items[n], ids[n], labels[n], "A short note body for the group.",
+                            VELUM_STATIC_NOTE);
+                ++n;
+            }
+            ++sec;
+            continue;
+        }
+        snprintf(ids[n], 16, "r%d", n);
+        snprintf(labels[n], 24, "Row %d", n);
+        item(&items[n], ids[n], labels[n], VELUM_ITEM_SWITCH);
+        last_focus = n;
+        snprintf(last_id, sizeof last_id, "%s", ids[n]);
+        ++focus_n;
+        ++n;
+    }
+    (void)0;
+
+    static velum_page_t page;
+    static velum_schema_t schema;
+    memset(&page, 0, sizeof page);
+    page.struct_size = (uint32_t)sizeof page;
+    page.id = "big"; page.title = "Big";
+    page.items = items; page.item_count = (uint32_t)n;
+    memset(&schema, 0, sizeof schema);
+    schema.struct_size = (uint32_t)sizeof schema;
+    schema.game_title = "G"; schema.pages = &page; schema.page_count = 1;
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &schema);
+    API()->open(c, g_now);
+    advance_ms(c, 900);
+    render_null(c, 1920, 1080);
+
+    CHECK(velum_page_visible_focusable(c, 0) == focus_n,
+          "every switch must be a focus stop, got %d of %d",
+          velum_page_visible_focusable(c, 0), focus_n);
+    CHECK(c->row_n > 0 && c->row_n < 40,
+          "the viewport must be culled, not the page: %d rows for %d items", c->row_n, n);
+    CHECK(c->cmd_n < VELUM_MAX_CMDS, "the draw list must stay inside its cap, got %d", c->cmd_n);
+    CHECK(c->zone_n < VELUM_MAX_ZONES, "the zone list must stay inside its cap, got %d",
+          c->zone_n);
+    CHECK(c->row_n < VELUM_MAX_ROWS, "the row table must stay inside its cap, got %d", c->row_n);
+    CHECK(c->text_arena_used < VELUM_TEXT_ARENA,
+          "the text arena must stay inside its cap, got %u of %d",
+          c->text_arena_used, VELUM_TEXT_ARENA);
+
+    /* Jump to the very bottom and measure again: the same caps, and the last row drawn. */
+    int32_t prev = -1, guard = 0;
+    while (prev != c->item && guard++ < 80) {
+        prev = c->item;
+        pad(c, VELUM_BTN_R2); pad(c, 0);
+    }
+    /* The jump only retargets the scroll; a layout computes it and a settle scrolls there, so
+     * render before and after the settle or the bottom row is still culled. */
+    render_null(c, 1920, 1080);
+    advance_ms(c, 900);
+    render_null(c, 1920, 1080);
+    CHECK(c->item == focus_n - 1, "repeated R2 must reach the last focus stop, got %d of %d",
+          c->item, focus_n);
+    const velum_item_t *lf = velum_focused_item(c);
+    CHECK(lf && lf->id && strcmp(lf->id, last_id) == 0,
+          "the last focus stop must be the last switch, got %s",
+          lf && lf->id ? lf->id : "(none)");
+    CHECK(row_of_item(c, last_focus) >= 0, "the focused row must be in the row table");
+    CHECK(c->cmd_n < VELUM_MAX_CMDS, "the bottom of the page must stay inside the cap, got %d",
+          c->cmd_n);
+    CHECK(c->zone_n < VELUM_MAX_ZONES, "the bottom of the page must stay inside the zone cap");
+    CHECK(c->row_n < VELUM_MAX_ROWS, "the bottom of the page must stay inside the row cap");
+    CHECK(c->text_arena_used < VELUM_TEXT_ARENA,
+          "the bottom of the page must stay inside the arena, got %u", c->text_arena_used);
+    CHECK(velum_spring_rest(&c->scroll) || c->scroll.x >= 0.0f,
+          "the scroll must stay a real offset");
+
+    API()->destroy(c);
+    free(items);
+    free(ids);
+    free(labels);
+}
+
+void run_suite_layout(void) {
+    test_layout_and_hit();
+    test_hit_zones();
+    test_focus_pill_not_clipped(VELUM_LAYOUT_DRAWER_LEFT);
+    test_focus_pill_not_clipped(VELUM_LAYOUT_CARD_CENTER);
+    test_clip_stack_balance();
+    test_restart_badge();
+    test_restart_baseline();
+    test_segmented_collapse();
+    test_theme_contrast();
+    test_contrast_on_composited_panel();
+    test_user_scale();
+    test_theme_completion();
+    test_set_theme_preserves_state();
+    test_parchment_theme_and_surface_tokens();
+    test_large_page_viewport_culling();
+}

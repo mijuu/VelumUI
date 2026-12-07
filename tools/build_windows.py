@@ -138,12 +138,12 @@ def main(argv: list[str]) -> int:
 
     tests_exe = os.path.join(out, "test_core.exe")
     tests_obj = os.path.join(obj, "tests", "")
-    tests_flags = [f for f in flags if f != "/DVELUM_BUILD"]
+    # The logic suite is written against the deterministic width estimator (the Makefile links
+    # the null font on purpose), so --tests never takes FreeType even when the DLL does.
+    tests_flags = [f for f in build_flags(None) if f != "/DVELUM_BUILD"]
     tests_cmd = [cc, *tests_flags, f"/Fe{tests_exe}", f"/Fo{tests_obj}",
                  f"/Fd{os.path.join(obj, 'tests.pdb')}",
                  *TEST_SOURCES, *CORE_SOURCES, "/link"]
-    if ft_lib:
-        tests_cmd.append(ft_lib)
 
     if args.dry_run:
         print(" ".join(dll_cmd))

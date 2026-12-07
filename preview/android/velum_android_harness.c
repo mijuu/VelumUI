@@ -1,9 +1,9 @@
 /* On-screen Android harness for the previewer.
  *
- * NativeActivity + the shared Vulkan host: the menu is rendered by the real Vulkan backend into
- * an offscreen target, read back, and presented through ANativeWindow. This is a host, not part
- * of the library: input goes through the public pointer API, so the library's own hit zones,
- * outside-tap close and scroll drags are what the device exercises.
+ * NativeActivity + a real Vulkan swapchain: the menu is rendered by the Vulkan backend straight
+ * into an acquired swapchain image and presented, exactly as a shipping host does. This is a
+ * host, not part of the library: input goes through the public pointer API, so the library's own
+ * hit zones, outside-tap close and scroll drags are what the device exercises.
  *
  * Controls: tap a row/control to operate it; tap outside the panel to close; with the menu closed,
  * a tap cycles to the next theme and opens again; Back exits. */
@@ -20,7 +20,7 @@
 
 #include "velum.h"
 #include "../scenarios.h"
-#include "../vk_host.h"
+#include "velum_android_window.h"
 
 #define TAG "velumharness"
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -36,8 +36,7 @@ static const char *const k_names[6] = {
 static struct android_app *g_app;
 static const velum_api_t *g_api;
 static velum_context_t *g_ui;
-static vk_host *g_vk;
-static uint8_t *g_frame;      /* readback, B8G8R8A8 */
+static aw_host *g_vk;
 static int g_w, g_h;
 static int g_theme;
 static int g_pressed;
@@ -101,30 +100,9 @@ static void make_game_frame(uint8_t *px, int w, int h) {
     }
 }
 
-static void present(const uint8_t *bgra) {
-    if (!g_app || !g_app->window || !bgra) return;
-    ANativeWindow_setBuffersGeometry(g_app->window, g_w, g_h, WINDOW_FORMAT_RGBA_8888);
-    ANativeWindow_Buffer buf;
-    if (ANativeWindow_lock(g_app->window, &buf, NULL) != 0) return;
-    int w = buf.width < g_w ? buf.width : g_w;
-    int h = buf.height < g_h ? buf.height : g_h;
-    for (int y = 0; y < h; ++y) {
-        const uint8_t *s = bgra + (size_t)y * (size_t)g_w * 4;
-        uint8_t *d = (uint8_t *)buf.bits + (size_t)y * (size_t)buf.stride * 4;
-        for (int x = 0; x < w; ++x) {
-            d[x * 4 + 0] = s[x * 4 + 2];
-            d[x * 4 + 1] = s[x * 4 + 1];
-            d[x * 4 + 2] = s[x * 4 + 0];
-            d[x * 4 + 3] = 255;
-        }
-    }
-    ANativeWindow_unlockAndPost(g_app->window);
-}
-
 static void teardown(void) {
     if (g_ui) { g_api->destroy(g_ui); g_ui = NULL; }
-    if (g_vk) { vk_host_destroy(g_vk); g_vk = NULL; }
-    free(g_frame); g_frame = NULL;
+    if (g_vk) { aw_host_destroy(g_vk); g_vk = NULL; }
 }
 
 static int setup(int w, int h) {
@@ -136,9 +114,9 @@ static int setup(int w, int h) {
     uint8_t *game = (uint8_t *)malloc((size_t)gw * gh * 4);
     if (!game) return 0;
     make_game_frame(game, gw, gh);
-    g_vk = vk_host_create(w, h, 1, 1, game, gw, gh);
+    g_vk = aw_host_create(g_app->window, w, h, game, gw, gh);
     free(game);
-    if (!g_vk) { LOGI("vk_host_create failed at %dx%d", w, h); return 0; }
+    if (!g_vk) { LOGI("aw_host_create failed at %dx%d", w, h); return 0; }
 
     velum_config_t cfg;
     VELUM_INIT_STRUCT(&cfg);
@@ -148,17 +126,16 @@ static int setup(int w, int h) {
     cfg.locale = "zh-Hans";
     cfg.user_scale = 0.0f;
     VELUM_INIT_STRUCT(&cfg.strings);
-    vk_host_fill_config(g_vk, &cfg);
+    aw_host_fill_config(g_vk, &cfg);
 
     g_api = velum_get_api(VELUM_API_VERSION);
     g_ui = g_api->create(&cfg);
     if (!g_ui) { LOGI("create failed"); teardown(); return 0; }
     g_api->set_schema(g_ui, &velum_scenario_schema);
     g_api->open(g_ui, now_ns());
-    g_frame = (uint8_t *)malloc((size_t)w * (size_t)h * 4);
-    if (!g_frame) { teardown(); return 0; }
+    aw_host_size(g_vk, &g_w, &g_h);
     g_pressed = 0;
-    LOGI("setup %dx%d theme=%s", w, h, k_names[g_theme]);
+    LOGI("setup %dx%d theme=%s", g_w, g_h, k_names[g_theme]);
     return 1;
 }
 
@@ -173,10 +150,9 @@ static void draw(int64_t now) {
     f.backdrop_uv_rect[0] = 0.0f; f.backdrop_uv_rect[1] = 0.0f;
     f.backdrop_uv_rect[2] = 1.0f; f.backdrop_uv_rect[3] = 1.0f;
     f.backdrop_revision = 1;
-    if (!vk_host_begin_frame(g_vk, &f)) return;
+    if (!aw_host_begin_frame(g_vk, &f)) return;
     g_api->render(g_ui, now, &f);
-    if (!vk_host_end_frame(g_vk, g_frame)) return;
-    present(g_frame);
+    (void)aw_host_end_frame(g_vk);
 }
 
 static void cycle_theme(void) {
@@ -270,9 +246,16 @@ void android_main(struct android_app *app) {
     app->onInputEvent = on_input;
     LOGI("android harness start");
 
+    int64_t next = now_ns();
     while (!app->destroyRequested) {
         velum_lifecycle_t st = g_ui ? g_api->lifecycle(g_ui) : VELUM_STATE_CLOSED;
-        int timeout = (st == VELUM_STATE_CLOSED) ? -1 : 16;
+        int timeout;
+        if (st == VELUM_STATE_CLOSED) {
+            timeout = -1;                         /* last frame stays; wait for input */
+        } else {
+            int64_t remain = next - now_ns();
+            timeout = remain <= 0 ? 0 : (int)(remain / 1000000ll) + 1;
+        }
         int events;
         struct android_poll_source *source;
         int r = ALooper_pollOnce(timeout, NULL, &events, (void **)&source);
@@ -282,7 +265,10 @@ void android_main(struct android_app *app) {
         st = g_api->lifecycle(g_ui);
         int64_t now = now_ns();
         if (st == VELUM_STATE_CLOSED) continue;   /* the last frame is the closed look */
-        if (g_api->want_frame(g_ui, now)) draw(now);
+        if (now >= next) {
+            if (g_api->want_frame(g_ui, now)) draw(now);
+            next = now + 16666666ll;              /* 60 Hz cadence */
+        }
     }
     teardown();
 }

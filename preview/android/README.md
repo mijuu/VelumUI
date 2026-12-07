@@ -1,8 +1,8 @@
 # Android preview harness
 
-An on-screen host for the previewer: `NativeActivity` + the shared Vulkan host
-(`preview/vk_host.c`), rendering the real menu into an offscreen target and presenting it with
-`ANativeWindow`. It is a host, not part of the library.
+An on-screen host for the previewer: `NativeActivity` + a real `VkSwapchainKHR`
+(`velum_android_window.c`), rendering the menu straight into an acquired swapchain image and
+presenting it. It is a host, not part of the library, and it never links a Vulkan loader.
 
 ## Build
 

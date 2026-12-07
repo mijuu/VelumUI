@@ -448,9 +448,10 @@ and once through a classic render pass (`01_ps5_drawer_zh_rp.png`) — because t
 paths in one backend and they have to agree with each other before either can be compared with
 Metal. The harness itself (`preview/vk_host.[ch]`) is preview-only and never enters `libvelum`: it
 owns the device, the target and a readback buffer, exactly the ~200-line adapter a real host writes.
-`preview/android/velum_android_harness.c` embeds that host in a NativeActivity and presents the
-readback through `ANativeWindow`, so a device can exercise the menu with a finger; the rendering
-path is the real Vulkan backend, only the presentation is a copy.
+`preview/android/velum_android_harness.c` puts a NativeActivity in front of a real
+`VkSwapchainKHR` (`preview/android/velum_android_window.c`): the menu renders straight into the
+acquired image, so a device exercises the same path a shipping host uses. A readback presentation
+costs ~20 ms per frame at tablet resolution and is not used.
 
 One environmental hazard is worth recording because it looks exactly like a renderer bug: a
 `libMoltenVK.dylib` copied out of a browser download still has `com.apple.quarantine` set, and

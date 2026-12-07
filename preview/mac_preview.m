@@ -1349,8 +1349,8 @@ static void pad_poll(void) {
         }
         case '\t': {
             /* Runtime theme swap: page, focus, overlay and toast all survive. A preset brings its
-             * family with it, so cycling onto Parchment turns the serif face on in one step; the
-             * custom entries also bring the capability flags. */
+             * family with it, so cycling onto Parchment turns the serif face on and cycling onto
+             * Phosphor turns the fixed-pitch face on in one step. */
             g_theme_idx = (g_theme_idx + 1) % PREVIEW_THEME_COUNT;
             velum_theme_t t;
             preview_theme_fill(g_theme_idx, &t);

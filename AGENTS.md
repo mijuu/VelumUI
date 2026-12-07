@@ -12,7 +12,14 @@ window management, animations timelines, or a general layout engine. If a reques
 those, it belongs in the host, not here.
 
 The widget set is closed: `ROW`, `SWITCH`, `SEGMENTED`, `SLIDER`, `DROPDOWN`, `PAGED_LIST`, plus
-a `CONFIRM_MODAL` and a `TOAST`. Adding a seventh widget needs a design decision, not a commit.
+a `CONFIRM_MODAL`, a `TOAST`, and the read-only **controller test** surface
+(`open_gamepad_test`). Adding a seventh widget needs a design decision, not a commit.
+
+The controller test is a display, not an input device: hardware detection, family classification
+and the device name stay in the host, which pushes them with `set_gamepad_type` and
+`set_gamepad_name`. The library draws them with the primitives it already has — no texture, no
+glyph atlas of its own, no vendor artwork. Do not add remapping, calibration, rumble or a
+per-button action to it.
 
 ## Language and build
 
@@ -53,10 +60,11 @@ a `CONFIRM_MODAL` and a `TOAST`. Adding a seventh widget needs a design decision
   shadow blur values, durations or easing curves. Every visual value comes from `velum_theme_t`;
   every animation goes through `velum_spring_t` except the long-option ticker (§0.8), whose
   dwell, speed and gap are theme tokens.
-- Motion is spring based, never `lerp(t/duration)`. The single exception is the long-option
-  ticker: dwell, then a constant-speed wrap that restarts on selection. Springs must be
-  unconditionally stable at any `dt` and must snap to rest so `velum_want_frame()` can return
-  false.
+- Motion is spring based, never `lerp(t/duration)`, except the long-option ticker (dwell, then a
+  constant-speed wrap that restarts on selection) and the controller test's hold-to-exit bar
+  (bounded linear progress over `padtest_exit_hold`, only while the button is held). Springs
+  must be unconditionally stable at any `dt` and must snap to rest so `velum_want_frame()` can
+  return false.
 - Focus must never be lost, stranded on a hidden item, or left inside a popped overlay.
 - Layout math uses display pixels derived from `dpi` and `safe_insets`, never raw guesses.
 - Chrome checklist (the full rules are `docs/DESIGN_SPEC.md` §0):
@@ -69,7 +77,8 @@ a `CONFIRM_MODAL` and a `TOAST`. Adding a seventh widget needs a design decision
   - Left/Right page a list overlay directly; the selection lands on the page's first row.
   - A long focused list-backed value, and a long selected overlay option, dwell then scroll
     horizontally at a constant speed with a wrap; any focus, value or page change restarts the
-    dwell. This is the only non-spring motion.
+    dwell. This is the only non-spring motion in the menu itself; the controller test's
+    hold-to-exit bar is the other, and exists only while the button is held.
   - One grammar: pills = all visible; `‹ ›` = step; `▾` = opens a list;
     check = current; `‹ n / m ›` = paging.
   - Focus uses emphasis: the list marker stays visible in its one slot and turns accent on focus;

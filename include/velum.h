@@ -121,6 +121,12 @@ typedef struct velum_theme_t {
     /* Toast and overlay/modal enter/exit springs (appended: hosts must recompile). */
     float omega_toast, zeta_toast;
     float omega_modal, zeta_modal;
+
+    /* Controller-test surface (appended: hosts must recompile). The dialog's settled size in dp,
+     * and how long the back button must be held to leave it. The test surface captures every
+     * button, so Back cannot pop it on a tap; a hold cannot be mistaken for game input. */
+    float padtest_w, padtest_h;
+    float padtest_exit_hold;                        /* seconds */
 } velum_theme_t;
 
 /* ---------------------------------------------------------------------------------------------
@@ -214,7 +220,12 @@ enum {
     VELUM_BTN_R1    = 1u << 9,   /* next category */
     VELUM_BTN_L2    = 1u << 10,  /* previous page in a PAGED_LIST */
     VELUM_BTN_R2    = 1u << 11,  /* next page in a PAGED_LIST */
-    VELUM_BTN_MENU  = 1u << 12   /* toggle open/close */
+    VELUM_BTN_MENU  = 1u << 12,  /* toggle open/close */
+    /* The three below mean nothing to navigation; they exist so the controller test can show
+     * them. A host that does not report them may leave the bits clear. */
+    VELUM_BTN_L3     = 1u << 13, /* left stick click */
+    VELUM_BTN_R3     = 1u << 14, /* right stick click */
+    VELUM_BTN_SELECT = 1u << 15  /* View / Share / Minus */
 };
 
 typedef struct velum_gamepad_t {
@@ -222,6 +233,9 @@ typedef struct velum_gamepad_t {
     uint32_t buttons;   /* VELUM_BTN_* bitmask, current held state */
     float lx, ly;       /* left stick, -1..1, y down positive */
     float rx, ry;       /* right stick */
+    /* Analog triggers, 0..1 (appended: hosts must recompile). Only the controller test reads
+     * them; a host that reports L2/R2 as plain buttons may leave both at 0. */
+    float lt, rt;
 } velum_gamepad_t;
 
 /* Which controller family the host is describing, used only to label the hint bar
@@ -290,6 +304,14 @@ typedef struct velum_strings_t {
     const char *reset_to_default; /* toast after X resets a row */
     const char *page_counter_format;  /* "%d / %d" */
     const char *hint_page;        /* "← / →  Page" — paging hint inside a >1 page overlay */
+
+    /* Controller-test chrome (appended: hosts must recompile). `padtest_hold_exit` follows the
+     * controller family when NULL, because the button that leaves the surface is the one
+     * moulded on that family's back position. */
+    const char *padtest_title;      /* "Controller Test" */
+    const char *padtest_close;      /* "Close" */
+    const char *padtest_hold_exit;  /* "Hold B to exit" */
+    const char *padtest_hint;       /* "Press any button or move a stick" */
 } velum_strings_t;
 
 /* ---------------------------------------------------------------------------------------------
@@ -420,6 +442,18 @@ typedef struct velum_api_t {
      * provided", so an old host never causes an out-of-bounds read. Call from the render
      * thread, like set_theme. */
     void (*set_strings)(velum_context_t *ctx, const velum_strings_t *strings);
+
+    /* Open the built-in controller test as a modal surface over the menu (appended: hosts must
+     * recompile). It shows every input the host reports, drawn from the theme and the controller
+     * family, and captures all gamepad input until it is closed; the menu stays open behind it.
+     * A closed or closing menu ignores the call. Call from the render thread, like set_theme. */
+    void (*open_gamepad_test)(velum_context_t *ctx, int64_t now_ns);
+
+    /* Optional device name for the test surface's header, e.g. "DualSense Wireless Controller".
+     * Detection stays in the host: this only labels what the host already identified. NULL or an
+     * empty string falls back to the family name. The string is copied. Call from the render
+     * thread, like set_theme. */
+    void (*set_gamepad_name)(velum_context_t *ctx, const char *name);
 } velum_api_t;
 
 /* The only exported symbol needed for dlopen use. Returns NULL for an unknown version. */

@@ -11,7 +11,8 @@ one is a bug, not a style opinion.
 
 1. **State before decoration.** A badge, a check or a page counter exists only while its state is
    true: the row is changed and waiting for a restart, the option is the current value, the
-   surface has more than one page. No always-on chips, no decorative ticks.
+   surface has more than one page, the back button is being held in the controller test. No
+   always-on chips, no decorative ticks.
 2. **Fixed state slots.** A state marker keeps a slot that is reserved from the measured text of
    the current language: the right edge of the label column for a badge, the right border gutter
    for a check. Content may truncate; the marker may not move with its content and may not
@@ -55,7 +56,9 @@ one is a bug, not a style opinion.
    rest band, never `lerp(t / duration)` and never a fixed duration (§6). A spring reaches rest
    exactly, so `velum_want_frame()` returns false and an idle menu costs no frames. Opening,
    closing, retargeting mid-flight and dropped frames all behave the same, and every spring and
-   ticker parameter comes from `velum_theme_t`.
+   ticker parameter comes from `velum_theme_t`. The one other time-parameterised channel is the
+   controller test's hold-to-exit bar (§8): its linear progress is bounded by `padtest_exit_hold`
+   and it exists only while the button is held.
 
 ## 1. Scale and grid
 
@@ -121,13 +124,17 @@ only the palette. Sizes are in dp and are multiplied by `ui_scale` at layout tim
 | `omega_scroll_band` / `zeta_scroll_band` | 14 / 0.90 | slow band return (see §6) |
 | `omega_toast` / `zeta_toast` | 26 / 0.95 | toast enter/exit spring (see §6) |
 | `omega_modal` / `zeta_modal` | 28 / 0.95 | list overlay and confirmation modal surface enter/exit (see §6) |
+| `padtest_w` / `padtest_h` | 560 / 396 dp | controller-test box (clamped to the safe rect) |
+| `padtest_exit_hold` | 1.0 s | how long `B` must be held to leave the controller test |
 
 A custom theme may leave any geometry, spring or ticker field at 0; `velum_theme_complete()` then
 fills it from the built-in default. Colors are never defaulted — what the host supplies is used
 verbatim. `ticker_delay`, `ticker_speed`, `ticker_gap`, `scroll_over`, `scroll_resist`,
 `scroll_over_delay`, `omega_scroll_band`, `zeta_scroll_band`, `omega_toast`, `zeta_toast`,
 `omega_modal` and `zeta_modal` were appended to `velum_theme_t`; hosts must recompile against the
-new header.
+new header. `padtest_w`, `padtest_h` and `padtest_exit_hold` were appended later for the
+controller-test surface and follow the same rule: a zero value is filled from the built-in
+default.
 
 Derived chrome composes the tokens above; it adds no geometry fields:
 
@@ -137,6 +144,7 @@ Derived chrome composes the tokens above; it adds no geometry fields:
 | overlay check | size `type_body`; right edge `pad_x` inside the overlay border; option text stops `8 dp` before the check |
 | overlay pager | height `line_caption + 16 dp`; `‹`, counter, `›` separated by `8 dp`, centred; the first/last arrow is `text_disabled`, the rest `accent` |
 | list-backed value (`DROPDOWN`, `PAGED_LIST`, collapsed `SEGMENTED`) | `42%` column: `[‹ 16] [4] [value] [4] [› 16] [4] [▾ 16]`; value `type_body`, glyphs `type_title`; every slot is always reserved; `▾` is always visible (focused `accent`, unfocused `text_secondary`, disabled `text_disabled`); a focused row also shows `‹`/`›`, omitting a boundary arrow |
+| controller test | device pill: `surface_sunken` + 1 dp `accent` at 55% opacity, `accent` caption; Close: `surface_sunken` + 1 dp `hairline_strong`, `text_primary` body; hold bar: `surface_sunken` track + `accent` fill at `slider_track_h`, drawn **only while holding**; diagram: `surface_sunken` body with `surface_raised` controls that turn `accent` when active, stick wells with a `hairline` rest crosshair and an `accent` thumb on motion/click, `lt`/`rt` analog bars with a percentage read-out |
 
 `modal_h` is a *minimum*: the dialog grows when the wrapped confirm body would otherwise reach
 the button row, and is clamped to the safe rect. A theme cannot make a body collide with its own
@@ -149,11 +157,14 @@ Each field is independent: a NULL field falls back to its English default, so a 
 only the hint bar or only the modal buttons. The full set is: the four hint-bar slots, `cancel`,
 `confirm`, `restart_badge`, `settings_title`, `confirm_title`, `reset_to_default`,
 `page_counter_format` (a two-int printf format), and `hint_page` (the `← / →` paging slot shown
-only inside a multi-page overlay; `L2 / R2` still page). Content strings — labels, subtitles,
-badges, option names —
-are never in this table; they are the host's schema. `hint_page` was appended to
-`velum_strings_t`, so a host must recompile against the new header; a config built from the old
-struct falls back to English chrome rather than reading past its end.
+only inside a multi-page overlay; `L2 / R2` still page). `padtest_title`, `padtest_close`,
+`padtest_hold_exit` and `padtest_hint` belong to the controller test; `padtest_hold_exit` is
+family-aware when left NULL (`Hold ○ to exit` on PlayStation, `Hold A to exit` on Switch,
+`Hold B to exit` otherwise) so a host that only sets `gamepad_type` still gets the right glyph.
+Content strings — labels, subtitles, badges, option names —
+are never in this table; they are the host's schema. The controller-test fields and `hint_page`
+were appended to `velum_strings_t`, so a host must recompile against the new header; a config
+built from the old struct falls back to English chrome rather than reading past its end.
 
 
 ## 3. Color (Console Obsidian — default)
@@ -344,6 +355,16 @@ selection, value or page change restarts the dwell. Only that one text run moves
 row keeps the ellipsis, a fitting value never animates, the overlay hands the ticker over from
 the root row, and the menu closing stops it. It is the only continuous motion in the library.
 
+### Controller test hold-to-exit
+
+The controller test animates no button. Each frame draws the last submitted pad state directly, so
+a press is visible on the very next frame with no spring in between. The one time-parameterised
+value is the hold-to-exit bar: while `B` is held, `elapsed / padtest_exit_hold` is drawn linearly
+as a fill, cleared the moment `B` is released, and fires exactly once at 1.0. It is bounded (it
+cannot run past full) and it exists only while the button is held, so "state before decoration"
+holds for it too. The surface's own enter/exit uses the shared `overlay_anim` channel with
+`omega_modal` / `zeta_modal`, exactly like a list overlay.
+
 ### Input repeat
 
 | Phase | Delay before next step |
@@ -470,7 +491,35 @@ than its column dwells and then scrolls (§6); changing selection or page restar
 | open focus | **Cancel** when `confirm_destructive`, otherwise **Confirm** |
 
 The hint bar advertises only actions that work on the current surface: four slots at the root,
-select/back (plus `hint_page` when paged) in a list overlay, and select/back in a modal.
+select/back (plus `hint_page` when paged) in a list overlay, select/back in a modal, and the
+read-only hint plus the hold-to-exit hint in the controller test.
+
+### Controller test (pushed via `open_gamepad_test`)
+
+A read-only surface, owned entirely by the library and pushed by the host on any row it likes.
+The host identifies the hardware and calls `set_gamepad_type` / `set_gamepad_name`; the library
+never reads a device. It draws whatever the last `submit_gamepad` reported, including both
+sticks and both analog triggers, in the geometry of that family.
+
+| Input | Effect |
+|---|---|
+| any button, D-pad, stick, trigger | drawn live (active glyph, filled bar, moving thumb); **never** reaches the list |
+| `MENU` | displayed, swallowed; does not close the menu |
+| `B`, short press | displayed, swallowed; nothing else happens |
+| `B`, held ≥ `padtest_exit_hold` | plays `VELUM_SFX_BACK`, pops the surface, menu stays `OPEN` |
+| `A` | displayed, swallowed; no activation |
+| `L2` / `R2` | displayed, swallowed; not paging |
+| pointer: Close button | pops the surface, `VELUM_SFX_BACK` |
+| pointer: outside the panel | pops the surface, `VELUM_SFX_BACK` |
+| pointer: anywhere inside the diagram | inert (a read-out, not a control) |
+
+Releasing `B` after the hold fired is not a new press: the surface returns to the root list, so
+the menu must be `OPEN` and must never enter `CLOSING_WAIT_RELEASE` from the same hold. The test
+animates nothing per button; springs only run the surface's own enter/exit (`overlay_anim`,
+`omega_modal` / `zeta_modal`). At rest with no input the surface asks for **zero** frames; a
+changed pad state, a changed family or a changed device name each request exactly one repaint,
+and a held `B` keeps the clock running until it fires or is released. Nothing is remapped,
+calibrated or rumbled — the surface only reports.
 
 ### `TOAST`
 
@@ -496,6 +545,10 @@ activates. A drag or a target mismatch cancels.
 | UP, mismatched target | cancel | cancel | cancel |
 | UP outside (DOWN also outside) | close menu | close overlay, keep menu | close modal, keep menu |
 | SCROLL | move the root list | ignored | ignored |
+
+In the controller test, only two pointer targets exist: the Close button pops the surface, and an
+outside tap pops it as well. Every other point inside the panel is inert, because the diagram is a
+read-out rather than a set of controls.
 
 An UP outside with no preceding press also closes the current surface.
 

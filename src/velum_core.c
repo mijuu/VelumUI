@@ -36,6 +36,15 @@ static void press_clear(velum_context_t *c) {
     memset(&c->press, 0, sizeof c->press);
 }
 
+/* The controller test keeps no state worth carrying across an open or a close: its hold timer
+ * and its pending repaint are dropped with the surface. */
+static void padtest_reset(velum_context_t *c) {
+    c->padtest_holding = 0;
+    c->padtest_hold_start_ns = 0;
+    c->padtest_hold_frac = 0.0f;
+    c->padtest_dirty = 0;
+}
+
 /* Forgets the current scroll gesture: focus-follow may resume and any held band is dropped.
  * The spring target itself is left alone, so an in-flight return can finish. */
 static void scroll_gesture_end(velum_context_t *c) {
@@ -351,6 +360,7 @@ static void overlay_close(velum_context_t *c, int32_t fire) {
     scroll_gesture_end(c);
     c->ticker_pending = 0;
     c->ticker_active = 0;
+    padtest_reset(c);
     press_clear(c);
     clamp_focus(c);
     /* The root row is focused again: start a fresh dwell for its current value. */
@@ -399,6 +409,25 @@ static int32_t row_select_form(const velum_context_t *c, const velum_item_t *it)
     for (int32_t i = 0; i < c->row_n; ++i)
         if (c->rows[i].first == idx) return c->rows[i].select_form;
     return 0;
+}
+
+/* Opens the built-in controller test. It belongs to no schema item, so it reuses the modal
+ * surface channel for its enter/exit and registers its own surface for pointer input. */
+static void open_padtest(velum_context_t *c, int64_t now_ns) {
+    if (c->state == VELUM_STATE_CLOSED || c->state == VELUM_STATE_CLOSING_WAIT_RELEASE) return;
+    if (now_ns > c->now_ns) c->now_ns = now_ns;
+    overlay_enter(c, 3, NULL);
+    scroll_gesture_end(c);
+    row_ticker_clear(c);
+    c->ticker_pending = 0;
+    c->ticker_active = 0;
+    c->padtest_holding = 0;
+    c->padtest_hold_start_ns = 0;
+    c->padtest_hold_frac = 0.0f;
+    /* A new surface has nothing drawn yet: every reported value must be laid out once. */
+    c->padtest_dirty = 1;
+    press_clear(c);
+    sfx(c, VELUM_SFX_CONFIRM);
 }
 
 /* Opens the option overlay for any list-backed widget, positioned on the current value's page
@@ -461,6 +490,11 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
 
     /* CLOSING_WAIT_RELEASE and OPENING swallow everything: this is the anti-leak window. */
     if (c->state == VELUM_STATE_CLOSING_WAIT_RELEASE) return;
+
+    /* The controller test owns every button, Menu included: it is the surface whose whole job is
+     * to show them. It leaves on its own hold or on a tap, never on a root semantic action. This
+     * check must come before the Menu branch, or Menu would close the menu behind it. */
+    if (c->overlay == 3) return;
 
     if (menu) { velum_request_close(c, now); return; }
 
@@ -786,6 +820,14 @@ static void pointer_activate(velum_context_t *c, const velum_press_t *pr) {
         const velum_item_t *it = item_at(c, pr->item);
         if (!it) it = focused_item(c);
         confirm_fire(c, it, pr->index == 1);
+        return;
+    }
+
+    /* The controller test's only pointer action is its close button: everything else on the
+     * surface is a read-out, not a control. */
+    if (pr->surface == VELUM_SURFACE_PADTEST && pr->part == VELUM_ZONE_PADTEST_CLOSE) {
+        sfx(c, VELUM_SFX_BACK);
+        overlay_close(c, 0);
     }
 }
 
@@ -1031,6 +1073,10 @@ void velum_open(velum_context_t *c, int64_t now_ns) {
     c->row_ticker_active = 0;
     c->ticker_pending = 0;
     c->ticker_active = 0;
+    padtest_reset(c);
+    /* No held state survives a session: the next open starts from a neutral pad. */
+    memset(&c->pad_live, 0, sizeof c->pad_live);
+    c->pad_live.struct_size = (uint32_t)sizeof c->pad_live;
     press_clear(c);
 }
 
@@ -1044,9 +1090,12 @@ void velum_request_close(velum_context_t *c, int64_t now_ns) {
     c->ticker_pending = 0;
     c->ticker_active = 0;
     row_ticker_clear(c);
+    padtest_reset(c);
+    /* A pad held during the close must not look held on the next open. */
+    memset(&c->pad_live, 0, sizeof c->pad_live);
+    c->pad_live.struct_size = (uint32_t)sizeof c->pad_live;
     press_clear(c);
-    velum_spring_set(&c->panel, 0.0f);
-    /* The surface and the toast leave with the menu; nothing may pop back on reopen. */
+    velum_spring_set(&c->panel, 0.0f);    /* The surface and the toast leave with the menu; nothing may pop back on reopen. */
     velum_spring_snap(&c->overlay_anim, 0.0f);
     c->toast[0] = 0;
     c->toast_until_ns = 0;
@@ -1067,6 +1116,10 @@ int32_t velum_want_frame(velum_context_t *c, int64_t now_ns) {
     /* A chrome swap (labels or controller family) needs exactly one repaint even when every
      * spring is already at rest. */
     if (c->chrome_dirty) { c->chrome_dirty = 0; return 1; }
+    /* The test surface animates nothing, so a changed input is its only reason to repaint... */
+    if (c->padtest_dirty) { c->padtest_dirty = 0; return 1; }
+    /* ...and a held back button is a running timer until it fires. */
+    if (c->overlay == 3 && c->padtest_holding) return 1;
     if (!velum_spring_rest(&c->panel)) return 1;
     if (c->state == VELUM_STATE_OPENING) {
         c->state = VELUM_STATE_OPEN;
@@ -1150,6 +1203,47 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
         }
     }
 
+    /* The controller test reads the pad as a value, not as actions: a trigger pull or a stick
+     * nudge produces no semantic action yet must repaint, so compare the whole state. */
+    if (have_pad) {
+        if (c->pad_live.buttons != pad.buttons ||
+            c->pad_live.lx != pad.lx || c->pad_live.ly != pad.ly ||
+            c->pad_live.rx != pad.rx || c->pad_live.ry != pad.ry ||
+            c->pad_live.lt != pad.lt || c->pad_live.rt != pad.rt) {
+            c->pad_live = pad;
+            c->pad_live.struct_size = (uint32_t)sizeof c->pad_live;
+            if (c->overlay == 3) c->padtest_dirty = 1;
+        }
+    }
+
+    /* Hold-to-exit runs on the clock, not on a press: it is the only way out of a surface that
+     * has to ignore the back button. Progress is reported to the layout, which draws the bar. */
+    if (c->overlay == 3 && c->state != VELUM_STATE_CLOSED &&
+        c->state != VELUM_STATE_CLOSING_WAIT_RELEASE) {
+        if (c->pad_live.buttons & VELUM_BTN_B) {
+            if (!c->padtest_holding) {
+                c->padtest_holding = 1;
+                c->padtest_hold_start_ns = now_ns;
+                c->padtest_hold_frac = 0.0f;
+                c->padtest_dirty = 1;
+            } else {
+                float hold = c->theme.padtest_exit_hold > 0.0f ? c->theme.padtest_exit_hold : 1.0f;
+                float elapsed = (float)(now_ns - c->padtest_hold_start_ns) / 1e9f;
+                if (elapsed < 0.0f) elapsed = 0.0f;
+                c->padtest_hold_frac = velum_clampf(elapsed / hold, 0.0f, 1.0f);
+                if (elapsed >= hold) {
+                    sfx(c, VELUM_SFX_BACK);
+                    overlay_close(c, 0);
+                }
+            }
+        } else if (c->padtest_holding) {
+            c->padtest_holding = 0;
+            c->padtest_hold_start_ns = 0;
+            c->padtest_hold_frac = 0.0f;
+            c->padtest_dirty = 1;
+        }
+    }
+
     for (int32_t i = 0; i < ptr_n; ++i) handle_pointer(c, &ptrs[i], now_ns);
 
     /* Springs. */
@@ -1228,8 +1322,22 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
 
 void velum_submit_gamepad(velum_context_t *c, const velum_gamepad_t *pad, int64_t now_ns) {
     if (!c || !pad) return;
+    /* An older host declares a shorter struct: copy what it actually has and leave the rest at
+     * zero, so the appended trigger fields read as "released" instead of as garbage. */
+    velum_gamepad_t copy;
+    size_t n = pad->struct_size ? (size_t)pad->struct_size : sizeof copy;
+    if (n > sizeof copy) n = sizeof copy;
+    memset(&copy, 0, sizeof copy);
+    memcpy(&copy, pad, n);
+    copy.struct_size = (uint32_t)sizeof copy;
+    copy.lx = velum_clampf(copy.lx, -1.0f, 1.0f);
+    copy.ly = velum_clampf(copy.ly, -1.0f, 1.0f);
+    copy.rx = velum_clampf(copy.rx, -1.0f, 1.0f);
+    copy.ry = velum_clampf(copy.ry, -1.0f, 1.0f);
+    copy.lt = velum_clampf(copy.lt, 0.0f, 1.0f);
+    copy.rt = velum_clampf(copy.rt, 0.0f, 1.0f);
     pthread_mutex_lock(&c->mu);
-    c->q_pad = *pad;
+    c->q_pad = copy;
     c->q_pad_ns = now_ns;
     c->q_pad_valid = 1;
     pthread_mutex_unlock(&c->mu);
@@ -1365,6 +1473,7 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
     c->page_dir = 1;
     c->overlay_page_dir = 1;
     c->overlay_closing_item = -1;
+    c->pad_live.struct_size = (uint32_t)sizeof c->pad_live;
     c->cmd_n = 0;
     c->row_n = 0;
     c->tab_n = 0;
@@ -1533,6 +1642,7 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s) {
     row_ticker_reset(c);
     c->ticker_pending = 0;
     c->ticker_active = 0;
+    padtest_reset(c);
     scroll_gesture_end(c);
     c->scroll_max = 0.0f;
     press_clear(c);
@@ -1591,6 +1701,32 @@ void velum_set_gamepad_type(velum_context_t *c, velum_gamepad_type_t type) {
     c->chrome_dirty = 1;
 }
 
+/* A host that identified its controller may name it. The name is a label only: it never
+ * changes which family's diagram is drawn, and the string is copied so the host may free it. */
+void velum_set_gamepad_name(velum_context_t *c, const char *name) {
+    if (!c) return;
+    char buf[VELUM_PAD_NAME_MAX];
+    buf[0] = 0;
+    if (name && *name) {
+        size_t n = strlen(name);
+        if (n > sizeof buf - 1u) {
+            n = sizeof buf - 1u;
+            /* Never split a codepoint in a truncated device name. */
+            while (n > 0 && ((unsigned char)name[n] & 0xC0u) == 0x80u) --n;
+        }
+        memcpy(buf, name, n);
+        buf[n] = 0;
+    }
+    if (strcmp(buf, c->gamepad_name) == 0) return;
+    memcpy(c->gamepad_name, buf, sizeof buf);
+    /* One repaint, the same as a family change: chrome_dirty already covers the open test. */
+    c->chrome_dirty = 1;
+}
+void velum_open_gamepad_test(velum_context_t *c, int64_t now_ns) {
+    if (!c) return;
+    open_padtest(c, now_ns);
+}
+
 void velum_set_strings(velum_context_t *c, const velum_strings_t *strings) {
     if (!c) return;
     memset(&c->cfg.strings, 0, sizeof c->cfg.strings);
@@ -1623,7 +1759,9 @@ static const velum_api_t g_api = {
     velum_set_theme,
     velum_theme_builtin,
     velum_set_gamepad_type,
-    velum_set_strings
+    velum_set_strings,
+    velum_open_gamepad_test,
+    velum_set_gamepad_name
 };
 
 VELUM_EXPORT const velum_api_t *velum_get_api(uint32_t version) {

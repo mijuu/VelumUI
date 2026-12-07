@@ -154,6 +154,9 @@ static void theme_common(velum_theme_t *t) {
     t->zeta_toast = 0.95f;
     t->omega_modal = 28.0f;
     t->zeta_modal = 0.95f;
+    t->padtest_w = 560.0f;
+    t->padtest_h = 396.0f;
+    t->padtest_exit_hold = 1.0f;
 
     t->bg_vignette = velum_color_srgb(0, 0, 0, 0.35f);
     t->hairline = velum_color_srgb(255, 255, 255, 0.11f);
@@ -246,6 +249,9 @@ void velum_theme_complete(velum_theme_t *t) {
     if (!(t->zeta_toast  > 0.0f)) t->zeta_toast  = d.zeta_toast;
     if (!(t->omega_modal > 0.0f)) t->omega_modal = d.omega_modal;
     if (!(t->zeta_modal  > 0.0f)) t->zeta_modal  = d.zeta_modal;
+    if (!(t->padtest_w > 0.0f)) t->padtest_w = d.padtest_w;
+    if (!(t->padtest_h > 0.0f)) t->padtest_h = d.padtest_h;
+    if (!(t->padtest_exit_hold > 0.0f)) t->padtest_exit_hold = d.padtest_exit_hold;
 
     t->struct_size = (uint32_t)sizeof *t;
 }
@@ -258,7 +264,8 @@ const velum_strings_t *velum_strings(const velum_context_t *c) {
         (uint32_t)sizeof(velum_strings_t),
         "A  Select", "B  Back", "X  Reset", "L1 / R1  Category",
         "Cancel", "Confirm", "RESTART", "Settings", "Confirm",
-        "Reset to default", "%d / %d", "← / →  Page"
+        "Reset to default", "%d / %d", "← / →  Page",
+        "Controller Test", "Close", "Hold B to exit", "Press any button or move a stick"
     };
     return (c && c->cfg.strings.struct_size >= (uint32_t)sizeof(velum_strings_t))
                ? &c->cfg.strings : &k_default;
@@ -278,6 +285,10 @@ static const char *string_field(const velum_strings_t *s, velum_string_kind_t ki
         case VELUM_STR_RESET_TOAST:   return s->reset_to_default;
         case VELUM_STR_COUNTER_FMT:   return s->page_counter_format;
         case VELUM_STR_HINT_PAGE:     return s->hint_page;
+        case VELUM_STR_PADTEST_TITLE: return s->padtest_title;
+        case VELUM_STR_PADTEST_CLOSE: return s->padtest_close;
+        case VELUM_STR_PADTEST_HOLD_EXIT: return s->padtest_hold_exit;
+        case VELUM_STR_PADTEST_HINT:  return s->padtest_hint;
         case VELUM_STR_COUNT:         break;
     }
     return NULL;
@@ -328,6 +339,12 @@ const char *velum_type_string(velum_gamepad_type_t type, velum_string_kind_t kin
             }
         case VELUM_STR_HINT_PAGE:
             return "← / →  Page";
+        case VELUM_STR_PADTEST_HOLD_EXIT:
+            switch (type) {
+                case VELUM_GAMEPAD_PLAYSTATION: return "Hold ○ to exit";
+                case VELUM_GAMEPAD_SWITCH:      return "Hold A to exit";
+                default:                        return "Hold B to exit";
+            }
         default:
             return velum_default_string(kind);
     }
@@ -337,7 +354,8 @@ const char *velum_default_string(velum_string_kind_t kind) {
     static const char *const k_defaults[] = {
         "A  Select", "B  Back", "X  Reset", "L1 / R1  Category",
         "Cancel", "Confirm", "RESTART", "Settings", "Confirm",
-        "Reset to default", "%d / %d", "← / →  Page"
+        "Reset to default", "%d / %d", "← / →  Page",
+        "Controller Test", "Close", "Hold B to exit", "Press any button or move a stick"
     };
     return k_defaults[kind];
 }

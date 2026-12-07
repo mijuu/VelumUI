@@ -260,6 +260,8 @@ static void build_schema(void) {
 
         it = add_item(2, "haptic", S("Haptics", "振动"), VELUM_ITEM_SWITCH);
         it->value.i = 1; it->default_value.i = 1; it->has_default = 1;
+
+        it = add_item(2, "pad_test", S("Controller Test", "手柄测试"), VELUM_ITEM_ROW);
     }
 
     /* Page 3: Cheats */
@@ -467,6 +469,8 @@ typedef struct {
     int long_labels;
     const char *pad_type;   /* auto | generic | xbox | playstation | switch: labels only */
     int pad_debug;
+    int pad_test;           /* open the controller test surface */
+    int pad_test_hold;      /* ... with the hold-to-exit progress part-way through */
     int w, h;
 } opts_t;
 
@@ -543,6 +547,11 @@ static void compose_strings(int zh, int de, velum_gamepad_type_t type, velum_str
         s->confirm_title = "确认";
         s->reset_to_default = "已重置为默认值";
         s->hint_page = "← / →  翻页";
+        s->padtest_title = "手柄测试";
+        s->padtest_close = "关闭";
+        s->padtest_hint = "按任意键或推动摇杆";
+        s->padtest_hold_exit = idx == 2 ? "按住 ○ 退出"
+                             : idx == 3 ? "按住 A 退出" : "按住 B 退出";
     } else if (de) {
         s->hint_select = k_hints_de[idx][0];
         s->hint_back = k_hints_de[idx][1];
@@ -554,6 +563,12 @@ static void compose_strings(int zh, int de, velum_gamepad_type_t type, velum_str
         s->settings_title = "Einstellungen";
         s->reset_to_default = "Auf Standard zurückgesetzt";
         s->hint_page = "← / →  Seite";
+        s->padtest_title = "Controller-Test";
+        s->padtest_close = "Schließen";
+        s->padtest_hint = "Taste drücken oder Stick bewegen";
+        s->padtest_hold_exit = idx == 2 ? "○  halten zum Verlassen"
+                             : idx == 3 ? "A  halten zum Verlassen"
+                                        : "B  halten zum Verlassen";
     }
 }
 
@@ -767,6 +782,26 @@ static int run_headless(const opts_t *o) {
             for (int i = 0; i < 75; ++i) { now += 8000000ll; (void)api->want_frame(ui, now); }
         }
 
+        if (o->pad_test) {
+            /* The host identifies the device; the library only draws the name. */
+            const char *dev = label_type == VELUM_GAMEPAD_PLAYSTATION ? "DualSense Wireless Controller"
+                            : label_type == VELUM_GAMEPAD_XBOX ? "Xbox Wireless Controller"
+                            : label_type == VELUM_GAMEPAD_SWITCH ? "Pro Controller" : NULL;
+            api->set_gamepad_name(ui, dev);
+            api->open_gamepad_test(ui, now);
+            settle_frames(api, ui, &now, 75);
+            /* One synthetic frame of input, so every active state is visible at once. */
+            velum_gamepad_t gp; VELUM_INIT_STRUCT(&gp);
+            gp.buttons = VELUM_BTN_A | VELUM_BTN_R1 | VELUM_BTN_UP | VELUM_BTN_L3;
+            if (o->pad_test_hold) gp.buttons |= VELUM_BTN_B;
+            gp.lx = 0.65f; gp.ly = -0.45f; gp.rx = -0.30f; gp.ry = 0.72f;
+            gp.lt = 0.72f; gp.rt = 0.35f;
+            api->submit_gamepad(ui, &gp, now);
+            (void)api->want_frame(ui, now);
+            /* 75 frames = 600 ms: 60% of the 1 s hold, so the bar shows without closing. */
+            settle_frames(api, ui, &now, o->pad_test_hold ? 75 : 2);
+        }
+
         if (o->case_name) run_case(api, ui, &now, o->case_name);
 
         if (o->toast) {
@@ -846,6 +881,8 @@ static GCController *g_pad_ctl = NULL;   /* the framework owns controllers; clea
 static pad_family_t g_pad_family = PAD_FAMILY_NONE;
 static int g_lt_down = 0, g_rt_down = 0;  /* trigger hysteresis state */
 static char g_pad_debug_last[320];
+static float g_pad_lx = 0.0f, g_pad_ly = 0.0f, g_pad_rx = 0.0f, g_pad_ry = 0.0f;
+static float g_pad_lt = 0.0f, g_pad_rt = 0.0f;
 static int64_t g_now = 0;          /* monotonic ns used by input and the case runner */
 static uint32_t g_rev = 1;
 static NSWindow *g_win;
@@ -870,7 +907,21 @@ static void submit_input(void) {
     if (!g_api || !g_ui) return;
     velum_gamepad_t p; VELUM_INIT_STRUCT(&p);
     p.buttons = g_btn | g_pad_bits;
+    p.lx = g_pad_lx; p.ly = g_pad_ly;
+    p.rx = g_pad_rx; p.ry = g_pad_ry;
+    p.lt = g_pad_lt; p.rt = g_pad_rt;
     g_api->submit_gamepad(g_ui, &p, g_now);
+}
+
+/* "Controller Test" on the Gamepad page: the surface is the library's, the page is the host's.
+ * `user` is the address of the live context pointer (it is replaced by the 't' layout swap),
+ * so the callback never holds a stale context. */
+static void preview_on_action(void *user, const char *item_id) {
+    if (!user || !item_id) return;
+    if (strcmp(item_id, "pad_test") != 0) return;
+    velum_context_t *ctx = *(velum_context_t **)user;
+    if (!ctx) return;
+    g_api->open_gamepad_test(ctx, g_now);
 }
 
 static void sync_layer_size(void) {
@@ -965,6 +1016,10 @@ static void update_window_title(void) {
 
 static void apply_interactive_chrome(void) {
     apply_chrome(g_api, g_ui, g_zh, g_de, g_label_type);
+    /* Detection stays in the host: the library only draws the name it is given. */
+    g_api->set_gamepad_name(g_ui, (g_pad_ctl && g_pad_ctl.vendorName.length)
+                                     ? [g_pad_ctl.vendorName UTF8String]
+                                     : NULL);
     update_window_title();
 }
 
@@ -1034,6 +1089,7 @@ static void pad_debug_state(const char *note) {
 static void pad_recompute(void) {
     uint32_t legacy_bits = 0;
     float lt_legacy = 0.0f, rt_legacy = 0.0f;
+    float lx_legacy = 0.0f, ly_legacy = 0.0f, rx_legacy = 0.0f, ry_legacy = 0.0f;
 
     GCExtendedGamepad *p = g_pad_ctl.extendedGamepad;
     if (p) {
@@ -1049,12 +1105,20 @@ static void pad_recompute(void) {
         if (p.dpad.left.isPressed) legacy_bits |= VELUM_BTN_LEFT;
         if (p.dpad.right.isPressed) legacy_bits |= VELUM_BTN_RIGHT;
         if (p.buttonMenu.isPressed) legacy_bits |= VELUM_BTN_MENU;
+        if (p.leftThumbstickButton.isPressed) legacy_bits |= VELUM_BTN_L3;
+        if (p.rightThumbstickButton.isPressed) legacy_bits |= VELUM_BTN_R3;
+        if (p.buttonOptions.isPressed) legacy_bits |= VELUM_BTN_SELECT;
         lt_legacy = p.leftTrigger.value;
         rt_legacy = p.rightTrigger.value;
+        lx_legacy = p.leftThumbstick.xAxis.value;
+        ly_legacy = -p.leftThumbstick.yAxis.value;   /* the library's y is down-positive */
+        rx_legacy = p.rightThumbstick.xAxis.value;
+        ry_legacy = -p.rightThumbstick.yAxis.value;
     }
 
     uint32_t live_bits = 0;
     float lt_live = 0.0f, rt_live = 0.0f;
+    float lx_live = 0.0f, ly_live = 0.0f, rx_live = 0.0f, ry_live = 0.0f;
     int live_in = 0;
     if (@available(macOS 14.0, *)) {
         GCControllerLiveInput *in = g_pad_ctl.input;
@@ -1072,8 +1136,25 @@ static void pad_recompute(void) {
             if (in.buttons[GCInputLeftShoulder].pressedInput.pressed) live_bits |= VELUM_BTN_L1;
             if (in.buttons[GCInputRightShoulder].pressedInput.pressed) live_bits |= VELUM_BTN_R1;
             if (in.buttons[GCInputButtonMenu].pressedInput.pressed) live_bits |= VELUM_BTN_MENU;
+            if (in.buttons[GCInputLeftThumbstickButton].pressedInput.pressed)
+                live_bits |= VELUM_BTN_L3;
+            if (in.buttons[GCInputRightThumbstickButton].pressedInput.pressed)
+                live_bits |= VELUM_BTN_R3;
+            if (in.buttons[GCInputButtonOptions].pressedInput.pressed)
+                live_bits |= VELUM_BTN_SELECT;
             lt_live = in.buttons[GCInputLeftTrigger].pressedInput.value;
             rt_live = in.buttons[GCInputRightTrigger].pressedInput.value;
+
+            id<GCDirectionPadElement> ls = in.dpads[GCInputLeftThumbstick];
+            if (ls) {
+                lx_live = ls.xAxis.value;
+                ly_live = -ls.yAxis.value;
+            }
+            id<GCDirectionPadElement> rs = in.dpads[GCInputRightThumbstick];
+            if (rs) {
+                rx_live = rs.xAxis.value;
+                ry_live = -rs.yAxis.value;
+            }
 
             id<GCDirectionPadElement> dp = in.dpads[GCInputDirectionPad];
             if (dp) {
@@ -1105,6 +1186,17 @@ static void pad_recompute(void) {
         g_rt_down = 0;
     }
     g_pad_bits = bits;
+    /* The sticks and triggers are values, not actions: they are forwarded raw so the test
+     * surface can show them, and nothing else in the menu reads them. */
+    g_pad_lt = lt_val;
+    g_pad_rt = rt_val;
+    if (live_in) {
+        g_pad_lx = lx_live; g_pad_ly = ly_live;
+        g_pad_rx = rx_live; g_pad_ry = ry_live;
+    } else {
+        g_pad_lx = lx_legacy; g_pad_ly = ly_legacy;
+        g_pad_rx = rx_legacy; g_pad_ry = ry_legacy;
+    }
     pad_debug_state("input");
 }
 
@@ -1113,6 +1205,8 @@ static void pad_attach(GCController *ctl) {
         g_pad_bits = g_pad_legacy_bits = g_pad_live_bits = 0;
         g_pad_live_in = 0;
         g_lt_down = g_rt_down = 0;
+        g_pad_lx = g_pad_ly = g_pad_rx = g_pad_ry = 0.0f;
+        g_pad_lt = g_pad_rt = 0.0f;
     }
     if (g_pad_ctl != ctl) {
         if (g_pad_ctl.extendedGamepad) g_pad_ctl.extendedGamepad.valueChangedHandler = nil;
@@ -1120,6 +1214,8 @@ static void pad_attach(GCController *ctl) {
         g_pad_bits = g_pad_legacy_bits = g_pad_live_bits = 0;
         g_pad_live_in = 0;
         g_lt_down = g_rt_down = 0;
+        g_pad_lx = g_pad_ly = g_pad_rx = g_pad_ry = 0.0f;
+        g_pad_lt = g_pad_rt = 0.0f;
     }
     g_pad_family = ctl ? family_for_controller(ctl) : PAD_FAMILY_NONE;
     g_label_type = g_label_override_on ? g_label_override : label_type_for_family(g_pad_family);
@@ -1197,6 +1293,10 @@ static void pad_poll(void) {
         case '[': bit = VELUM_BTN_L2; break;
         case ']': bit = VELUM_BTN_R2; break;
         case 'm': bit = VELUM_BTN_MENU; break;
+        case 'f': bit = VELUM_BTN_Y; break;
+        case 'c': bit = VELUM_BTN_SELECT; break;
+        case 'z': bit = VELUM_BTN_L3; break;
+        case 'x': bit = VELUM_BTN_R3; break;
         case '\t': {
             /* Runtime theme swap: page, focus, overlay and toast all survive. */
             g_theme_flip = !g_theme_flip;
@@ -1216,6 +1316,8 @@ static void pad_poll(void) {
             cfg.theme_preset = g_theme_flip ? VELUM_THEME_HORIZON_SLATE : VELUM_THEME_CONSOLE_OBSIDIAN;
             cfg.layout_preset = g_layout_preset;
             cfg.be.mtl.device = (void *)g_dev;
+            cfg.on_action = preview_on_action;
+            cfg.user = &g_ui;
             g_ui = g_api->create(&cfg);
             g_api->set_schema(g_ui, &g_schema);
             apply_interactive_chrome();   /* the new context starts at GENERIC with no strings */
@@ -1245,6 +1347,10 @@ static void pad_poll(void) {
         case '[': bit = VELUM_BTN_L2; break;
         case ']': bit = VELUM_BTN_R2; break;
         case 'm': bit = VELUM_BTN_MENU; break;
+        case 'f': bit = VELUM_BTN_Y; break;
+        case 'c': bit = VELUM_BTN_SELECT; break;
+        case 'z': bit = VELUM_BTN_L3; break;
+        case 'x': bit = VELUM_BTN_R3; break;
         default: return;
     }
     g_btn &= ~bit;
@@ -1327,6 +1433,8 @@ static void pad_poll(void) {
     cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
     cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
     cfg.be.mtl.device = (void *)g_dev;
+    cfg.on_action = preview_on_action;
+    cfg.user = &g_ui;   /* never a stale context after the layout swap */
     g_api = velum_get_api(VELUM_API_VERSION);
     g_ui = g_api->create(&cfg);
     g_api->set_schema(g_ui, &g_schema);
@@ -1502,6 +1610,8 @@ int main(int argc, char **argv) {
         else if ((!strcmp(argv[i], "--pad-type") || !strcmp(argv[i], "--type")) &&
                  i + 1 < argc) o.pad_type = argv[++i];
         else if (!strcmp(argv[i], "--pad-debug")) o.pad_debug = 1;
+        else if (!strcmp(argv[i], "--pad-test")) o.pad_test = 1;
+        else if (!strcmp(argv[i], "--pad-test-hold")) { o.pad_test = 1; o.pad_test_hold = 1; }
         else if (!strcmp(argv[i], "--flat") && i + 1 < argc) g_flat_background = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--size") && i + 1 < argc) {
             char *s = argv[++i];
@@ -1516,6 +1626,8 @@ int main(int argc, char **argv) {
                    "--stepper-last --long-segmented --toast --long --size WxH\n"
                    "  --pad-type auto|generic|xbox|playstation|switch  hint labels only\n"
                    "  --pad-debug print controller connection, buttons, triggers and sticks\n"
+                   "  --pad-test  open the controller test surface "
+                   "(--pad-test-hold: mid hold-to-exit)\n"
                    "  --edge      append the Edge cases page (index 5)\n"
                    "  --case NAME imply --edge and jump straight to that scenario "
                    "(interactive window and headless snapshot alike)\n"

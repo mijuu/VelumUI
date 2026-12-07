@@ -2874,6 +2874,326 @@ static void test_gamepad_type_keeps_semantics(void) {
     }
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* Controller test                                                                              */
+
+static int g_sfx_back = 0;
+static int g_sfx_confirm = 0;
+static void on_sfx_count(void *user, velum_sfx_t cue) {
+    (void)user;
+    if (cue == VELUM_SFX_BACK) ++g_sfx_back;
+    else if (cue == VELUM_SFX_CONFIRM) ++g_sfx_confirm;
+}
+
+/* A context that also reports cues, so the test can prove the hold fires exactly one BACK. */
+static velum_context_t *make_pad_ctx(void) {
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+    cfg.on_action = on_action;
+    cfg.on_sfx = on_sfx_count;
+    return API()->create(&cfg);
+}
+
+/* Opens the menu, settles it, then pushes the test surface and settles that too. */
+static velum_context_t *open_padtest_ctx(velum_gamepad_type_t type, int32_t with_schema) {
+    velum_context_t *c = make_pad_ctx();
+    if (with_schema) API()->set_schema(c, &g_schema);
+    API()->set_gamepad_type(c, type);
+    API()->open(c, g_now);
+    advance_ms(c, 900);
+    API()->open_gamepad_test(c, g_now);
+    advance_ms(c, 900);
+    render_null(c, 1920, 1080);
+    return c;
+}
+
+/* The two stick wells are the largest equal-sided circles the diagram emits; the left one is the
+ * smaller x. PlayStation swaps the stick and D-pad columns, so its left well sits further right. */
+static int32_t stick_well_x(velum_context_t *c, float *out_x) {
+    float best = 0.0f;
+    for (int32_t i = 0; i < c->cmd_n; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind != VELUM_CMD_RECT || k->w <= 0.0f) continue;
+        if (fabsf(k->w - k->h) > 0.5f) continue;
+        if (fabsf(k->radius - k->w * 0.5f) > 0.5f) continue;
+        if (k->w > best) best = k->w;
+    }
+    if (best <= 0.0f) return 0;
+    float xs[2] = { 0.0f, 0.0f };
+    int32_t n = 0;
+    for (int32_t i = 0; i < c->cmd_n && n < 2; ++i) {
+        const velum_cmd_t *k = &c->cmds[i];
+        if (k->kind != VELUM_CMD_RECT) continue;
+        if (fabsf(k->w - best) > 0.5f || fabsf(k->h - best) > 0.5f) continue;
+        xs[n++] = k->x + k->w * 0.5f;
+    }
+    if (n != 2) return 0;
+    *out_x = xs[0] < xs[1] ? xs[0] : xs[1];
+    return 1;
+}
+
+/* The surface belongs to no schema row and is pushed by the host, so its only guard is the
+ * lifecycle: closed means no-op, open means overlay 3. */
+static void test_padtest_open_guard(void) {
+    velum_context_t *c = make_pad_ctx();
+    API()->set_schema(c, &g_schema);
+
+    API()->open_gamepad_test(c, g_now);
+    CHECK(c->overlay == 0 && API()->lifecycle(c) == VELUM_STATE_CLOSED,
+          "open_gamepad_test must be a no-op while the menu is closed");
+
+    API()->open(c, g_now);
+    advance_ms(c, 900);
+    API()->open_gamepad_test(c, g_now);
+    CHECK(c->overlay == 3, "open_gamepad_test must push overlay 3, got %d", c->overlay);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN, "the menu stays OPEN under the test");
+
+    /* A second call while it is already up is harmless, not a re-enter. */
+    API()->open_gamepad_test(c, g_now);
+    CHECK(c->overlay == 3, "re-pushing the test must keep it up");
+    API()->destroy(c);
+}
+
+/* Everything is displayed and nothing is routed: no button may move the root list, flip a value
+ * or close the menu, MENU included. */
+static void test_padtest_swallows_input(void) {
+    velum_context_t *c = open_padtest_ctx(VELUM_GAMEPAD_XBOX, 1);
+    int32_t page = c->page, item = c->item;
+    int32_t v0 = c->items[0].value.i, v2 = c->items[2].value.i;
+
+    const uint32_t all[] = {
+        VELUM_BTN_MENU, VELUM_BTN_UP, VELUM_BTN_DOWN, VELUM_BTN_LEFT, VELUM_BTN_RIGHT,
+        VELUM_BTN_A, VELUM_BTN_B, VELUM_BTN_X, VELUM_BTN_Y, VELUM_BTN_L1, VELUM_BTN_R1,
+        VELUM_BTN_L2, VELUM_BTN_R2, VELUM_BTN_L3, VELUM_BTN_R3, VELUM_BTN_SELECT
+    };
+    for (size_t i = 0; i < sizeof all / sizeof all[0]; ++i) {
+        pad(c, all[i]);
+        pad(c, 0);
+    }
+
+    CHECK(c->page == page && c->item == item,
+          "the test must not move the root focus (page %d item %d)", c->page, c->item);
+    CHECK(c->items[0].value.i == v0 && c->items[2].value.i == v2,
+          "the test must not change a row value");
+    CHECK(c->overlay == 3, "a button press must not leave the test surface");
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN,
+          "MENU must not close the menu from the test surface");
+    API()->destroy(c);
+}
+
+/* B is the only exit, and only when held: a short press does nothing, the bar tracks the hold,
+ * a release clears it, and the firing hold must not leak into the root list. */
+static void test_padtest_hold_exit(void) {
+    velum_context_t *c = open_padtest_ctx(VELUM_GAMEPAD_GENERIC, 1);
+    g_sfx_back = 0;
+
+    pad(c, VELUM_BTN_B);
+    advance_ms(c, 500);
+    CHECK(c->overlay == 3, "a 500 ms hold must not close the test");
+    CHECK(c->padtest_holding == 1, "the hold must be running");
+    CHECK(c->padtest_hold_frac > 0.3f && c->padtest_hold_frac < 0.7f,
+          "the bar must report partial progress, got %.3f", c->padtest_hold_frac);
+    CHECK(API()->want_frame(c, g_now) == 1, "a running hold must keep asking for frames");
+
+    pad(c, 0);
+    CHECK(c->padtest_holding == 0 && c->padtest_hold_frac == 0.0f,
+          "releasing B must clear the hold progress");
+    CHECK(c->overlay == 3, "a short hold must not close the test");
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN, "a short hold must keep the menu open");
+    CHECK(g_sfx_back == 0, "a short hold must make no sound, got %d", g_sfx_back);
+
+    pad(c, VELUM_BTN_B);
+    advance_ms(c, 1100);
+    CHECK(c->overlay == 0, "a full hold must pop the test surface, overlay=%d", c->overlay);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN,
+          "the menu must stay open after the test closes, lifecycle=%d",
+          (int)API()->lifecycle(c));
+    CHECK(g_sfx_back == 1, "the hold must fire exactly one BACK cue, got %d", g_sfx_back);
+
+    /* The release after the firing hold is not a second back press. */
+    pad(c, 0);
+    advance_ms(c, 200);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN,
+          "releasing B after the hold must not close the menu, lifecycle=%d",
+          (int)API()->lifecycle(c));
+    CHECK(c->overlay == 0, "the root list must own input again");
+    CHECK(g_sfx_back == 1, "the release must not fire another BACK cue, got %d", g_sfx_back);
+    API()->destroy(c);
+}
+
+/* Only two pointer targets exist: Close, and outside the panel. The diagram is a read-out, and a
+ * hit query must be pure. */
+static void test_padtest_pointer(void) {
+    velum_context_t *c = open_padtest_ctx(VELUM_GAMEPAD_PLAYSTATION, 1);
+
+    const velum_zone_t *z = find_zone(c, VELUM_SURFACE_PADTEST, VELUM_ZONE_PADTEST_CLOSE, -1, -1);
+    CHECK(z != NULL, "the test must register its Close button");
+    if (!z) { API()->destroy(c); return; }
+
+    int32_t page = c->page, item = c->item;
+    velum_hit_t h = velum_hit_test(c, zone_cx(z), z->y + z->h * 0.5f);
+    CHECK(h.surface == VELUM_SURFACE_PADTEST && h.part == VELUM_ZONE_PADTEST_CLOSE,
+          "a hit on Close must resolve to the test surface, got %d/%d", h.surface, h.part);
+    CHECK(c->page == page && c->item == item && c->overlay == 3,
+          "a hit query must not change page, focus or overlay");
+
+    g_sfx_back = 0;
+    pt_click(c, c->panel_x + c->panel_w * 0.5f, c->panel_y + c->panel_h * 0.5f);
+    CHECK(c->overlay == 3, "a tap inside the diagram must not leave the test");
+    CHECK(g_sfx_back == 0, "a tap inside the diagram must make no sound, got %d", g_sfx_back);
+
+    pt_click(c, zone_cx(z), z->y + z->h * 0.5f);
+    CHECK(c->overlay == 0, "the Close button must pop the test, overlay=%d", c->overlay);
+    CHECK(g_sfx_back == 1, "Close must fire one BACK cue, got %d", g_sfx_back);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN, "Close must keep the menu open");
+
+    /* An outside tap pops it too; the menu underneath does not close. */
+    advance_ms(c, 600);
+    API()->open_gamepad_test(c, g_now);
+    advance_ms(c, 900);
+    render_null(c, 1920, 1080);
+    g_sfx_back = 0;
+    pt_click(c, 4.0f, 4.0f);
+    CHECK(c->overlay == 0, "an outside tap must pop the test, overlay=%d", c->overlay);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN, "an outside tap must keep the menu open");
+    CHECK(g_sfx_back == 1, "an outside tap must fire one BACK cue, got %d", g_sfx_back);
+    API()->destroy(c);
+}
+
+/* The surface animates nothing, so a resting pad costs zero frames; a changed value, family or
+ * device name buys exactly one repaint. */
+static void test_padtest_idle_and_wake(void) {
+    velum_context_t *c = open_padtest_ctx(VELUM_GAMEPAD_XBOX, 1);
+    pad(c, 0);
+    advance_ms(c, 900);
+    CHECK(API()->want_frame(c, g_now) == 0, "a resting test surface must ask for zero frames");
+
+    velum_gamepad_t p;
+    VELUM_INIT_STRUCT(&p);
+    p.lx = 0.25f;
+    API()->submit_gamepad(c, &p, g_now);
+    CHECK(API()->want_frame(c, g_now) == 1, "a stick nudge must wake the surface");
+    CHECK(API()->want_frame(c, g_now) == 0, "one change is one repaint");
+
+    p.rt = 0.40f;
+    API()->submit_gamepad(c, &p, g_now);
+    CHECK(API()->want_frame(c, g_now) == 1, "a trigger pull must wake the surface");
+    CHECK(API()->want_frame(c, g_now) == 0, "one change is one repaint");
+
+    API()->set_gamepad_type(c, VELUM_GAMEPAD_PLAYSTATION);
+    CHECK(API()->want_frame(c, g_now) == 1, "a family change must repaint the surface");
+    CHECK(API()->want_frame(c, g_now) == 0, "one change is one repaint");
+
+    API()->set_gamepad_name(c, "DualSense Wireless Controller");
+    CHECK(API()->want_frame(c, g_now) == 1, "a device-name change must repaint the surface");
+    CHECK(API()->want_frame(c, g_now) == 0, "one change is one repaint");
+    API()->set_gamepad_name(c, "DualSense Wireless Controller");
+    CHECK(API()->want_frame(c, g_now) == 0, "an identical name must not repaint");
+
+    /* And a changed button still wakes it. A *held* button deliberately keeps the repeat clock
+     * alive, so the release is the frame that settles back to zero. */
+    p.buttons = VELUM_BTN_A;
+    API()->submit_gamepad(c, &p, g_now);
+    CHECK(API()->want_frame(c, g_now) == 1, "a button press must wake the surface");
+    p.buttons = 0;
+    API()->submit_gamepad(c, &p, g_now);
+    CHECK(API()->want_frame(c, g_now) == 1, "the release is one more change");
+    CHECK(API()->want_frame(c, g_now) == 0, "one change is one repaint");
+    API()->destroy(c);
+}
+
+/* Every family lays out inside the safe rect, at 1080p and on a cramped phone viewport, and the
+ * printed glyphs and the stick column follow the family. */
+static void test_padtest_families_and_bounds(void) {
+    const velum_gamepad_type_t fam[4] = { VELUM_GAMEPAD_GENERIC, VELUM_GAMEPAD_XBOX,
+                                          VELUM_GAMEPAD_PLAYSTATION, VELUM_GAMEPAD_SWITCH };
+    const uint32_t dims[2][2] = { { 1920u, 1080u }, { 480u, 800u } };
+    for (int d = 0; d < 2; ++d) {
+        for (int k = 0; k < 4; ++k) {
+            velum_context_t *c = make_pad_ctx();
+            API()->set_schema(c, &g_schema);
+            API()->set_gamepad_type(c, fam[k]);
+            API()->open(c, g_now);
+            advance_ms(c, 900);
+            API()->open_gamepad_test(c, g_now);
+            advance_ms(c, 900);
+            render_null(c, dims[d][0], dims[d][1]);
+            float w = (float)dims[d][0], ht = (float)dims[d][1];
+            CHECK(c->panel_w > 0.0f && c->panel_h > 0.0f,
+                  "family %d at %ux%u must lay out a panel", (int)fam[k], dims[d][0], dims[d][1]);
+            CHECK(c->panel_x >= c->ins_l - 0.5f && c->panel_y >= c->ins_t - 0.5f &&
+                  c->panel_x + c->panel_w <= w - c->ins_r + 0.5f &&
+                  c->panel_y + c->panel_h <= ht - c->ins_b + 0.5f,
+                  "family %d at %ux%u must stay inside the safe rect (%.1f,%.1f %.1fx%.1f)",
+                  (int)fam[k], dims[d][0], dims[d][1], c->panel_x, c->panel_y,
+                  c->panel_w, c->panel_h);
+            API()->destroy(c);
+        }
+    }
+
+    /* The face cluster prints the family's own glyphs; the bottom one is confirm. */
+    static const struct { velum_gamepad_type_t t; const char *bottom; const char *left; } k_face[3] = {
+        { VELUM_GAMEPAD_PLAYSTATION, "\xE2\x9C\x95", "\xE2\x96\xA1" },  /* ✕  □ */
+        { VELUM_GAMEPAD_SWITCH,      "B",            "Y" },
+        { VELUM_GAMEPAD_XBOX,        "A",            "X" }
+    };
+    for (int k = 0; k < 3; ++k) {
+        velum_context_t *c = open_padtest_ctx(k_face[k].t, 1);
+        CHECK(find_text_cmd(c, k_face[k].bottom, 2) != NULL,
+              "family %d must print its confirm glyph", (int)k_face[k].t);
+        CHECK(find_text_cmd(c, k_face[k].left, 2) != NULL,
+              "family %d must print its left face glyph", (int)k_face[k].t);
+        API()->destroy(c);
+    }
+
+    /* PlayStation mirrors the layout: the left stick moves to the other column and the D-pad takes
+     * its place, while the right stick and face cluster never move. */
+    velum_context_t *xb = open_padtest_ctx(VELUM_GAMEPAD_XBOX, 1);
+    velum_context_t *ps = open_padtest_ctx(VELUM_GAMEPAD_PLAYSTATION, 1);
+    float xb_lx = 0.0f, ps_lx = 0.0f;
+    int32_t ok_xb = stick_well_x(xb, &xb_lx);
+    int32_t ok_ps = stick_well_x(ps, &ps_lx);
+    CHECK(ok_xb && ok_ps, "both families must draw two stick wells (xbox=%d ps=%d)", ok_xb, ok_ps);
+    if (ok_xb && ok_ps)
+        CHECK(ps_lx > xb_lx + 20.0f,
+              "the PS left stick must sit right of the Xbox one (%.1f vs %.1f)", ps_lx, xb_lx);
+    API()->destroy(xb);
+    API()->destroy(ps);
+}
+
+/* An older host declares a shorter velum_gamepad_t: the appended trigger fields must read as
+ * released instead of as whatever follows its struct in memory. */
+static void test_padtest_old_gamepad_struct(void) {
+    velum_context_t *c = open_padtest_ctx(VELUM_GAMEPAD_GENERIC, 1);
+
+    struct old_pad {
+        uint32_t struct_size;
+        uint32_t buttons;
+        float lx, ly, rx, ry;
+        float garbage_lt, garbage_rt;
+    } old;
+    memset(&old, 0, sizeof old);
+    old.struct_size = (uint32_t)offsetof(velum_gamepad_t, lt);
+    old.buttons = VELUM_BTN_A;
+    old.lx = 0.5f;
+    old.garbage_lt = 99.0f;   /* past the declared end: must never be read */
+    old.garbage_rt = 99.0f;
+
+    API()->submit_gamepad(c, (const velum_gamepad_t *)&old, g_now);
+    (void)API()->want_frame(c, g_now);
+    CHECK(c->pad_live.lt == 0.0f && c->pad_live.rt == 0.0f,
+          "an old pad struct must read its triggers as released, got %.2f/%.2f",
+          c->pad_live.lt, c->pad_live.rt);
+    CHECK(c->pad_live.lx > 0.4f && c->pad_live.lx < 0.6f,
+          "an old pad struct still carries its sticks, got %.2f", c->pad_live.lx);
+    render_null(c, 1920, 1080);   /* the layout must not read the garbage either */
+    CHECK(c->overlay == 3, "an old pad struct must not break the test surface");
+    API()->destroy(c);
+}
+
 static void test_dlopen(void) {
     void *h = dlopen("build/libvelum.dylib", RTLD_NOW | RTLD_LOCAL);
     if (!h) {
@@ -2891,6 +3211,8 @@ static void test_dlopen(void) {
             CHECK(api->create && api->render && api->want_frame, "the table must be populated");
             CHECK(api->set_gamepad_type && api->set_strings,
                   "the appended chrome setters must be populated");
+            CHECK(api->open_gamepad_test && api->set_gamepad_name,
+                  "the appended controller-test entry points must be populated");
         }
         CHECK(get(VELUM_API_VERSION + 7) == NULL, "an unknown version must return NULL");
     }
@@ -3520,6 +3842,13 @@ int main(void) {
     test_gamepad_type_preserves_state();
     test_gamepad_strings_priority();
     test_gamepad_type_keeps_semantics();
+    test_padtest_open_guard();
+    test_padtest_swallows_input();
+    test_padtest_hold_exit();
+    test_padtest_pointer();
+    test_padtest_idle_and_wake();
+    test_padtest_families_and_bounds();
+    test_padtest_old_gamepad_struct();
     test_dlopen();
 
     printf("%d checks, %d failed\n", g_checks, g_fail);

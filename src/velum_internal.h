@@ -12,6 +12,7 @@
 #define VELUM_MAX_CMDS 2048
 #define VELUM_MAX_PTR_EVENTS 64
 #define VELUM_TOAST_MAX 192
+#define VELUM_PAD_NAME_MAX 64
 #define VELUM_MAX_ROWS 96
 #define VELUM_MAX_ZONES 1024
 #define VELUM_PARAGRAPH_MAX_LINES 3   /* a confirm body is clamped to this many lines (§11) */
@@ -76,6 +77,10 @@ typedef enum velum_string_kind_t {
     VELUM_STR_RESET_TOAST,
     VELUM_STR_COUNTER_FMT,
     VELUM_STR_HINT_PAGE,
+    VELUM_STR_PADTEST_TITLE,
+    VELUM_STR_PADTEST_CLOSE,
+    VELUM_STR_PADTEST_HOLD_EXIT,
+    VELUM_STR_PADTEST_HINT,
     VELUM_STR_COUNT
 } velum_string_kind_t;
 
@@ -98,7 +103,8 @@ typedef enum velum_surface_t {
     VELUM_SURFACE_NONE = 0,
     VELUM_SURFACE_ROOT = 1,
     VELUM_SURFACE_OVERLAY = 2,
-    VELUM_SURFACE_MODAL = 3
+    VELUM_SURFACE_MODAL = 3,
+    VELUM_SURFACE_PADTEST = 4
 } velum_surface_t;
 
 typedef enum velum_zone_part_t {
@@ -116,7 +122,8 @@ typedef enum velum_zone_part_t {
     VELUM_ZONE_OVERLAY_ROW,
     VELUM_ZONE_PAGER_PREV,
     VELUM_ZONE_PAGER_NEXT,
-    VELUM_ZONE_MODAL_BUTTON
+    VELUM_ZONE_MODAL_BUTTON,
+    VELUM_ZONE_PADTEST_CLOSE
 } velum_zone_part_t;
 
 typedef struct velum_zone_t {
@@ -285,6 +292,17 @@ struct velum_context_t {
     int32_t toast_error;
     int64_t toast_until_ns;
     velum_spring_t toast_y;
+
+    /* The controller test (overlay == 3) is a read-only surface: it belongs to no schema item
+     * and holds no selection. `pad_live` is the last submitted pad, so it can be compared to
+     * wake a frame and is also what the surface draws. `padtest_holding` runs the hold-to-exit
+     * timer whose progress `padtest_hold_frac` reports to the layout. */
+    char gamepad_name[VELUM_PAD_NAME_MAX];
+    velum_gamepad_t pad_live;
+    int32_t padtest_dirty;
+    int32_t padtest_holding;
+    int64_t padtest_hold_start_ns;
+    float padtest_hold_frac;
 
     uint32_t last_w, last_h;
     float last_dpi;

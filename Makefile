@@ -130,6 +130,12 @@ snapshot: $(PREVIEW)
 		--preset drawer --theme obsidian --lang zh --type switch --srgb 1 --size 2400x1080
 	$(PREVIEW) --headless --out $(SNAPDIR)/28_ps_hint_zh.png \
 		--preset drawer --theme obsidian --lang zh --type playstation --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/29_padtest_xbox_en.png \
+		--preset drawer --theme obsidian --lang en --type xbox --pad-test --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/30_padtest_ps_zh.png \
+		--preset drawer --theme obsidian --lang zh --type playstation --pad-test --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/31_padtest_switch_card_en.png \
+		--preset card --theme slate --lang en --type switch --pad-test --pad-test-hold --srgb 1 --size 2560x1600
 
 preview: $(PREVIEW)
 	$(PREVIEW)

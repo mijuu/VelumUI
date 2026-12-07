@@ -228,6 +228,7 @@ typedef struct {
     int stepper_last;
     int long_segmented;
     int edge;
+    int rail_action;        /* set a quit rail action (power icon at the rail's foot) */
     const char *case_name;
     int toast;
     int long_labels;
@@ -550,7 +551,7 @@ static void run_cheats_scene(const velum_api_t *api, velum_context_t *ui, int64_
 static const char *const k_cases[] = {
     "paged-mid", "paged-last", "autopage-first", "autopage-last",
     "long-value", "long-overlay", "long-ticker", "long-value-ticker", "long-seg", "single",
-    "disabled", "long-label", "long-confirm"
+    "disabled", "long-label", "long-confirm", "rail-focus"
 };
 
 static int case_known(const char *name) {
@@ -558,6 +559,19 @@ static int case_known(const char *name) {
     for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; ++i)
         if (strcmp(name, k_cases[i]) == 0) return 1;
     return 0;
+}
+
+/* The rail action the previewer offers: one quit entry, destructive, with its confirmation. */
+static void apply_rail_action(const velum_api_t *api, velum_context_t *ui, int zh) {
+    velum_rail_action_t ra;
+    VELUM_INIT_STRUCT(&ra);
+    ra.id = "quit";
+    ra.label = zh ? "退出游戏" : "Quit Game";
+    ra.confirm_title = zh ? "退出游戏？" : "Quit the game?";
+    ra.confirm_body = zh ? "未保存的进度会丢失。" : "Unsaved progress is lost.";
+    ra.destructive = 1;
+    ra.icon = VELUM_RAIL_ICON_POWER;
+    api->set_rail_action(ui, &ra);
 }
 
 /* Puts an existing context into one of the named edge scenarios. Shared by the headless
@@ -569,6 +583,11 @@ static void run_case(const velum_api_t *api, velum_context_t *ui, int64_t *now,
     int32_t val = 0;
     int row = 0;
     int open = 0;
+    if (!strcmp(cn, "rail-focus")) {
+        press_n(api, ui, now, VELUM_BTN_DOWN, 5);   /* page 0 holds five rows: the fifth Down is the rail action (the next would wrap) */
+        settle_frames(api, ui, now, 75);
+        return;
+    }
     if (!strcmp(cn, "paged-mid")) {
         id = "edge_paged"; val = 4; row = 0; open = 1;
     } else if (!strcmp(cn, "paged-last")) {
@@ -668,6 +687,7 @@ static int run_headless(const opts_t *o) {
         }
         apply_chrome(api, ui, o->zh, o->long_labels, label_type);
         api->set_schema(ui, &velum_scenario_schema);
+        if (o->rail_action) apply_rail_action(api, ui, o->zh);
         /* Only touch the anchor when the command line asked for one, so the default snapshots
          * exercise the library's own TOP_CENTER default with no host intervention. */
         if (o->toast_anchor) {
@@ -920,6 +940,7 @@ static NSTimer *g_timer = NULL;    /* fallback only when CVDisplayLink is unavai
 static int g_quit_after_close = 0;
 static int g_shutting_down = 0;
 static const char *g_case = NULL;   /* interactive: scenario to apply after open */
+static int g_rail_action_opt;       /* interactive: the quit rail action is shown */
 
 /* Real time base: g_epoch_ns at g_epoch_host (mach absolute). The case runner anchors the epoch
  * after its synthetic setup, so the first display-linked frame continues the same timeline. */
@@ -1493,6 +1514,7 @@ static void pad_poll(void) {
     g_api = velum_get_api(VELUM_API_VERSION);
     g_ui = g_api->create(&cfg);
     g_api->set_schema(g_ui, &velum_scenario_schema);
+    if (g_rail_action_opt) apply_rail_action(g_api, g_ui, velum_scenario_zh);
     g_api->set_on_change(g_ui, preview_on_change);
     apply_interactive_chrome();
     g_api->set_toast_anchor(g_ui, g_toast_anchor);
@@ -1665,6 +1687,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--stepper-last")) o.stepper_last = 1;
         else if (!strcmp(argv[i], "--long-segmented")) o.long_segmented = 1;
         else if (!strcmp(argv[i], "--edge")) o.edge = 1;
+        else if (!strcmp(argv[i], "--rail-action")) o.rail_action = 1;
         else if (!strcmp(argv[i], "--case") && i + 1 < argc) {
             o.case_name = argv[++i];
             o.edge = 1;
@@ -1747,6 +1770,7 @@ int main(int argc, char **argv) {
 
     @autoreleasepool {
         g_case = o.case_name;
+        g_rail_action_opt = o.rail_action;
         velum_scenario_edge = (o.edge || o.case_name != NULL) ? 1 : 0;
         velum_scenario_zh = o.zh;
         g_theme_idx = theme_idx_from_name(o.theme);

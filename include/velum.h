@@ -316,6 +316,25 @@ typedef struct velum_schema_t {
     uint32_t page_count;
 } velum_schema_t;
 
+/* The category rail's top-level action (appended: hosts must recompile): a round icon button at
+ * the foot of the rail, apart from the categories, that opens the confirmation modal and reports
+ * its id to on_action. Most hosts want exactly one (quit the game). The icon is drawn from theme
+ * primitives, so no font or asset is involved; the label is drawn under the button while it has
+ * focus. The button joins the gamepad focus order after the page's last row. */
+typedef enum velum_rail_icon_t {
+    VELUM_RAIL_ICON_POWER = 0
+} velum_rail_icon_t;
+
+typedef struct velum_rail_action_t {
+    uint32_t struct_size;
+    const char *id;            /* reported to on_action once the confirmation is accepted */
+    const char *label;         /* drawn under the button while it has focus */
+    const char *confirm_title; /* NULL: the chrome's confirmation title */
+    const char *confirm_body;  /* NULL: no body */
+    int32_t destructive;       /* the confirmation opens on Cancel and tints its confirm button */
+    velum_rail_icon_t icon;
+} velum_rail_action_t;
+
 /* ---------------------------------------------------------------------------------------------
  * Input
  * ------------------------------------------------------------------------------------------- */
@@ -652,6 +671,10 @@ typedef struct velum_api_t {
      * next frame without losing their dwell, their order or their fade; nothing else about the
      * menu changes. Call from the render thread, like set_theme. */
     void (*set_toast_anchor)(velum_context_t *ctx, velum_toast_anchor_t anchor);
+
+    /* The category rail's top-level action (appended: hosts must recompile). NULL removes it and
+     * returns focus to the rows. Call from the render thread, like set_theme. */
+    void (*set_rail_action)(velum_context_t *ctx, const velum_rail_action_t *action);
 } velum_api_t;
 
 /* The only exported symbol needed for dlopen use. Returns NULL for an unknown version. */

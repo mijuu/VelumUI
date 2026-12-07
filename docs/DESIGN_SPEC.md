@@ -108,6 +108,17 @@ one is a bug, not a style opinion.
    channel has its own springs and its own dwell clock; it survives `velum_request_close()` and
    keeps asking for frames until the last pill has faded. See §8.
 
+16. **The rail action is chrome, not a page.** A host's `set_rail_action` puts one round icon
+    button at the foot of the category rail, separated from the categories by a gap and a
+    hairline. It is the root focus order's last stop (`Down` past the last row; `Up` returns,
+    `Down` there wraps to the first row), a tap target of its own, and it **always** opens the
+    confirmation surface before reporting its id: one step away, and still impossible to
+    mis-fire. Its `0..1` focus spring drives the emphasis; the icon is built from rects (a ring
+    and a stem for `POWER`), never a font glyph or an image asset, and its label is drawn where
+    the layout leaves room (beside the button on the narrow drawer rail, under it in the card's
+    wider column) and only while it has focus. It takes no place in a page, registers no row and
+    changes no value, so the widget set stays closed at seven.
+
 ## 1. Scale and grid
 
 ```
@@ -426,6 +437,8 @@ blur still runs once per `backdrop_revision`.
 
 - Drawer is inset `24 dp` from the top/left/bottom safe insets; width `440 dp`.
 - Category rail: `56 dp`, pill indicator `3 dp` wide, accent colored, spring-followed.
+- Rail action: a `button_h` round icon button at the rail's foot, a `hairline` a `row_gap` above
+  it; while focused its label sits beside the button, inside the footer the rows leave free.
 - Rows: `56 dp` tall, `8 dp` vertical gap, focus pill fills the row.
 - Button hint bar: bottom, `type_caption`, `text_secondary` for the whole line, glyphs included.
   There is no separate glyph layer and no accent emphasis in the hint bar.
@@ -445,6 +458,8 @@ blur still runs once per `backdrop_revision`.
 
 - Card `760 x 480 dp`, centered, clamped to the safe area minus `24 dp`.
 - Sidebar `200 dp`; selected entry gets `surface_raised` + `accent` left bar `3 dp`.
+- Rail action: the same round button under the categories, above a `hairline`; its label sits
+  under it, centered, and the column reserves its line.
 - Content scrolls under a `24 dp` fade mask at top and bottom.
 
 ### Row chrome (both presets)
@@ -683,7 +698,8 @@ same target activates, a drag or a target mismatch cancels. Hover is not impleme
 
 | Input | Effect |
 |---|---|
-| `Up` / `Down` | move focus to previous/next **visible** item, with repeat |
+| `Up` / `Down` | move focus to previous/next **visible** item, with repeat. `Down` past the last item focuses the rail action when the host set one (§0.16); `Up` there returns to the last item and `Down` wraps to the first |
+| `A` (rail action focused) | open its confirmation; every other control but `B` (which keeps its meaning above) is inert while it holds focus |
 | `Left` / `Right` | adjust the focused item (`SWITCH` toggles, `SEGMENTED`/`DROPDOWN` step, `SLIDER` steps by `step_f`, `PAGED_LIST` pages) |
 | `A` | `ROW` with confirm → push modal; `ROW` without → fire action; `DROPDOWN`/`PAGED_LIST` → push overlay; a `SEGMENTED` row drawn as a stepper → push overlay; a full pill strip → no-op |
 | `B` | at root → request close; with a non-root page → no-op (there is no page stack in v1) |
@@ -737,6 +753,9 @@ the hint says `← / →`, while `L2`/`R2` keep working as an alternative. A sel
 than its column dwells and then scrolls (§6); changing selection or page restarts the dwell.
 
 ### `CONFIRM_MODAL` (pushed)
+
+Opened by a `ROW`, by an `ACTION_BAR` button, or by the rail action (§0.16); the title, the body,
+the destructive flag and the id come from whichever opened it.
 
 | Input | Effect |
 |---|---|
@@ -918,6 +937,7 @@ Root UP activation:
 | stepper value / list opener | open the overlay on the current value |
 | slider track / knob | nothing (DOWN/MOVE already set the value) |
 | action button | select it on DOWN, fire it on UP; a disabled button records but never fires |
+| rail action | open its confirmation; the zone is the button plus its platform touch minimum |
 | detail cue (`i` / `[Y] Details`) | focus the row, then open the info modal, **even when the row is disabled** |
 
 Every widget in the table has its own control column, so its label is a focus target and nothing

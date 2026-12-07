@@ -531,6 +531,10 @@ void velum_open(velum_context_t *c, int64_t now_ns) {
     c->overlay_closing_item = -1;
     c->overlay_action_idx = -1;
     c->overlay_closing_action_idx = -1;
+    c->overlay_closing_rail = 0;
+    c->rail_confirm = 0;
+    c->rail_focus = 0;
+    velum_spring_snap(&c->rail_anim, 0.0f);
     c->info.from_row = 0;
     c->prev_btn = 0;
     c->repeat_count = 0;
@@ -563,7 +567,12 @@ void velum_request_close(velum_context_t *c, int64_t now_ns) {
     c->overlay_closing_item = -1;
     c->overlay_action_idx = -1;
     c->overlay_closing_action_idx = -1;
+    c->overlay_closing_rail = 0;
+    c->rail_confirm = 0;
+    c->rail_focus = 0;
+    velum_spring_snap(&c->rail_anim, 0.0f);
     c->info.from_row = 0;
+    c->rail_focus = 0;
     velum_scroll_gesture_end(c);
     c->ticker_pending = 0;
     c->ticker_active = 0;
@@ -611,6 +620,7 @@ int32_t velum_want_frame(velum_context_t *c, int64_t now_ns) {
     if (ops && ops->want_frame && ops->want_frame(c, now_ns)) return 1;
     if (!velum_spring_rest(&c->focus_y) || !velum_spring_rest(&c->focus_h)) return 1;
     if (!velum_spring_rest(&c->tab_anim) || !velum_spring_rest(&c->page_anim)) return 1;
+    if (!velum_spring_rest(&c->rail_anim)) return 1;
     if (!velum_spring_rest(&c->overlay_anim) || !velum_spring_rest(&c->overlay_sel_anim) ||
         !velum_spring_rest(&c->overlay_page_anim)) return 1;
     for (uint32_t i = 0; c->item_springs && i < c->item_total; ++i)
@@ -711,6 +721,7 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
     velum_spring_step(&c->focus_y, dt);
     velum_spring_step(&c->focus_h, dt);
     velum_spring_step(&c->tab_anim, dt);
+    velum_spring_step(&c->rail_anim, dt);
     velum_spring_step(&c->page_anim, dt);
     velum_spring_step(&c->overlay_anim, dt);
     velum_spring_step(&c->overlay_sel_anim, dt);
@@ -884,6 +895,7 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
     velum_spring_init(&c->info.scroll, c->theme.omega_scroll, c->theme.zeta_scroll, 0.0f);
     velum_toast_init(c);
     velum_spring_init_unit(&c->tab_anim, c->theme.omega_focus, c->theme.zeta_focus, 0.0f);
+    velum_spring_init_unit(&c->rail_anim, c->theme.omega_focus, c->theme.zeta_focus, 0.0f);
     velum_spring_init_unit(&c->page_anim, c->theme.omega_focus, c->theme.zeta_focus, 1.0f);
     velum_spring_init_unit(&c->overlay_anim, c->theme.omega_modal, c->theme.zeta_modal, 0.0f);
     velum_spring_init_unit(&c->overlay_sel_anim, c->theme.omega_focus, c->theme.zeta_focus,
@@ -934,6 +946,7 @@ static void ctx_destroy(velum_context_t *c) {
     velum_schema_free(c);
     free(c->title);
     free(c->subtitle);
+    free(c->rail_id); free(c->rail_label); free(c->rail_confirm_title); free(c->rail_confirm_body);
     free(c->font_path);
     free(c->plan_buf);
     velum_info_free(c);
@@ -1031,6 +1044,29 @@ void velum_set_gamepad_name(velum_context_t *c, const char *name) {
 
 /* Per-field: an old host keeps every string it did provide and falls back per field for the
  * rest, instead of losing its whole chrome. */
+void velum_set_rail_action(velum_context_t *c, const velum_rail_action_t *a) {
+    if (!c) return;
+    free(c->rail_id); free(c->rail_label); free(c->rail_confirm_title); free(c->rail_confirm_body);
+    c->rail_id = c->rail_label = c->rail_confirm_title = c->rail_confirm_body = NULL;
+    c->rail_set = c->rail_destructive = c->rail_icon = 0;
+    if (a && a->id && *a->id) {
+        velum_rail_action_t d;
+        velum_copy_struct(&d, sizeof d, a, a->struct_size);
+        c->rail_id = velum_dup_str(d.id);
+        c->rail_label = velum_dup_str(d.label);
+        c->rail_confirm_title = velum_dup_str(d.confirm_title);
+        c->rail_confirm_body = velum_dup_str(d.confirm_body);
+        c->rail_destructive = d.destructive != 0;
+        c->rail_icon = (int32_t)d.icon;
+        c->rail_set = c->rail_id != NULL;
+    }
+    if (!c->rail_set && c->rail_focus) {
+        c->rail_focus = 0;
+        velum_spring_set(&c->rail_anim, 0.0f);
+    }
+    c->chrome_dirty = 1;
+}
+
 void velum_set_strings(velum_context_t *c, const velum_strings_t *strings) {
     if (!c) return;
     velum_copy_strings(&c->cfg.strings, strings, 0);
@@ -1067,7 +1103,8 @@ static const velum_api_t g_api = {
     velum_set_item_state,
     velum_open_info_modal,
     velum_post_toast_ex,
-    velum_set_toast_anchor
+    velum_set_toast_anchor,
+    velum_set_rail_action
 };
 
 VELUM_EXPORT const velum_api_t *velum_get_api(uint32_t version) {

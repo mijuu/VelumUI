@@ -90,6 +90,25 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
 
     if (up || down) {
         int32_t n = velum_page_visible_focusable(c, (uint32_t)c->page);
+        /* The rail action is the root focus order's last stop: Down past the last row reaches
+         * it, Up returns to that row, and Down from it wraps to the first. */
+        if (c->rail_set) {
+            if (!c->rail_focus && down && (n <= 0 || c->item >= n - 1)) {
+                c->rail_focus = 1;
+                velum_spring_set(&c->rail_anim, 1.0f);
+                velum_sfx(c, VELUM_SFX_MOVE);
+                return;
+            }
+            if (c->rail_focus) {
+                c->rail_focus = 0;
+                velum_spring_set(&c->rail_anim, 0.0f);
+                c->item = up ? (n > 0 ? n - 1 : 0) : 0;
+                velum_sync_focus_spring(c, 0);
+                velum_row_ticker_reset(c);
+                velum_sfx(c, VELUM_SFX_MOVE);
+                return;
+            }
+        }
         int32_t v = c->item + (down ? 1 : -1);
         if (v < 0) v = 0;
         if (v >= n) v = n - 1;
@@ -100,6 +119,16 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
             velum_sfx(c, VELUM_SFX_MOVE);
         }
         return;
+    }
+
+    /* With the rail action focused, A opens its confirmation and every other control but Back
+     * (which keeps its root meaning further below) is swallowed: the rows behind are not live. */
+    if (c->rail_focus) {
+        if (a) {
+            velum_open_rail_confirm(c);
+            return;
+        }
+        if (!b) return;
     }
 
     velum_item_t *it = (velum_item_t *)velum_focused_item(c);
@@ -245,6 +274,10 @@ static void pointer_activate(velum_context_t *c, const velum_press_t *pr) {
                 velum_switch_page(c, pr->index, pr->index > c->page ? 1 : -1);
                 velum_sfx(c, VELUM_SFX_MOVE);
             }
+            return;
+        }
+        if (pr->part == VELUM_ZONE_RAIL_ACTION) {
+            velum_open_rail_confirm(c);
             return;
         }
         velum_item_t *it = velum_item_at(c, pr->item);

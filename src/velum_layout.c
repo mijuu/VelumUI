@@ -280,8 +280,8 @@ static void draw_focus_pill(velum_context_t *c, const velum_layout_t *L,
     /* The pill is the root's, so it is not drawn while a surface is on top. The one exception is
      * the info modal opened from a row: it keeps the source row's pill visible but muted, so the
      * pair reads as one gesture and the row is not orphaned behind a dimmed frame. */
-    int32_t pill_visible = (c->overlay == VELUM_OVERLAY_NONE) ||
-                           (c->overlay == VELUM_OVERLAY_INFO && c->info.from_row);
+    int32_t pill_visible = (c->overlay == VELUM_OVERLAY_NONE || (c->overlay == VELUM_OVERLAY_INFO && c->info.from_row))
+                           && !c->rail_focus;
     if (pill_visible && n > 0) {
         /* A page, schema or visibility change moves the rows under the pill; keep the target in
          * sync so the spring follows the row it should be on. The first frame after such a swap
@@ -743,6 +743,60 @@ static void layout_page_body(velum_context_t *c, velum_layout_t *L, const velum_
     draw_scrollbar(c, L, t, total_h);
 }
 
+/* The rail action: a round icon button at the foot of the category column, apart from the
+ * categories, with its label under it while it has focus. Chrome, not a row: it is drawn here,
+ * registers its own hit zone, and takes no place in a page. The icon is built from rects (a ring
+ * and a stem for the power symbol), so no font glyph or image asset is needed. */
+static void draw_rail_action(velum_context_t *c, const velum_theme_t *t, float s,
+                             float x, float w, float bottom, float label_right) {
+    if (!c->rail_set) return;
+    float pad = t->pad_x * s, gap = t->row_gap * s;
+    float label_h = t->line_caption * s;
+    float d = t->button_h * s;
+    if (d > w - pad * 0.4f) d = w - pad * 0.4f;
+    if (d <= 0.0f) return;
+    float bx = x + (w - d) * 0.5f;
+    /* A label under the button needs a line reserved for it (the card's wide column); a narrow
+     * rail puts the label beside the button instead, inside the footer the content leaves free. */
+    float by = bottom - (label_right > 0.0f ? 0.0f : label_h + gap * 0.6f) - d;
+    velum_rect_fill(c, x + pad * 0.35f, by - gap, w - pad * 0.7f, 1.0f * s, 0.5f * s, t->hairline);
+    float f = velum_clampf(c->rail_anim.x, 0.0f, 1.0f);
+
+    velum_cmd_t *k = velum_cmd_push(c, VELUM_CMD_RECT);
+    if (k) {
+        k->x = bx; k->y = by; k->w = d; k->h = d;
+        k->radius = d * 0.5f;
+        k->fill = velum_color_mix(&t->surface_sunken, &t->accent_soft, f);
+        k->fill2 = k->fill;
+        velum_border(k, velum_color_mix(&t->hairline_strong, &t->accent, f), t->glow_width * s);
+    }
+    velum_color_t ink = velum_color_mix(&t->text_secondary, &t->accent, f);
+    float icx = bx + d * 0.5f, icy = by + d * 0.5f;
+    float is = d * 0.42f, sw = t->glow_width * s;
+    velum_cmd_t *r = velum_cmd_push(c, VELUM_CMD_RECT);
+    if (r) {
+        r->x = icx - is * 0.5f; r->y = icy - is * 0.5f; r->w = is; r->h = is;
+        r->radius = is * 0.5f;
+        r->fill = (velum_color_t){ 0.0f, 0.0f, 0.0f, 0.0f };
+        r->fill2 = r->fill;
+        velum_border(r, ink, sw);
+    }
+    velum_rect_fill(c, icx - sw * 0.5f, icy - is * 0.62f, sw, is * 0.58f, sw * 0.5f, ink);
+    if (f > 0.01f && c->rail_label && *c->rail_label) {
+        float lx = bx + d + gap * 0.5f, lw = label_right - lx;
+        if (label_right > bx + d && lw > 0.0f)
+            velum_text(c, lx, by + (d - label_h) * 0.5f, lw, c->rail_label, 2,
+                       velum_color_mul_a(&ink, f), 0);
+        else
+            velum_text(c, x, by + d + gap * 0.3f, w, c->rail_label, 2,
+                       velum_color_mul_a(&ink, f), 1);
+    }
+
+    float zh = d > VELUM_TOUCH_MIN_DP * s ? d : VELUM_TOUCH_MIN_DP * s;
+    velum_zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_RAIL_ACTION, -1, 0, 0,
+                   bx, by + (d - zh) * 0.5f, d, zh, VELUM_ZONE_PRIO_ROW);
+}
+
 static void layout_drawer(velum_context_t *c, velum_layout_t *L, const velum_theme_t *t,
                           float open_t) {
     float s = L->s;
@@ -801,6 +855,8 @@ static void layout_drawer(velum_context_t *c, velum_layout_t *L, const velum_the
                        c->tabs[c->tab_n].w, tab_zh, VELUM_ZONE_PRIO_ROW);
         c->tab_n++;
     }
+    draw_rail_action(c, t, s, L->x + 2.0f * s, rail - 4.0f * s, L->y + L->h - pad * 0.9f,
+                     c->rail_set ? L->x + L->w - pad * 0.7f : 0.0f);
 
     L->content_x = L->x + rail;
     L->content_w = L->x + L->w - pad * 0.7f - L->content_x;
@@ -832,6 +888,7 @@ static void layout_drawer(velum_context_t *c, velum_layout_t *L, const velum_the
 
     L->content_y = page_title_y + t->type_caption * s * 2.1f;
     L->content_h = L->y + L->h - pad * 0.9f - L->content_y;
+    if (c->rail_set) L->content_h -= (t->line_caption + t->row_gap * 0.4f) * s;   // (the rail action's label line)
     if (L->content_h < 0.0f) L->content_h = 0.0f;
 
     layout_page_body(c, L, t, page_dy, page_a);
@@ -907,6 +964,7 @@ static void layout_card(velum_context_t *c, velum_layout_t *L, const velum_theme
                        c->tabs[c->tab_n].w, tab_zh, VELUM_ZONE_PRIO_ROW);
         c->tab_n++;
     }
+    draw_rail_action(c, t, s, sx - pad * 0.3f, side_w - pad * 0.2f, L->y + L->h - pad * 0.9f, 0.0f);
 
     float div_x = L->x + side_w + pad * 0.45f;
     velum_rect_fill(c, div_x, sy, 1.0f * s, L->h - pad * 1.6f, 0.5f * s, t->hairline);

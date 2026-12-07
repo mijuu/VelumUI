@@ -222,6 +222,10 @@ snapshot: $(PREVIEW)
 		--preset card --theme gunmetal --lang en --srgb 1 --size 1920x1080
 	$(PREVIEW) --headless --out $(SNAPDIR)/45_phosphor_drawer_en.png \
 		--preset drawer --theme phosphor --lang en --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/46_rail_action_card_zh.png \
+		--preset card --theme obsidian --lang zh --rail-action --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --out $(SNAPDIR)/47_rail_action_focus_drawer_en.png \
+		--preset drawer --theme slate --lang en --rail-action --case rail-focus --srgb 1 --size 2400x1080
 
 # The same scenarios, recorded by the Vulkan backend through MoltenVK. The flags are identical to
 # `snapshot` above, plus --backend vulkan, so a pixel diff measures the two renderers and nothing
@@ -262,6 +266,10 @@ snapshot-vk: $(PREVIEW)
 		--preset drawer --theme parchment --lang zh --srgb 1 --size 2400x1080
 	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/40_parchment_card_en.png \
 		--preset card --theme parchment --lang en --srgb 1 --size 1920x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/46_rail_action_card_zh.png \
+		--preset card --theme obsidian --lang zh --rail-action --srgb 1 --size 2400x1080
+	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/47_rail_action_focus_drawer_en.png \
+		--preset drawer --theme slate --lang en --rail-action --case rail-focus --srgb 1 --size 2400x1080
 
 # The Android text path on a Mac: a second libvelum.dylib whose only difference is the FreeType
 # rasterizer, plus a previewer binary that lives beside it so @loader_path picks it up. This is

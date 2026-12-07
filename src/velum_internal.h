@@ -176,7 +176,8 @@ typedef enum velum_zone_part_t {
     VELUM_ZONE_PADTEST_CLOSE,
     VELUM_ZONE_INFO_BTN,        /* the row's info marker: opens the detail modal */
     VELUM_ZONE_INFO_CLOSE,      /* the info modal's Close button */
-    VELUM_ZONE_ACTION_BTN       /* one button of a VELUM_ITEM_ACTION_BAR strip */
+    VELUM_ZONE_ACTION_BTN,      /* one button of a VELUM_ITEM_ACTION_BAR strip */
+    VELUM_ZONE_RAIL_ACTION      /* the rail action's round button (chrome, not a row) */
 } velum_zone_part_t;
 
 typedef struct velum_zone_t {
@@ -416,6 +417,7 @@ struct velum_context_t {
     velum_spring_t focus_y, focus_h;  /* focus pill, in dp above the content origin */
     int32_t focus_valid;        /* focus_y/focus_h carry a real rect */
     velum_spring_t tab_anim;    /* (float)page: the rail or sidebar indicator */
+    velum_spring_t rail_anim;   /* 0 idle .. 1 the rail action has focus */
     velum_spring_t page_anim;   /* 0 -> 1 when the page content changes */
     int32_t page_dir;           /* +1 or -1: the direction of that change */
     velum_spring_t scroll;
@@ -444,6 +446,15 @@ struct velum_context_t {
      * fading surface still knows which button it is confirming. */
     int32_t overlay_action_idx;
     int32_t overlay_closing_action_idx;
+
+    /* The category rail's top-level action (velum_rail_action_t): chrome, not a page item, so it
+     * owns no schema entry and survives page changes. `rail_confirm` marks an open confirmation
+     * as the button's; the fading surface reads `overlay_closing_rail` instead. */
+    char *rail_id, *rail_label, *rail_confirm_title, *rail_confirm_body;
+    int32_t rail_set, rail_destructive, rail_icon;
+    int32_t rail_focus;
+    int32_t rail_confirm;
+    int32_t overlay_closing_rail;
 
     /* One spring per item, in the flat item array: switch thumb, slider fill, segmented
      * selection. Created with the schema, because the range is the item's own.
@@ -610,6 +621,7 @@ void velum_overlay_enter(velum_context_t *c, int32_t kind, const velum_item_t *i
 void velum_overlay_close(velum_context_t *c);
 void velum_open_option_overlay(velum_context_t *c, const velum_item_t *it);
 void velum_open_confirm_modal(velum_context_t *c, const velum_item_t *it);
+void velum_open_rail_confirm(velum_context_t *c);   /* the rail action's confirmation (chrome, no item) */
 void velum_confirm_fire(velum_context_t *c, const velum_item_t *it, int32_t confirmed);
 /* Opens the confirmation for one button of an ACTION_BAR item (or for the item itself when it
  * carries its own confirm_title). */

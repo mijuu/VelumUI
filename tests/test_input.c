@@ -1275,6 +1275,76 @@ static void test_action_bar(void) {
     API()->destroy(c);
 }
 
+/* The rail action is chrome, not a schema item: a round button after the last row in the focus
+ * order, whose destructive confirmation reports its id through on_action. It must not disturb
+ * the rows, and clearing it must remove the extra focus stop. */
+static void test_rail_action(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_CARD_CENTER);
+    API()->set_schema(c, &g_schema);
+    velum_rail_action_t ra;
+    VELUM_INIT_STRUCT(&ra);
+    ra.id = "quit"; ra.label = "Quit Game";
+    ra.confirm_title = "Quit the game?"; ra.confirm_body = "Unsaved progress is lost.";
+    ra.destructive = 1; ra.icon = VELUM_RAIL_ICON_POWER;
+    API()->set_rail_action(c, &ra);
+    API()->open(c, g_now);
+    advance_ms(c, 400);
+    render_null(c, 1920, 1080);
+    CHECK(find_text_cmd(c, "Quit Game", 2) == NULL,
+          "the rail label must show only while the button is focused");
+
+    int32_t n = velum_page_visible_focusable(c, (uint32_t)c->page);
+    CHECK(n > 0, "the fixture page must have rows");
+    c->item = n - 1;
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    advance_ms(c, 300);
+    CHECK(c->rail_focus == 1, "Down past the last row must reach the rail action");
+    render_null(c, 1920, 1080);
+    const velum_zone_t *zr = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_RAIL_ACTION, -1, 0);
+    CHECK(zr != NULL, "the rail action must register a hit zone");
+    CHECK(find_text_cmd(c, "Quit Game", 2) != NULL,
+          "the focused rail action must show its label");
+
+    /* Up returns to the last row, Down comes back; A opens on Cancel (destructive). */
+    pad(c, VELUM_BTN_UP); pad(c, 0);
+    CHECK(c->rail_focus == 0 && c->item == n - 1, "Up must return to the last row");
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->rail_focus == 1, "Down must return to the rail action");
+    int before = g_actions;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_CONFIRM, "A on the rail action must open the confirmation");
+    CHECK(c->overlay_sel == 0, "a destructive confirmation must open on Cancel");
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_NONE, "Confirm must close the modal");
+    CHECK(g_actions == before + 1, "Confirm must fire exactly one action, got %d", g_actions - before);
+    CHECK(c->rail_focus == 1, "focus must stay on the rail action after its confirmation");
+    advance_ms(c, 300);
+
+    /* Pointer: the same confirmation, and Cancel fires nothing. */
+    render_null(c, 1920, 1080);
+    zr = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_RAIL_ACTION, -1, 0);
+    before = g_actions;
+    if (zr) pt_click(c, zone_cx(zr), zone_cy(zr));
+    CHECK(c->overlay == VELUM_OVERLAY_CONFIRM, "a tap on the rail action must open the confirmation");
+    render_null(c, 1920, 1080);
+    const velum_zone_t *z0 = find_zone(c, VELUM_SURFACE_MODAL, VELUM_ZONE_MODAL_BUTTON, -1, 0);
+    if (z0) pt_click(c, zone_cx(z0), zone_cy(z0));
+    CHECK(c->overlay == VELUM_OVERLAY_NONE && g_actions == before, "Cancel must not fire the action");
+    advance_ms(c, 300);
+
+    /* Clearing it removes the last stop and returns focus to the rows. */
+    API()->set_rail_action(c, NULL);
+    CHECK(c->rail_focus == 0, "a cleared rail action must drop its focus");
+    render_null(c, 1920, 1080);
+    CHECK(find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_RAIL_ACTION, -1, 0) == NULL,
+          "a cleared rail action must register no zone");
+    c->item = n - 1;
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->rail_focus == 0 && c->item == n - 1, "without an action, Down stays on the last row");
+    API()->destroy(c);
+}
+
 void run_suite_input(void) {
     test_lifecycle();
     test_focus_and_visibility();
@@ -1288,4 +1358,5 @@ void run_suite_input(void) {
     test_static_items_and_focus();
     test_section_and_page_jump();
     test_action_bar();
+    test_rail_action();
 }

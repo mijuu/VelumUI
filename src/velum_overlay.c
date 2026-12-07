@@ -47,9 +47,11 @@ void velum_overlay_close(velum_context_t *c) {
         /* The button a strip's confirmation belonged to outlives the state, so the fading panel
          * still draws that button's title and body. */
         c->overlay_closing_action_idx = c->overlay_action_idx;
+        c->overlay_closing_rail = c->rail_confirm;
         velum_spring_set(&c->overlay_anim, 0.0f);
     }
     c->overlay = VELUM_OVERLAY_NONE;
+    c->rail_confirm = 0;
     c->overlay_sel = 0;
     c->overlay_page = 0;
     c->overlay_action_idx = -1;
@@ -82,7 +84,8 @@ static void confirm_props(const velum_item_t *it, int32_t action_idx, const char
 void velum_confirm_fire(velum_context_t *c, const velum_item_t *it, int32_t confirmed) {
     if (confirmed && c->cfg.on_action) {
         const char *id = NULL;
-        confirm_props(it, c->overlay_action_idx, &id, NULL, NULL, NULL);
+        if (c->rail_confirm) id = c->rail_id;
+        else confirm_props(it, c->overlay_action_idx, &id, NULL, NULL, NULL);
         if (id && *id) {
             velum_sfx(c, VELUM_SFX_CONFIRM);
             /* Copied: on_action is allowed to replace the page, which frees this string. */
@@ -95,6 +98,22 @@ void velum_confirm_fire(velum_context_t *c, const velum_item_t *it, int32_t conf
     }
     /* A host that already tore the surface down (set_page) must not be closed twice. */
     if (c->overlay == VELUM_OVERLAY_CONFIRM) velum_overlay_close(c);
+}
+
+/* The rail action's confirmation: the same modal, with its strings on the context instead of an
+ * item (chrome, not a row). */
+void velum_open_rail_confirm(velum_context_t *c) {
+    if (!c || !c->rail_set) return;
+    c->rail_confirm = 1;
+    c->overlay_action_idx = -1;
+    c->overlay_closing_action_idx = -1;
+    velum_overlay_enter(c, VELUM_OVERLAY_CONFIRM, NULL);
+    c->overlay_closing_sel = c->rail_destructive ? 0 : 1;
+    c->overlay_sel = c->overlay_closing_sel;
+    velum_spring_snap(&c->overlay_sel_anim, (float)c->overlay_sel);
+    velum_row_ticker_clear(c);
+    velum_press_clear(c);
+    velum_sfx(c, VELUM_SFX_CONFIRM);
 }
 
 void velum_open_confirm_modal(velum_context_t *c, const velum_item_t *it) {
@@ -300,20 +319,29 @@ static void list_layout(velum_context_t *c, const velum_layout_t *L, const velum
     float s = L->s;
     float pad = t->pad_x * s;
 
+    int32_t rail = interactive ? c->rail_confirm : c->overlay_closing_rail;
     const velum_item_t *it = NULL;
-    if (interactive) {
-        it = velum_visible_item(c, c->page, c->item);
-    } else if (c->overlay_closing_item >= 0 &&
-               (uint32_t)c->overlay_closing_item < c->item_total) {
-        it = &c->items[c->overlay_closing_item];
+    if (!rail) {
+        if (interactive) {
+            it = velum_visible_item(c, c->page, c->item);
+        } else if (c->overlay_closing_item >= 0 &&
+                   (uint32_t)c->overlay_closing_item < c->item_total) {
+            it = &c->items[c->overlay_closing_item];
+        }
+        if (!it) return;
     }
-    if (!it) return;
 
-    /* Both forms of confirmation draw from the same four fields, resolved the same way. */
+    /* Every form of confirmation draws from the same four fields, resolved the same way. */
     int32_t action_idx = interactive ? c->overlay_action_idx : c->overlay_closing_action_idx;
     const char *c_title = NULL, *c_body = NULL;
     int32_t c_destructive = 0;
-    confirm_props(it, action_idx, NULL, &c_title, &c_body, &c_destructive);
+    if (rail) {
+        c_title = c->rail_confirm_title;
+        c_body = c->rail_confirm_body;
+        c_destructive = c->rail_destructive;
+    } else {
+        confirm_props(it, action_idx, NULL, &c_title, &c_body, &c_destructive);
+    }
 
     int32_t cur_sel = interactive ? c->overlay_sel : c->overlay_closing_sel;
     int32_t cur_page = interactive ? c->overlay_page : c->overlay_closing_page;
@@ -533,20 +561,29 @@ static void confirm_layout(velum_context_t *c, const velum_layout_t *L, const ve
     float s = L->s;
     float pad = t->pad_x * s;
 
+    int32_t rail = interactive ? c->rail_confirm : c->overlay_closing_rail;
     const velum_item_t *it = NULL;
-    if (interactive) {
-        it = velum_visible_item(c, c->page, c->item);
-    } else if (c->overlay_closing_item >= 0 &&
-               (uint32_t)c->overlay_closing_item < c->item_total) {
-        it = &c->items[c->overlay_closing_item];
+    if (!rail) {
+        if (interactive) {
+            it = velum_visible_item(c, c->page, c->item);
+        } else if (c->overlay_closing_item >= 0 &&
+                   (uint32_t)c->overlay_closing_item < c->item_total) {
+            it = &c->items[c->overlay_closing_item];
+        }
+        if (!it) return;
     }
-    if (!it) return;
 
-    /* Both forms of confirmation draw from the same four fields, resolved the same way. */
+    /* Every form of confirmation draws from the same four fields, resolved the same way. */
     int32_t action_idx = interactive ? c->overlay_action_idx : c->overlay_closing_action_idx;
     const char *c_title = NULL, *c_body = NULL;
     int32_t c_destructive = 0;
-    confirm_props(it, action_idx, NULL, &c_title, &c_body, &c_destructive);
+    if (rail) {
+        c_title = c->rail_confirm_title;
+        c_body = c->rail_confirm_body;
+        c_destructive = c->rail_destructive;
+    } else {
+        confirm_props(it, action_idx, NULL, &c_title, &c_body, &c_destructive);
+    }
 
     velum_layout_t M = *L;
     int32_t panel_start = c->cmd_n;
@@ -605,7 +642,7 @@ static void confirm_layout(velum_context_t *c, const velum_layout_t *L, const ve
         float bx = M.x + pad * 0.8f + (float)i * (bw + gap);
         if (interactive)
             velum_zone_add(c, VELUM_SURFACE_MODAL, VELUM_ZONE_MODAL_BUTTON,
-                           velum_item_index_of(c, it), -1, i, bx, by, bw, bh,
+                           rail ? -1 : velum_item_index_of(c, it), -1, i, bx, by, bw, bh,
                            VELUM_ZONE_PRIO_ROW);
         velum_color_t fill, edge, tc;
         if (i == 0) {

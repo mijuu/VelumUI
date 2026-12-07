@@ -99,8 +99,10 @@ target ──▶ [ composite: dim + vignette + mix(sharp, blurred, open_t) ]
                                      target
 ```
 
-- The cover-fill step samples the frame with aspect-cover so pillarbox/letterbox columns receive
-  real blurred color instead of black, then mixes back to aspect-fit for the sharp layer.
+- Both the sharp frame and its cached blur use one aspect-cover sample, so pillarbox/letterbox
+  columns receive real color instead of black and mixing between them never changes the frame's
+  scale. (An aspect-fit sharp layer over a cover blur zooms as the menu opens whenever the target
+  is not the game's aspect.)
 - The blur is one shot per revision. A 60 fps menu over a frozen frame costs one texture sample
   per glass pixel, not four blur passes.
 - Vignette is computed from normalized UV distance, so it is resolution independent.

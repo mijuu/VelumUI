@@ -400,9 +400,10 @@ Shadows are analytic: a Gaussian of `shadow_blur` evaluated from the SDF, not a 
 
 `backdrop_blur` is the only themeable part of the glass: it scales the backdrop command's mix
 between the sharp frozen frame and the cached blur, so it changes how softened the visible frame
-looks without touching the chain. The pillarbox has no sharp source, so it stays soft at any
-value. 1.0 is the historical fully softened look and completes from an unset 0; a literal 0 asks
-for a sharp frame and needs `VELUM_THEME_LITERAL_BACKDROP`. The chain itself — two Kawase levels,
+looks without touching the chain. The sharp frame and the blur use the same aspect-cover geometry,
+so changing the mix never scales or shifts the image; the pillarbox is filled by that same sample.
+1.0 is the historical fully softened look and completes from an unset 0; a literal 0 asks for a
+sharp frame and needs `VELUM_THEME_LITERAL_BACKDROP`. The chain itself — two Kawase levels,
 half resolution, four bilinear taps — stays fixed so both backends remain pixel-identical and the
 blur still runs once per `backdrop_revision`.
 

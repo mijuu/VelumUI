@@ -179,12 +179,17 @@ ordering, visibility, focus and editing.
 |---|---|---|
 | Android | `libvelum.so` per ABI, in the APK's `jniLibs`, `dlopen`ed | built once, shipped in the payload or APK |
 | macOS / iOS | `VelumUI.xcframework` or `libvelum.dylib` | `dlopen` or link |
-| Linux / Windows | `libvelum.so` / `velum.dll` | as a prebuilt alongside the game |
+| Linux / Windows | `libvelum.so` / `velum.dll` | Linux: the `Makefile`; Windows: `tools/build_windows.py`, with `--freetype` for text |
 
 The Android build (`tools/build_android.py`) compiles only `src/*.c` + `src/vk/*.c` — no host
 includes, no per-game flags — and emits a single stripped shared object with
 `-fvisibility=hidden` and only `velum_get_api` exported. It refuses `-lvulkan`, `-lc++` and
 `-lstdc++` by scanning its own command line before running it.
+
+`tools/build_windows.py` is the same shape for MSVC or clang-cl (`/LD`, `VELUM_BUILD`, only
+`velum_get_api` exported): it compiles the core and the Vulkan backend, links no Vulkan loader,
+and can build and run `test_core.exe` with `--tests`. FreeType is optional; without
+`--freetype` the DLL has no glyph rasterizer and lays out with the deterministic estimator.
 
 ### Two frame contracts, one draw list
 

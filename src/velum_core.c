@@ -901,8 +901,15 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
     c->tab_n = 0;
 
     if (c->cfg.backend == VELUM_BACKEND_METAL) {
+#if defined(__APPLE__)
         extern int velum_metal_attach(velum_context_t *c);
-        if (velum_metal_attach(c) != 0) {
+        int attached = velum_metal_attach(c) == 0;
+#else
+        /* Metal exists only on Apple platforms. Referencing its attach point on Android or
+         * Windows would make every non-Apple link fail on an undefined symbol. */
+        int attached = 0;
+#endif
+        if (!attached) {
             free(c->font_path);
             velum_mutex_destroy(&c->inq.mu);
             free(c);

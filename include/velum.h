@@ -22,8 +22,15 @@ extern "C" {
 
 #define VELUM_API_VERSION 1u
 
+/* A Windows host that builds its own DLL must not re-export the entry point; define
+ * VELUM_BUILD only in the library's own build. Consumers leave VELUM_EXPORT empty, so a
+ * LoadLibrary + GetProcAddress host needs no import library. */
 #if defined(_WIN32)
-#  define VELUM_EXPORT __declspec(dllexport)
+#  if defined(VELUM_BUILD)
+#    define VELUM_EXPORT __declspec(dllexport)
+#  else
+#    define VELUM_EXPORT
+#  endif
 #else
 #  define VELUM_EXPORT __attribute__((visibility("default")))
 #endif

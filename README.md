@@ -88,6 +88,13 @@ Android (arm64, standalone shared library):
 python3 tools/build_android.py --ndk /path/to/android-ndk
 ```
 
+Windows (from an x64 Developer Command Prompt; FreeType enables the text path):
+
+```bat
+python tools\build_windows.py --freetype C:\deps\freetype
+python tools\build_windows.py --tests --freetype C:\deps\freetype
+```
+
 ## Integrating a host
 
 1. Load `libvelum` (`dlopen` or link) and call `velum_get_api(1)`.

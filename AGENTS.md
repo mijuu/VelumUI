@@ -28,10 +28,11 @@ per-button action to it.
 - Core is **strict C11**: `-std=c11 -Wall -Wextra -Werror -fvisibility=hidden`.
 - Objective-C (`.m`) is allowed **only** in `src/metal/` and `preview/`. Never in the core.
 - **Zero C++** anywhere: not in `src/`, not in public headers, not in the build.
-- Build is a plain `Makefile` plus `tools/build_android.py`. Do not introduce CMake, Ninja,
-  Meson, Bazel, package managers, or vendored third-party code without asking first.
+- Build is a plain `Makefile` plus `tools/build_android.py` and `tools/build_windows.py`. Do not
+  introduce CMake, Ninja, Meson, Bazel, package managers, or vendored third-party code without
+  asking first.
 - No third-party dependency may be added to the core. FreeType/HarfBuzz arrive only with the
-  Vulkan/Android text path, and only as a prebuilt in the standalone `.so`.
+  Vulkan text path (Android `.so`, Windows DLL), and only as a prebuilt.
 
 ## Host isolation
 

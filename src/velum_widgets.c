@@ -21,16 +21,41 @@ void velum_paint_switch(velum_context_t *c, const velum_item_t *it, int32_t focu
     velum_zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SWITCH, velum_item_index_of(c, it),
                    focus, 0, px + (pill_w - zw) * 0.5f, y + (h - zh) * 0.5f, zw, zh,
                    VELUM_ZONE_PRIO_PART);
-    velum_color_t bg = velum_color_mix(&off_col, &accent, velum_clampf(on_t, 0.0f, 1.0f));
-    velum_rect_fill(c, px, py, pill_w, pill_h, pill_h * 0.5f, bg);
+    /* The track never reaches full `accent`: at the size a switch occupies, a saturated solid
+     * pill outweighs the label it belongs to. 82% keeps the ON state unmistakable while letting
+     * the panel show through, and the 1 dp edge gives the OFF state a silhouette on dark glass. */
+    float t_on = velum_clampf(on_t, 0.0f, 1.0f);
+    velum_color_t on_col = velum_color_mix(&off_col, &accent, 0.82f);
+    velum_color_t bg = velum_color_mix(&off_col, &on_col, t_on);
+    velum_color_t edge = velum_color_mix(&c->theme.hairline_strong, &accent, t_on);
+    velum_cmd_t *tr = velum_cmd_push(c, VELUM_CMD_RECT);
+    if (tr) {
+        tr->x = px; tr->y = py; tr->w = pill_w; tr->h = pill_h;
+        tr->radius = pill_h * 0.5f;
+        tr->fill = bg;
+        tr->fill2 = bg;
+        velum_border(tr, edge, 1.0f * s);
+    }
     /* The thumb is driven by the same spring as the track colour; the small overshoot of the
      * spring is clamped so the knob never leaves its own pill. */
     float inert = velum_clampf(on_t, -0.06f, 1.06f);
-    float inset = pill_h * 0.11f;
+    float inset = pill_h * 0.125f;
     float knob = pill_h - inset * 2.0f;
     float travel = pill_w - knob - inset * 2.0f;
-    velum_rect_fill(c, px + inset + travel * inert, py + inset, knob, knob, knob * 0.5f,
-                    c->theme.text_primary);
+    velum_cmd_t *kb = velum_cmd_push(c, VELUM_CMD_RECT);
+    if (kb) {
+        kb->x = px + inset + travel * inert; kb->y = py + inset;
+        kb->w = knob; kb->h = knob;
+        kb->radius = knob * 0.5f;
+        kb->fill = c->theme.text_primary;
+        kb->fill2 = kb->fill;
+        /* A contact shadow, not a drop shadow: it only has to lift the thumb off the track. */
+        kb->shadow = c->theme.bg_vignette;
+        kb->shadow.a = 1.0f;
+        kb->shadow_blur = 4.0f * s;
+        kb->shadow_off = 1.0f * s;
+        kb->shadow_alpha = c->theme.shadow_alpha * 0.75f;
+    }
 }
 
 void velum_paint_segmented(velum_context_t *c, const velum_item_t *it, int32_t focus,

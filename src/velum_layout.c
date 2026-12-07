@@ -710,9 +710,13 @@ static void draw_rows(velum_context_t *c, const velum_layout_t *L, const velum_t
             pill->w = cw + t->focus_pad_x * 2.0f * s;
             pill->h = pill_h;
             pill->radius = t->radius_row * s;
-            pill->fill = muted ? velum_color_mul_a(&t->accent_soft, 0.55f) : t->accent_soft;
+            /* Focus is emphasis through elevation, not a wash of colour: the row lifts onto
+             * `surface_raised` and keeps a calm accent rim. A filled `accent_soft` block reads
+             * as a second, brighter panel wedged into the list. */
+            pill->fill = muted ? velum_color_mul_a(&t->surface_raised, 0.55f)
+                               : t->surface_raised;
             pill->fill2 = pill->fill;
-            velum_border(pill, muted ? velum_color_mul_a(&t->accent, 0.45f) : t->accent,
+            velum_border(pill, velum_color_mul_a(&t->accent, muted ? 0.30f : 0.60f),
                          t->glow_width * s * 0.55f);
         }
     }
@@ -764,16 +768,13 @@ static void draw_rows(velum_context_t *c, const velum_layout_t *L, const velum_t
                 }
             } else {
                 /* A tip is a left bar and text, not a box: a bordered panel reads as a control,
-                 * and a full-width tint reads as a selected row. The bar carries the tone and
-                 * the body stays on the page's own surface. */
+                 * and a full-width tint reads as a selected row. Both forms sit directly on the
+                 * page surface; the warning form is told apart by its thicker `warn` bar and its
+                 * `warn` heading, not by a wash of colour behind the whole band. */
                 int32_t warn = it->static_style == VELUM_STATIC_NOTE_WARN;
                 float pad_x = t->button_gap * s;
                 float pad_y = t->row_gap * s;
                 float bar_w = (warn ? 2.5f : 2.0f) * s;
-                if (warn) {
-                    velum_rect_fill(c, cx, y, cw, rh, t->radius_row * s,
-                                    velum_color_mul_a(&t->warn, 0.09f));
-                }
                 velum_rect_fill(c, cx, y + pad_y * 0.5f, bar_w, rh - pad_y, bar_w * 0.5f,
                                 warn ? t->warn : velum_color_mul_a(&t->accent, 0.55f));
                 int32_t has_heading = (it->label && *it->label && it->subtitle &&

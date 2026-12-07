@@ -73,11 +73,14 @@ one is a bug, not a style opinion.
    for frames exactly like every other spring.
 13. **Static items are presentation, not a widget.** A `VELUM_ITEM_ROW` with `focusable == 0` draws
    one of three bands: a section heading (`VELUM_STATIC_SECTION`), a read-only tip
-   (`VELUM_STATIC_NOTE`, tinted `warn` for `VELUM_STATIC_NOTE_WARN`), or a one-line metadata
-   summary (`VELUM_STATIC_SUMMARY`: `label` on the left, an `accent` pill on the right). A tip is
-   **not a box**: it is a 2 dp left bar (`accent` at 55%, or 2.5 dp `warn`) with the text inset
-   beside it, and the warning variant adds a `warn` tint at 9% instead of an outline. A bordered
-   panel reads as a control and a full-width tint reads as a selected row; neither is a tip.
+   (`VELUM_STATIC_NOTE`, told apart as `VELUM_STATIC_NOTE_WARN` by a thicker `warn` bar and a
+   `warn` heading), or a one-line metadata summary (`VELUM_STATIC_SUMMARY`: `label` on the left,
+   an `accent` pill on the right). A tip is **not a box**: it is a 2 dp left bar (`accent` at 55%,
+   or 2.5 dp `warn`) with the text inset beside it, and **neither form paints a background** —
+   not a bordered panel and not a tinted band. A bordered panel reads as a control, and a
+   full-width tint reads as a selected row; on a translucent glass panel a low-alpha tint also
+   composites in linear light to a much heavier block than its nominal value, which is why the
+   tone lives in the bar and the heading and nowhere else.
    A static item takes vertical space in the page, is revealed with the focused row below it, and
    registers no hit zone: `Up`/`Down` step over it and a tap can never land on it. The widget set
    stays closed at seven (§3b); a page that is mostly structure is still one declarative schema,
@@ -138,8 +141,8 @@ only the palette. Sizes are in dp and are multiplied by `ui_scale` at layout tim
 | `rail_row_h` | 44 dp | drawer category rail row |
 | `card_side_w` | 190 dp | card preset left column |
 | `card_side_row_h` | 42 dp | card preset category row |
-| `switch_h` | 32 dp | switch pill height cap |
-| `switch_aspect` | 1.82 | switch pill width / height |
+| `switch_h` | 24 dp | switch pill height cap |
+| `switch_aspect` | 1.75 | switch pill width / height |
 | `segmented_h` | 36 dp | segmented control height cap |
 | `slider_value_w` | 44 dp | slider numeric readout column |
 | `slider_track_h` | 6 dp | slider track thickness |
@@ -178,6 +181,8 @@ Derived chrome composes the tokens above; it adds no geometry fields:
 
 | Element | Composition |
 |---|---|
+| focus pill | the focused row's rect grown by `focus_pad_x` / `focus_pad_y`, `radius_row` corners; **`surface_raised` fill with `accent` at 60% on a `glow_width * 0.55` border** — focus is elevation plus a calm rim, never a wash of `accent_soft`, which reads as a second brighter panel wedged into the list. Muted for the source row while its info modal is up: `surface_raised` at 55% and the border at 30% |
+| switch (`VELUM_ITEM_SWITCH`) | a `42 × 24 dp` pill on its single-line and two-line rows alike: height `min(row_h * 0.5, switch_h)`, width `height * switch_aspect`; 1 dp border from `hairline_strong` to `accent` with the same progress as the fill; the ON fill is `accent` mixed `82%` over `surface_sunken`, so a saturated solid pill never outweighs its own label; knob inset `height * 0.125`, `text_primary` fill, and a contact shadow of `4 dp` blur at `1 dp` offset, `shadow_alpha * 0.75`; the touch target stays 44 dp |
 | restart badge | height `line_caption + 8 dp`; width `measure(badge) + badge_pad_x`; right edge at the label column's right edge; label capped at `slot - button_gap`; transparent fill, 1 dp `warn` border at 60% opacity, `warn` caption text |
 | overlay check | size `type_body`; right edge `pad_x` inside the overlay border; option text stops `8 dp` before the check |
 | overlay pager | height `line_caption + 16 dp`; `‹`, counter, `›` separated by `8 dp`, centred; the first/last arrow is `text_disabled`, the rest `accent` |
@@ -185,7 +190,7 @@ Derived chrome composes the tokens above; it adds no geometry fields:
 | controller test | device pill: `surface_sunken` + 1 dp `accent` at 55% opacity, `accent` caption; Close: `surface_sunken` + 1 dp `hairline_strong`, `text_primary` body; hold bar: `surface_sunken` track + `accent` fill at `slider_track_h`, drawn **only while holding**; diagram: `surface_sunken` body with `surface_raised` controls that turn `accent` when active, stick wells with a `hairline` rest crosshair and an `accent` thumb on motion/click, `lt`/`rt` analog bars with a percentage read-out |
 | section header (`VELUM_STATIC_SECTION`) | height `section_h`; `text_secondary` caption baseline sitting on a 1 dp `hairline` rule at the band's bottom edge; no box, no background |
 | metadata summary (`VELUM_STATIC_SUMMARY`) | height `section_h`; `text_secondary` label centred on the band's left; optional `accent_soft` pill on the right at `radius` half its height, width `measure(badge) + badge_pad_x`, height `line_caption + 6 dp`, 1 dp `accent` at 50% border, `accent` caption; the label stops one `button_gap` before the pill |
-| static tip (`VELUM_STATIC_NOTE`, `VELUM_STATIC_NOTE_WARN`) | **no box.** Left bar 2 dp wide (`accent` at 55%) or 2.5 dp (`warn`), inset `row_gap` top and bottom, radius half the bar width; text starts `button_gap` to the right of the bar and stops `row_gap` from the column's right edge; optional heading (when both `label` and `subtitle` exist) in `text_primary` (`warn` for the warn form) above a `text_secondary` wrapped body capped at 6 lines; the warn form adds a `warn` tint at 9% behind the whole band, still with no outline; height never below `section_h` |
+| static tip (`VELUM_STATIC_NOTE`, `VELUM_STATIC_NOTE_WARN`) | **no box, no background.** Left bar 2 dp wide (`accent` at 55%) or 2.5 dp (`warn`), inset `row_gap` top and bottom, radius half the bar width; text starts `button_gap` to the right of the bar and stops `row_gap` from the column's right edge; optional heading (when both `label` and `subtitle` exist) in `text_primary` (`warn` for the warn form) above a `text_secondary` wrapped body capped at 6 lines; height never below `section_h` |
 | detail cue, unfocused | the label line, `8 dp` after the title: rounded square `line_caption` on a side, radius `4 dp` (never `h/2`); transparent fill; 1 dp `hairline_strong` border (`hairline` when disabled); `text_secondary` `i` at `type_caption` (`text_disabled` when disabled) |
 | detail cue, focused or its modal on screen | the same square becomes a keycap holding only the key: width `measure(key) + 8 dp` (never below the square), capped with its verb at 45% of the label column; `surface_sunken` fill, 1 dp `hairline_strong` border (`accent` while its modal is open, `hairline` when disabled), key in `text_primary` (`accent` while the modal is open); the verb follows `4 dp` later as borderless `text_secondary` caption (`accent` while the modal is open); vertically centred on the label's first line, and the row's detail modal keeps it lit behind the muted pill |
 | button strip (`VELUM_ITEM_ACTION_BAR`) | height `button_h`; `n` equal cells sharing the content width with `button_gap` between them; `radius_row` corners; one `VELUM_ZONE_ACTION_BTN` per cell at part priority. Rest (non-destructive): `surface_raised` fill, 1 dp `hairline_strong` border, `text_primary` label. Rest (destructive): `surface_sunken`/`danger` mix at 10%, `danger`-mixed border at 55%, `danger` label. Cursor proximity mixes toward `accent_soft` fill + `accent` border (or 24% `danger` fill + `danger` border) and thickens the border to 1.5 dp; the destructive label moves to `text_primary`. Disabled: `surface_sunken`, `hairline`, `text_disabled`, and it keeps its cell. Label tier is `type_body` for a single button and `type_caption` for two to four. No root focus pill is drawn for a strip |
@@ -240,7 +245,7 @@ theme struct; the renderer premultiplies.
 | `bg_dim` | `#080A10` @ 0.56 | darkening over the frozen frame |
 | `bg_vignette` | `#000000` @ 0.35 | radial vignette at the frame edge |
 | `surface` | `#181C26` @ 0.90 | panel glass |
-| `surface_raised` | `#222736` @ 0.92 | modal, dropdown popup, focused row |
+| `surface_raised` | `#222736` @ 0.92 | modal, dropdown popup, focused row, active sidebar tab |
 | `surface_sunken` | `#0E1118` @ 0.55 | slider track, inset wells |
 | `hairline` | `#FFFFFF` @ 0.11 | 1 dp top-lit border |
 | `hairline_strong` | `#FFFFFF` @ 0.22 | 1 dp border on raised surfaces |
@@ -248,7 +253,7 @@ theme struct; the renderer premultiplies.
 | `text_secondary` | `#9AA4B8` @ 1.00 | subtitles, values at rest, hints |
 | `text_disabled` | `#5C6478` @ 1.00 | disabled rows |
 | `accent` | `#4CC2FF` @ 1.00 | focus ring, active tab, slider fill, switch on |
-| `accent_soft` | `#4CC2FF` @ 0.18 | focus pill background |
+| `accent_soft` | `#4CC2FF` @ 0.18 | tinted fill on small controls: summary pill, info-modal Close, overlay selection |
 | `warn` | `#FFB84D` @ 1.00 | "restart required" badge |
 | `danger` | `#FF5C6C` @ 1.00 | destructive action, error toast |
 | `toast_bg` | `#0B0E14` @ 0.94 | toast surface |
@@ -613,8 +618,8 @@ back to `settings_title`; a call with neither a title nor a body is ignored, and
 closed or closing menu.
 
 When the modal was opened **from a root row** (`Y` or a cue tap) rather than by the host, the
-source row keeps its place: its focus pill is still drawn but muted (`accent_soft` at 55%, `accent`
-border at 45%) for as long as the surface is up, and its detail cue stays lit — the keycap keeps
+source row keeps its place: its focus pill is still drawn but muted (`surface_raised` at 55%, `accent`
+border at 30%) for as long as the surface is up, and its detail cue stays lit — the keycap keeps
 its `accent` border and the key and verb turn `accent` — so the row still names the key that
 opened it. The pill is decoration only — the root list stays non-interactive — so the pair reads as
 one gesture instead of an orphaned row behind a dimmed frame. A modal opened by the host has no

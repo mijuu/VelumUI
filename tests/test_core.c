@@ -643,6 +643,34 @@ static void test_hit_zones(void) {
         CHECK(zs->h >= touch && zs->w >= touch, "the switch target must reach 44 dp");
     }
 
+    /* The pill itself is a fixed 42 x 24 dp on any row, and its track carries an edge and a
+     * lifted thumb: a saturated borderless blob at this scale outweighs the label beside it. */
+    {
+        float want_h = c->theme.switch_h * s;
+        float want_w = want_h * c->theme.switch_aspect;
+        float want_knob = want_h * 0.75f;   /* inset = height * 0.125 on each side */
+        const velum_cmd_t *track = NULL;
+        const velum_cmd_t *thumb = NULL;
+        for (int32_t i = 0; i < c->cmd_n; ++i) {
+            const velum_cmd_t *k = &c->cmds[i];
+            if (k->kind != VELUM_CMD_RECT) continue;
+            if (fabsf(k->h - want_h) < 0.5f && fabsf(k->w - want_w) < 0.5f) track = k;
+            if (fabsf(k->h - want_knob) < 0.5f && fabsf(k->w - want_knob) < 0.5f) thumb = k;
+        }
+        CHECK(track != NULL, "the switch track must be %.0f x %.0f dp",
+              (double)want_w, (double)want_h);
+        if (track) {
+            CHECK(track->border_w > 0.0f, "the switch track must carry a 1 dp edge");
+            CHECK(fabsf(track->radius - want_h * 0.5f) < 0.5f, "the track must stay a capsule");
+        }
+        CHECK(thumb != NULL, "the switch must draw a thumb");
+        if (thumb)
+            CHECK(thumb->shadow_blur > 0.0f && thumb->shadow_alpha > 0.0f,
+                  "the thumb must carry a contact shadow");
+        CHECK(fabsf(c->theme.switch_h - 24.0f) < 0.01f,
+              "switch_h must stay 24 dp, got %.1f", (double)c->theme.switch_h);
+    }
+
     /* Slider track and knob. */
     const velum_zone_t *zt = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SLIDER_TRACK, 1, -1);
     const velum_zone_t *zk = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_SLIDER_KNOB, 1, -1);
@@ -3905,7 +3933,7 @@ static void test_focus_and_tab_motion(void) {
     int32_t pills = 0;
     for (int32_t i = 0; i < c->cmd_n; ++i)
         if (c->cmds[i].kind == VELUM_CMD_RECT && c->cmds[i].border_w > 0.0f &&
-            color_is(c->cmds[i].fill, c->theme.accent_soft))
+            color_is(c->cmds[i].fill, c->theme.surface_raised))
             ++pills;
     CHECK(pills == 1, "exactly one focus pill must be drawn, found %d", pills);
 
@@ -4217,6 +4245,29 @@ static void test_static_items_and_focus(void) {
     render_null(c, 1920, 1080);
     CHECK(find_text_cmd(c, "Section A", 2) != NULL, "a section heading must be drawn");
     CHECK(find_text_cmd(c, "Careful", 2) != NULL, "a warn note heading must be drawn");
+
+    /* Neither tip form may paint a band behind itself: a full-width tint reads as a selected
+     * row, and at linear alpha it lands as a muddy block. The bar and the heading carry the
+     * tone instead, so no wide rect may use the warn colour as a fill anywhere on the page. */
+    {
+        int32_t wide_warn_bands = 0;
+        for (int32_t i = 0; i < c->cmd_n; ++i) {
+            const velum_cmd_t *k = &c->cmds[i];
+            if (k->kind != VELUM_CMD_RECT) continue;
+            if (k->w < 10.0f * c->ui_scale) continue;
+            if (color_is(k->fill, c->theme.warn)) ++wide_warn_bands;
+        }
+        CHECK(wide_warn_bands == 0,
+              "a warn tip must not paint a background band, found %d", wide_warn_bands);
+        /* The bar itself survives: a 2.5 dp `warn` rule is the whole signal. */
+        int32_t bars = 0;
+        for (int32_t i = 0; i < c->cmd_n; ++i) {
+            const velum_cmd_t *k = &c->cmds[i];
+            if (k->kind != VELUM_CMD_RECT) continue;
+            if (k->w <= 3.0f * c->ui_scale + 0.5f && color_is(k->fill, c->theme.warn)) ++bars;
+        }
+        CHECK(bars >= 1, "the warn tip must keep its left bar, found %d", bars);
+    }
     API()->destroy(c);
 
     /* A summary is one metadata line: a label and a state pill on the right, never a focus

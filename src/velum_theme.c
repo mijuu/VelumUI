@@ -123,8 +123,8 @@ static void theme_common(velum_theme_t *t) {
     t->rail_row_h = 44.0f;
     t->card_side_w = 190.0f;
     t->card_side_row_h = 42.0f;
-    t->switch_h = 32.0f;
-    t->switch_aspect = 1.82f;
+    t->switch_h = 24.0f;
+    t->switch_aspect = 1.75f;
     t->segmented_h = 36.0f;
     t->slider_value_w = 44.0f;
     t->slider_track_h = 6.0f;

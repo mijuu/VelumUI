@@ -27,8 +27,8 @@ void host_init(void) {
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/castle-obsidian-drawer-zh.png" width="100%" alt="Castle scene with Console Obsidian, drawer layout and Chinese chrome"><br>
-      <sub>Castle · Console Obsidian · drawer, zh</sub>
+      <img src="docs/images/castle-parchment-drawer-zh.png" width="100%" alt="Castle scene with Parchment, drawer layout and Chinese chrome"><br>
+      <sub>Castle · Parchment · drawer, zh</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/images/desert-gunmetal-card-en.png" width="100%" alt="Desert scene with Gunmetal, card layout and English chrome"><br>
@@ -37,8 +37,8 @@ void host_init(void) {
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/volcano-blackout-drawer-en.png" width="100%" alt="Volcano scene with Blackout and the drawer layout"><br>
-      <sub>Volcano · Blackout · drawer, en</sub>
+      <img src="docs/images/volcano-obsidian-drawer-en.png" width="100%" alt="Volcano scene with Console Obsidian and the drawer layout"><br>
+      <sub>Volcano · Console Obsidian · drawer, en</sub>
     </td>
     <td align="center" width="50%">
       <img src="docs/images/orbit-slate-toasts-zh.png" width="100%" alt="Orbit scene with Horizon Slate and four toast tones"><br>

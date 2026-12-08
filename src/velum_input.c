@@ -163,13 +163,14 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
     if (left || right) {
         if (it->disabled) return;
         if (it->kind == VELUM_ITEM_ACTION_BAR) velum_action_bar_step(c, it, right ? 1 : -1);
-        else velum_step_item(c, it, right ? 1 : -1);
+        else if (it->kind != VELUM_ITEM_PICKER) velum_step_item(c, it, right ? 1 : -1);
         return;
     }
 
     if (x) {
-        /* A strip's selection is a cursor, not a default: X has nothing to reset. */
-        if (it->kind != VELUM_ITEM_ACTION_BAR && it->has_default && !it->disabled) {
+        /* A strip's selection is a cursor, and a picker holds no value: X has nothing to reset. */
+        if (it->kind != VELUM_ITEM_ACTION_BAR && it->kind != VELUM_ITEM_PICKER &&
+            it->has_default && !it->disabled) {
             velum_value_set_user(c, it, it->default_value);
             velum_post_toast(c, velum_str(c, VELUM_STR_RESET_TOAST), 0, 1200);
             velum_sfx(c, VELUM_SFX_TICK);
@@ -188,7 +189,8 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
 
     if (a) {
         if (it->disabled) return;
-        if (it->kind == VELUM_ITEM_DROPDOWN || it->kind == VELUM_ITEM_PAGED_LIST) {
+        if (it->kind == VELUM_ITEM_DROPDOWN || it->kind == VELUM_ITEM_PAGED_LIST ||
+            it->kind == VELUM_ITEM_PICKER) {
             velum_open_option_overlay(c, it);
         } else if (it->kind == VELUM_ITEM_SEGMENTED) {
             /* Only the collapsed form has something to open; a full pill strip is edited with
@@ -327,7 +329,10 @@ static void pointer_activate(velum_context_t *c, const velum_press_t *pr) {
                 break;
             }
             case VELUM_ZONE_ROW:
-                pointer_activate_row(c, it);
+                /* A picker's whole row is its button, like a ROW's: a tap anywhere opens the
+                 * list. Every other kind only focuses from the label. */
+                if (it->kind == VELUM_ITEM_PICKER) velum_open_option_overlay(c, it);
+                else pointer_activate_row(c, it);
                 break;
             default:   /* slider track/knob: DOWN/MOVE already did the work */
                 break;

@@ -329,15 +329,21 @@ void velum_snapshot_take(velum_context_t *c) {
 int32_t velum_item_pending_restart(const velum_context_t *c, const velum_item_t *it) {
     if (!c || !it || !c->snapshot_valid) return 0;
     if (it->apply_mode != VELUM_APPLY_RESTART_REQUIRED) return 0;
-    /* An action strip is a set of verbs, not a value the game reads back. */
-    if (it->kind == VELUM_ITEM_ACTION_BAR) return 0;
+    /* A strip's cursor and a picker's option list are verbs, not values the game reads back. */
+    if (it->kind == VELUM_ITEM_ACTION_BAR || it->kind == VELUM_ITEM_PICKER) return 0;
     if (it < c->items || it >= c->items + c->item_total) return 0;
     size_t i = (size_t)(it - c->items);
     return memcmp(&it->value, &c->snapshot[i], sizeof(velum_value_t)) != 0;
 }
 
+uint32_t velum_list_count(const velum_item_t *it) {
+    if (!it) return 0;
+    if (it->kind == VELUM_ITEM_PICKER) return it->action_count;
+    return it->option_count;
+}
+
 uint32_t velum_option_page_size(const velum_item_t *it) {
-    uint32_t n = it ? it->option_count : 0;
+    uint32_t n = velum_list_count(it);
     if (it && it->page_size) return it->page_size;
     if (n > 8u) return 8u;
     return n ? n : 1u;
@@ -1254,9 +1260,12 @@ void velum_for_each_value(velum_context_t *c, velum_visit_value_fn visit, void *
     for (uint32_t i = 0; i < c->item_total; ++i) {
         const velum_item_t *it = &c->items[i];
         /* Only what a value round-trip can restore: a ROW carries a value it never uses, an
-         * ACTION_BAR's value is the cursor inside the strip, and a static item has none. */
+         * ACTION_BAR's value is the cursor inside the strip, a PICKER holds no value at all, and
+         * a static item has none. */
         if (it->is_static || !it->id || !*it->id) continue;
-        if (it->kind == VELUM_ITEM_ROW || it->kind == VELUM_ITEM_ACTION_BAR) continue;
+        if (it->kind == VELUM_ITEM_ROW || it->kind == VELUM_ITEM_ACTION_BAR ||
+            it->kind == VELUM_ITEM_PICKER)
+            continue;
         visit(user, it->id, it->kind, &it->value);
     }
 }

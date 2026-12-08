@@ -58,6 +58,8 @@ static const char *const k_edge_seg_zh[] = {
 };
 static const char *const k_edge_single_en[] = { "Only choice" };
 static const char *const k_edge_single_zh[] = { "唯一选项" };
+static const char *const k_edge_saves[] = { "20251208-140200", "20251207-221530",
+                                            "20251206-040115" };
 static const char *const k_edge_filter_en[] = { "Nearest", "Bilinear", "Bicubic (FSR)",
                                                 "Lanczos" };
 static const char *const k_edge_filter_zh[] = { "最近邻", "双线性", "双三次（FSR）", "Lanczos" };
@@ -87,6 +89,8 @@ int velum_scenario_cheat_count = 0;
  * has to live across the set_schema / set_page call. */
 static velum_action_btn_t g_btn_empty[4];
 static velum_action_btn_t g_btn_toolbar[4];
+/* The picker's verbs: an imported save is a command, not a stored value. */
+static velum_action_btn_t g_edge_pick_btns[3];
 velum_page_t velum_scenario_page_cheats_empty;
 velum_page_t velum_scenario_page_cheats_loaded;
 
@@ -521,6 +525,23 @@ void velum_scenario_build(void) {
             "画质、性能与手柄选项都将恢复默认值。已导入的金手指文件会保留，存档不会受到影响。"
             "此操作无法撤销。"));
         it->confirm_destructive = 1;
+
+        /* A picker whose verbs are chosen in its list: no step arrows, no value, no check.
+         * Choosing a save fires an action; the destructive slot asks before it overwrites. */
+        memset(g_edge_pick_btns, 0, sizeof g_edge_pick_btns);
+        for (int b = 0; b < 3; ++b)
+            g_edge_pick_btns[b].struct_size = (uint32_t)sizeof g_edge_pick_btns[b];
+        set_btn(&g_edge_pick_btns[0], "save1", k_edge_saves[0]);
+        set_btn(&g_edge_pick_btns[1], "save2", k_edge_saves[1]);
+        g_edge_pick_btns[1].disabled = 1;
+        set_btn(&g_edge_pick_btns[2], "save3", k_edge_saves[2]);
+        g_edge_pick_btns[2].destructive = 1;
+        g_edge_pick_btns[2].confirm_title =
+            velum_scenario_zh ? "覆盖这个存档？" : "Overwrite this save?";
+        g_edge_pick_btns[2].confirm_body =
+            velum_scenario_zh ? "原存档将被替换。" : "The existing save will be replaced.";
+        it = add_item(5, "edge_pick", S("Import save", "导入存档"), VELUM_ITEM_PICKER);
+        it->actions = g_edge_pick_btns; it->action_count = 3;
     }
 
     static str2 titles[6] = { { "Graphics", "画面" }, { "Performance", "性能" },

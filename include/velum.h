@@ -262,7 +262,13 @@ typedef enum velum_item_kind_t {
     VELUM_ITEM_SLIDER     = 3,
     VELUM_ITEM_DROPDOWN   = 4,  /* many choices, in a pushed overlay */
     VELUM_ITEM_PAGED_LIST = 5,  /* many choices, paged, committed on open */
-    VELUM_ITEM_ACTION_BAR = 6   /* a horizontal strip of 1-4 action buttons */
+    VELUM_ITEM_ACTION_BAR = 6,  /* a horizontal strip of 1-4 action buttons */
+    /* A list of verbs, opened deliberately: the row shows `Choose ▾`, A opens the options in
+     * the overlay, and the selected option fires on_action with its own id (after its own
+     * confirmation, when it declares one). It holds no value: nothing is written and on_change
+     * never fires. Use it when a strip would be too narrow and a list-backed value would lie
+     * about state (import a save, overwrite a file). */
+    VELUM_ITEM_PICKER     = 7
 } velum_item_kind_t;
 
 /* How a static item (`is_static == 1`) is drawn. This is presentation, not behavior: a static
@@ -289,9 +295,10 @@ typedef struct velum_value_t {
     float   f;   /* SLIDER: the value itself */
 } velum_value_t;
 
-/* One button inside a VELUM_ITEM_ACTION_BAR. A bar is a single focus stop: Left/Right move
- * between its buttons, A fires the selected one, and the whole strip never leaves the row it
- * sits on. Each button can carry its own confirmation. */
+/* One verb inside a VELUM_ITEM_ACTION_BAR strip or a VELUM_ITEM_PICKER list. A strip is a
+ * single focus stop (Left/Right move between its buttons, A fires the selected one); a picker
+ * lays the same verbs out as a paged list in the option overlay. Each button can carry its own
+ * confirmation. */
 typedef struct velum_action_btn_t {
     uint32_t struct_size;
     const char *id;            /* reported to on_action; also the key for set_item_state */
@@ -326,7 +333,7 @@ typedef struct velum_item_t {
     /* SEGMENTED / DROPDOWN / PAGED_LIST */
     const char *const *options;
     uint32_t option_count;
-    uint32_t page_size;        /* PAGED_LIST rows per page; 0 = a sane default */
+    uint32_t page_size;        /* PAGED_LIST/PICKER rows per page; 0 = a sane default */
 
     /* Declarative visibility: hidden unless item [visible_if_id] has integer value
      * [visible_if_int]. id NULL = always visible. */
@@ -348,11 +355,13 @@ typedef struct velum_item_t {
      * row is focused, and opens the read-only info modal on Y or a tap of the marker. */
     const char *detail_text;
 
-    /* VELUM_ITEM_ACTION_BAR buttons, `action_count` descriptors starting at `actions`, strided
-     * by the first button's own struct_size, so a host may append fields to a button without
-     * upgrading the whole array. The item owns the focus stop; `value.i` is the selected button
-     * index. `label` is optional and not drawn by the strip (use a static heading or summary
-     * above it). Ignored on every other kind. */
+    /* VELUM_ITEM_ACTION_BAR buttons, or the options of a VELUM_ITEM_PICKER: `action_count`
+     * descriptors starting at `actions`, strided by the first button's own struct_size, so a host
+     * may append fields to a button without upgrading the whole array. On a strip the item owns
+     * the focus stop and `value.i` is the selected button index; a strip holds at most four
+     * buttons, while a picker is paged and may hold as many as its host supplies. `label` is
+     * optional on a strip and is not drawn by it (use a static heading or summary above it); a
+     * picker always draws it. Ignored on every other kind. */
     const velum_action_btn_t *actions;
     uint32_t action_count;
 
@@ -514,7 +523,8 @@ typedef enum velum_sfx_t {
  * destroy is NOT: the call that fired the callback is still using the context. Defer it to
  * after the API call returns. */
 
-/* A ROW's action fired (after any confirmation). `id` is the item's id. */
+/* An action fired (after any confirmation): a ROW's id, an ACTION_BAR button's id, or a PICKER
+ * option's id. */
 typedef void (*velum_action_fn)(void *user, const char *item_id);
 
 /* User input changed a control's value. `id` and `value` describe the settled new state, and the
@@ -590,6 +600,9 @@ typedef struct velum_strings_t {
     const char *hint_section;       /* "L2 / R2  Jump" */
     const char *info_close;         /* "Close" */
     const char *info_scroll_hint;   /* "↑ / ↓  Scroll" */
+
+    /* A picker row's right-hand column (appended: hosts must recompile). "Choose". */
+    const char *pick;
 } velum_strings_t;
 
 /* ---------------------------------------------------------------------------------------------

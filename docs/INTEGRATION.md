@@ -270,7 +270,25 @@ Useful item fields:
 | `visible_if_id` + `visible_if_int` | Declarative dependency on another item's integer value |
 | `detail_text` | Read-only explanation, opened with `Y` or the detail cue |
 | `confirm_title` / `confirm_body` | Confirmation before a `ROW` action or an action button fires |
-| `actions` + `action_count` | The 1–4 buttons of a `VELUM_ITEM_ACTION_BAR` |
+| `actions` + `action_count` | The 1–4 buttons of a `VELUM_ITEM_ACTION_BAR`, or the options of a `VELUM_ITEM_PICKER` (paged, no button limit) |
+
+A `VELUM_ITEM_PICKER` is for a one-shot command whose argument is a choice: the row shows
+`Choose ▾`, its list has no current-value check, and choosing an option reports that option's
+`id` through `on_action`. It never calls `on_change` and never appears in `for_each_value`, so a
+host must not mirror it as a setting. An option with a `confirm_title` asks before it fires (on
+Cancel first when it is `destructive`), and a `disabled` option is shown but cannot be chosen:
+
+```c
+static const velum_action_btn_t k_saves[] = {
+    VELUM_ACTION_BTN("save_1", "20251208-140200"),
+    VELUM_ACTION_BTN_EX("save_2", "20251207-221530", .disabled = 1),
+    VELUM_ACTION_BTN_EX("save_3", "20251206-040115",
+                        .destructive = 1, .confirm_title = "Overwrite this save?"),
+};
+static const velum_item_t k_save_items[] = {
+    VELUM_PICKER("import_save", "Import Save", k_saves, VELUM_ARRAY_COUNT(k_saves)),
+};
+```
 
 A hidden item can never strand focus, and a segmented control that does not fit becomes the
 list-backed stepper automatically. Both are library behavior; do not duplicate them in the host.

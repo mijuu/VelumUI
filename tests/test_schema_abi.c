@@ -1130,6 +1130,7 @@ static void test_chrome_strings(void) {
     CHECK(strcmp(velum_str(c, VELUM_STR_INFO_CLOSE), "Close") == 0, "default info close label");
     CHECK(strcmp(velum_str(c, VELUM_STR_INFO_SCROLL), "↑ / ↓  Scroll") == 0,
           "default info scroll hint");
+    CHECK(strcmp(velum_str(c, VELUM_STR_PICK), "Choose") == 0, "default picker verb");
     API()->destroy(c);
 
     velum_config_t cfg;
@@ -1142,6 +1143,7 @@ static void test_chrome_strings(void) {
     cs.hint_page = "翻页";
     cs.hint_detail = "说明";
     cs.info_close = "关闭";
+    cs.pick = "挑选";
     cfg.strings = &cs;
     /* Everything else left NULL must fall back individually, not wholesale. */
 
@@ -1158,6 +1160,8 @@ static void test_chrome_strings(void) {
           "a per-field hint_detail override must be used");
     CHECK(strcmp(velum_str(z, VELUM_STR_INFO_CLOSE), "关闭") == 0,
           "a per-field info_close override must be used");
+    CHECK(strcmp(velum_str(z, VELUM_STR_PICK), "挑选") == 0,
+          "a per-field pick override must be used");
     CHECK(strcmp(velum_str(z, VELUM_STR_HINT_SECTION), "L2 / R2  Jump") == 0,
           "an unset hint_section keeps its default, got %s", velum_str(z, VELUM_STR_HINT_SECTION));
     API()->destroy(z);
@@ -2347,12 +2351,12 @@ static void test_log_diagnostics(void) {
     /* 3. A schema full of the mistakes a host actually makes. Each one is accepted (the context
      * still builds and still draws) and reported once. */
     {
-        static velum_item_t bad[6];
+        static velum_item_t bad[7];
         static velum_page_t bad_page[1];
         static velum_schema_t bad_schema;
 
         memset(bad, 0, sizeof bad);
-        for (int i = 0; i < 6; ++i) bad[i].struct_size = (uint32_t)sizeof bad[i];
+        for (int i = 0; i < 7; ++i) bad[i].struct_size = (uint32_t)sizeof bad[i];
 
         /* duplicate id */
         bad[0].id = "dup"; bad[0].label = "First"; bad[0].kind = VELUM_ITEM_SWITCH;
@@ -2367,11 +2371,13 @@ static void test_log_diagnostics(void) {
         bad[4].id = "empty"; bad[4].label = "Empty"; bad[4].kind = VELUM_ITEM_DROPDOWN;
         /* an action bar with no verbs */
         bad[5].id = "verbs"; bad[5].label = "Verbs"; bad[5].kind = VELUM_ITEM_ACTION_BAR;
+        /* a picker with no verbs */
+        bad[6].id = "pick"; bad[6].label = "Pick"; bad[6].kind = VELUM_ITEM_PICKER;
 
         memset(bad_page, 0, sizeof bad_page);
         bad_page[0].struct_size = (uint32_t)sizeof bad_page[0];
         bad_page[0].id = "bad"; bad_page[0].title = "Bad";
-        bad_page[0].items = bad; bad_page[0].item_count = 6;
+        bad_page[0].items = bad; bad_page[0].item_count = 7;
         memset(&bad_schema, 0, sizeof bad_schema);
         bad_schema.struct_size = (uint32_t)sizeof bad_schema;
         bad_schema.pages = bad_page; bad_schema.page_count = 1;
@@ -2383,7 +2389,7 @@ static void test_log_diagnostics(void) {
             log_reset(&g_log);
             API()->set_schema(c, &bad_schema);
             CHECK(g_log.n == 0, "validation must not run without on_log, got %d", g_log.n);
-            CHECK(c->item_total == 6, "a bad schema is still accepted, got %u", c->item_total);
+            CHECK(c->item_total == 7, "a bad schema is still accepted, got %u", c->item_total);
             API()->destroy(c);
         }
 
@@ -2404,6 +2410,7 @@ static void test_log_diagnostics(void) {
             CHECK(log_count("slider max") == 1, "an inverted slider range must be reported");
             CHECK(log_count("no options") == 1, "an empty option list must be reported");
             CHECK(log_count("no buttons") == 1, "an empty action bar must be reported");
+            CHECK(log_count("picker has no verbs") == 1, "an empty picker must be reported");
             CHECK(log_count_level(VELUM_LOG_ERROR) == 0,
                   "a bad schema is a warning, not an error, got %d errors",
                   log_count_level(VELUM_LOG_ERROR));
@@ -2491,6 +2498,7 @@ static void test_helpers_macros(void) {
         VELUM_DROPDOWN("map", "Map", k_maps, VELUM_ARRAY_COUNT(k_maps), 0),
         VELUM_PAGED_LIST("cheat", "Active cheat", k_maps, VELUM_ARRAY_COUNT(k_maps), 2, 0),
         VELUM_ACTION_BAR("verbs", k_btns, VELUM_ARRAY_COUNT(k_btns)),
+        VELUM_PICKER("import_save", "Import Save", k_btns, VELUM_ARRAY_COUNT(k_btns)),
         VELUM_NOTE("hint", "Tip", "Sharpness is applied after upscaling."),
         VELUM_NOTE_WARN("warn", "Heads up", "Restart required for this one."),
         VELUM_SUMMARY("ver", "Version", "2026.12"),
@@ -2509,9 +2517,9 @@ static void test_helpers_macros(void) {
     static const velum_schema_t k_schema = VELUM_SCHEMA(
         "Aetherfall", "1080p · 60 fps", k_pages, VELUM_ARRAY_COUNT(k_pages));
 
-    CHECK(VELUM_ARRAY_COUNT(k_items) == 11, "the count macro must count elements");
+    CHECK(VELUM_ARRAY_COUNT(k_items) == 12, "the count macro must count elements");
     CHECK(k_schema.struct_size == sizeof(velum_schema_t), "the schema macro must fill struct_size");
-    CHECK(k_pages[0].item_count == 11 && k_pages[0].items == k_items,
+    CHECK(k_pages[0].item_count == 12 && k_pages[0].items == k_items,
           "the page macro must take the array and its count verbatim");
     CHECK(k_pages[1].glyph != NULL && strcmp(k_pages[1].glyph, "M") == 0,
           "a page keeps the glyph it was given");
@@ -2530,14 +2538,17 @@ static void test_helpers_macros(void) {
           "an _EX tail must add fields without disturbing the short form");
     CHECK(k_items[6].kind == VELUM_ITEM_ACTION_BAR && k_items[6].action_count == 2,
           "the action bar macro must set the strip");
+    CHECK(k_items[7].kind == VELUM_ITEM_PICKER && k_items[7].action_count == 2 &&
+          k_items[7].actions == k_btns,
+          "the picker macro must set the verb list and its count");
     CHECK(k_btns[1].destructive && k_btns[1].confirm_title != NULL,
           "an action button _EX tail must add the confirmation");
-    CHECK(k_items[7].is_static && k_items[7].static_style == VELUM_STATIC_NOTE &&
-          k_items[7].subtitle != NULL, "the note macro must be a static note with a body");
-    CHECK(k_items[8].static_style == VELUM_STATIC_NOTE_WARN, "the warn note must say so");
-    CHECK(k_items[9].static_style == VELUM_STATIC_SUMMARY && k_items[9].right_badge != NULL,
+    CHECK(k_items[8].is_static && k_items[8].static_style == VELUM_STATIC_NOTE &&
+          k_items[8].subtitle != NULL, "the note macro must be a static note with a body");
+    CHECK(k_items[9].static_style == VELUM_STATIC_NOTE_WARN, "the warn note must say so");
+    CHECK(k_items[10].static_style == VELUM_STATIC_SUMMARY && k_items[10].right_badge != NULL,
           "the summary macro must carry the badge");
-    CHECK(k_items[10].kind == VELUM_ITEM_ROW && k_items[10].is_static == 0,
+    CHECK(k_items[11].kind == VELUM_ITEM_ROW && k_items[11].is_static == 0,
           "a plain row must stay focusable");
 
     /* The rail action. */
@@ -2563,7 +2574,7 @@ static void test_helpers_macros(void) {
         API()->set_schema(c, &k_schema);
         CHECK(g_log.n == 0, "a schema built from the helpers must be valid, got %d: %s",
               g_log.n, g_log.n > 0 ? g_log.msg[0] : "");
-        CHECK(c->item_total == 12, "both pages must be walked, got %u", c->item_total);
+        CHECK(c->item_total == 13, "both pages must be walked, got %u", c->item_total);
         API()->destroy(c);
     }
 }
@@ -2715,6 +2726,7 @@ static void test_locale_chrome(void) {
               "zh-Hans cancel, got %s", velum_str(c, VELUM_STR_CANCEL));
         CHECK(strcmp(velum_str(c, VELUM_STR_SETTINGS), "设置") == 0, "zh-Hans settings");
         CHECK(strcmp(velum_str(c, VELUM_STR_RESTART_BADGE), "需重启") == 0, "zh-Hans badge");
+        CHECK(strcmp(velum_str(c, VELUM_STR_PICK), "选择") == 0, "zh-Hans picker verb");
         CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "A  选择") == 0,
               "zh-Hans select keeps the generic glyph, got %s",
               velum_str(c, VELUM_STR_HINT_SELECT));
@@ -2742,6 +2754,7 @@ static void test_locale_chrome(void) {
               "zh-Hant reset toast");
         CHECK(strcmp(velum_str(c, VELUM_STR_PADTEST_TITLE), "手把測試") == 0,
               "zh-Hant padtest title");
+        CHECK(strcmp(velum_str(c, VELUM_STR_PICK), "選擇") == 0, "zh-Hant picker verb");
         CHECK(strcmp(velum_str(c, VELUM_STR_HINT_CATEGORY), "LB / RB  分類") == 0,
               "zh-Hant category on an Xbox pad");
         API()->destroy(c);
@@ -2753,6 +2766,7 @@ static void test_locale_chrome(void) {
               "ja select on a Switch pad, got %s", velum_str(c, VELUM_STR_HINT_SELECT));
         CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "キャンセル") == 0, "ja cancel");
         CHECK(strcmp(velum_str(c, VELUM_STR_CONFIRM), "決定") == 0, "ja confirm");
+        CHECK(strcmp(velum_str(c, VELUM_STR_PICK), "選択") == 0, "ja picker verb");
         CHECK(strcmp(velum_str(c, VELUM_STR_PADTEST_HOLD_EXIT), "A 長押しで終了") == 0,
               "ja hold-to-exit names the Switch button");
         API()->destroy(c);
@@ -2764,6 +2778,7 @@ static void test_locale_chrome(void) {
         CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Cancel") == 0, "en cancel is unchanged");
         CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "A  Select") == 0,
               "en select is unchanged");
+        CHECK(strcmp(velum_str(c, VELUM_STR_PICK), "Choose") == 0, "en picker verb is unchanged");
         API()->destroy(c);
     }
 
@@ -3567,6 +3582,45 @@ static void test_callback_reentrancy(void) {
     reenter_on_action_test();
     reenter_on_closed_test();
 }
+/* A strip is capped at four buttons; a picker is paged, so the same copy path must keep every
+ * verb its host supplies. */
+static void test_picker_keeps_every_verb(void) {
+    static velum_action_btn_t btns[6];
+    static velum_item_t it[1];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+    static const char *const ids[] = { "s0", "s1", "s2", "s3", "s4", "s5" };
+
+    memset(btns, 0, sizeof btns);
+    for (int i = 0; i < 6; ++i) {
+        btns[i].struct_size = (uint32_t)sizeof btns[i];
+        btns[i].id = ids[i];
+        btns[i].label = ids[i];
+    }
+    memset(it, 0, sizeof it);
+    item(&it[0], "pick", "Import save", VELUM_ITEM_PICKER);
+    it[0].actions = btns; it[0].action_count = 6;
+
+    memset(pg, 0, sizeof pg);
+    pg[0].struct_size = (uint32_t)sizeof pg[0];
+    pg[0].id = "p"; pg[0].title = "P"; pg[0].items = it; pg[0].item_count = 1;
+    memset(&sc, 0, sizeof sc);
+    sc.struct_size = (uint32_t)sizeof sc;
+    sc.game_title = "G"; sc.pages = pg; sc.page_count = 1;
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    CHECK(c != NULL, "a context for the picker copy");
+    if (!c) return;
+    API()->set_schema(c, &sc);
+    CHECK(c->items[0].action_count == 6,
+          "a picker must keep every verb, got %u", c->items[0].action_count);
+    CHECK(c->items[0].actions != btns && c->items[0].actions[5].id != ids[5],
+          "picker verbs must be owned copies, not the host's pointers");
+    CHECK(c->items[0].actions[4].label != NULL && c->items[0].actions[5].label != NULL,
+          "the fifth and sixth picker verbs must survive the copy");
+    API()->destroy(c);
+}
+
 void run_suite_schema_abi(void) {
     test_schema_lifecycle_cleanup();
     test_language_switch_keeps_values();
@@ -3584,6 +3638,7 @@ void run_suite_schema_abi(void) {
     test_config_on_change();
     test_log_diagnostics();
     test_helpers_macros();
+    test_picker_keeps_every_verb();
     test_helpers_loader();
     test_locale_chrome();
     layout_user_scale_test();

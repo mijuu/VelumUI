@@ -55,11 +55,12 @@ static void paint_hint_bar(velum_context_t *c, const velum_layout_t *L, const ve
     } else {
         hints[hn++] = velum_str(c, VELUM_STR_HINT_SELECT);
         hints[hn++] = velum_str(c, VELUM_STR_HINT_BACK);
-        /* A strip's cursor is not a value, so X would have nothing to reset: the hint would
-         * advertise a key that does nothing. */
+        /* A strip's cursor is not a value, and a picker holds no value at all, so X would have
+         * nothing to reset: the hint would advertise a key that does nothing. */
         const velum_item_t *fit = velum_focused_item(c);
-        int32_t strip = (fit && fit->kind == VELUM_ITEM_ACTION_BAR) ? 1 : 0;
-        if (!strip) hints[hn++] = velum_str(c, VELUM_STR_HINT_RESET);
+        int32_t no_reset = (fit && (fit->kind == VELUM_ITEM_ACTION_BAR ||
+                                    fit->kind == VELUM_ITEM_PICKER)) ? 1 : 0;
+        if (!no_reset) hints[hn++] = velum_str(c, VELUM_STR_HINT_RESET);
         hints[hn++] = velum_str(c, VELUM_STR_HINT_CATEGORY);
         /* Two extra actions appear only when they would do something: a focused row with a
          * detail text, and a page with sections or more rows than fit. */
@@ -490,7 +491,8 @@ static void draw_focusable_row(velum_context_t *c, const velum_layout_t *L,
         case VELUM_ITEM_SLIDER: right_w = cw * 0.42f; break;
         case VELUM_ITEM_SEGMENTED: right_w = cw * 0.50f; break;
         case VELUM_ITEM_DROPDOWN:
-        case VELUM_ITEM_PAGED_LIST: right_w = cw * 0.42f; break;
+        case VELUM_ITEM_PAGED_LIST:
+        case VELUM_ITEM_PICKER: right_w = cw * 0.42f; break;
         case VELUM_ITEM_ROW:
             /* A row's right column is exactly as wide as its badge: a reserved 32% would
              * leave the label short of a short badge and make the column look hollow. */
@@ -685,6 +687,10 @@ static void draw_focusable_row(velum_context_t *c, const velum_layout_t *L,
         case VELUM_ITEM_PAGED_LIST:
             velum_paint_select_value(c, it, wx, y, right_w, rh, body, t, s, focused,
                                      it->disabled, p->vis_index);
+            break;
+        case VELUM_ITEM_PICKER:
+            velum_paint_picker(c, it, wx, y, right_w, rh, body, t, s, focused, it->disabled,
+                               p->vis_index);
             break;
         case VELUM_ITEM_ROW:
         default: {

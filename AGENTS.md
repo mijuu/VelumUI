@@ -12,10 +12,14 @@ window management, animations timelines, or a general layout engine. If a reques
 those, it belongs in the host, not here.
 
 The widget set is closed: `ROW`, `SWITCH`, `SEGMENTED`, `SLIDER`, `DROPDOWN`, `PAGED_LIST`,
-`ACTION_BAR`, plus a `CONFIRM_MODAL`, a `TOAST`, and the read-only **controller test** surface
-(`open_gamepad_test`). `ACTION_BAR` was added with explicit user approval (a horizontal strip of
-1–4 verbs is the honest control for file-level actions); the set is therefore closed at **seven**
-widgets, and adding an eighth needs a design decision, not a commit.
+`ACTION_BAR`, `PICKER`, plus a `CONFIRM_MODAL`, a `TOAST`, and the read-only **controller test**
+surface (`open_gamepad_test`). `ACTION_BAR` was added with explicit user approval (a horizontal
+strip of 1–4 verbs is the honest control for file-level actions). `PICKER` was added with explicit
+user approval too: a one-shot command list (import a save, choose a file) is a verb list, not a
+stored value, so the row shows `Choose ▾`, its list draws no check, and choosing an option fires
+`on_action` with that option's id. The set is therefore closed at **eight** widgets, and adding a
+ninth needs a design decision, not a commit. `PICKER` reuses `velum_action_btn_t`, so a strip and
+a picker are the same verbs laid out differently: few verbs inline, many in a paged list.
 
 The controller test is a display, not an input device: hardware detection, family classification
 and the device name stay in the host, which pushes them with `set_gamepad_type` and

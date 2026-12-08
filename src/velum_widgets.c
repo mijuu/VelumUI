@@ -435,6 +435,37 @@ void velum_paint_select_value(velum_context_t *c,
     velum_text(c, x + w - chev_w, ty_mark, chev_w, "\xE2\x96\xBE", 0, chev_col, 1);   /* ▾ */
 }
 
+/* The right column of a picker row: a localized verb and the list marker, no value and no step
+ * slots. A picker is a command, so it has no state to show; focus is the marker turning accent
+ * and nothing moves. The verb window and the marker both open the list. */
+void velum_paint_picker(velum_context_t *c, const velum_item_t *it, float x, float y, float w,
+                        float h, float body, const velum_theme_t *t, float s, int32_t focused,
+                        int32_t disabled, int32_t focus_index) {
+    float chev_w = 16.0f * s;
+    float gap = 4.0f * s;
+    float value_w = w - chev_w - gap;
+    if (value_w < 0.0f) value_w = 0.0f;
+
+    int32_t item = velum_item_index_of(c, it);
+    velum_zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_VALUE, item, focus_index, -1,
+                   x, y, value_w, h, VELUM_ZONE_PRIO_PART);
+    {
+        float owe = chev_w > VELUM_STEP_TARGET_DP * s ? chev_w : VELUM_STEP_TARGET_DP * s;
+        velum_zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_LIST_OPENER, item, focus_index, -1,
+                       x + w - chev_w, y, owe, h, VELUM_ZONE_PRIO_PART);
+    }
+
+    velum_color_t word_col = disabled ? t->text_disabled : t->text_secondary;
+    float ty_body = y + h * 0.5f - body * 0.52f;
+    velum_text(c, x, ty_body, value_w, velum_str(c, VELUM_STR_PICK), 1, word_col, 1);
+
+    float title_px = t->type_title * s;
+    float ty_mark = y + h * 0.5f - title_px * 0.52f;
+    velum_color_t chev_col = disabled ? t->text_disabled
+                                      : (focused ? t->accent : t->text_secondary);
+    velum_text(c, x + w - chev_w, ty_mark, chev_w, "\xE2\x96\xBE", 0, chev_col, 1);   /* ▾ */
+}
+
 void velum_paint_slider(velum_context_t *c, const velum_item_t *it, int32_t focus,
                         float x, float y, float w, float h, const velum_theme_t *t, float s) {
     /* The read-out is measured before the track is sized, so a host format such as "%+.1f dB"

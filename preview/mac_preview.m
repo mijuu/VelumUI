@@ -232,6 +232,9 @@ static const state_def_t k_states[] = {
     { "disabled", .case_name = "disabled" },
     { "long-label", .case_name = "long-label" },
     { "long-confirm", .case_name = "long-confirm" },
+    { "picker", .case_name = "picker" },
+    { "picker-list", .case_name = "picker-list" },
+    { "picker-confirm", .case_name = "picker-confirm" },
     { "rail-focus", .case_name = "rail-focus" },
     { "stick-nav", .case_name = "stick-nav" },
 };
@@ -613,7 +616,8 @@ static void run_cheats_scene(const velum_api_t *api, velum_context_t *ui, int64_
 static const char *const k_cases[] = {
     "paged-mid", "paged-last", "autopage-first", "autopage-last",
     "long-value", "long-overlay", "long-ticker", "long-value-ticker", "long-seg", "single",
-    "disabled", "long-label", "long-confirm", "rail-focus", "stick-nav"
+    "disabled", "long-label", "long-confirm", "rail-focus", "stick-nav",
+    "picker", "picker-list", "picker-confirm"
 };
 
 static int case_known(const char *name) {
@@ -687,12 +691,22 @@ static void run_case(const velum_api_t *api, velum_context_t *ui, int64_t *now,
         id = "edge_label"; val = 1; row = 6;
     } else if (!strcmp(cn, "long-confirm")) {
         row = 7; open = 1;
+    } else if (!strcmp(cn, "picker") || !strcmp(cn, "picker-list") ||
+               !strcmp(cn, "picker-confirm")) {
+        row = 8;   /* the Edge page's last row: the import-save picker */
+        open = strcmp(cn, "picker") != 0;
     }
 
     press_n(api, ui, now, VELUM_BTN_R1, 5);   /* page index 5: Edge cases */
+    settle_frames(api, ui, now, 120);        /* the page enter spring, before the rows are walked */
     if (id) set_value_i(api, ui, id, val);
     press_n(api, ui, now, VELUM_BTN_DOWN, row);
     if (open) press_btn(api, ui, now, VELUM_BTN_A);
+    if (!strcmp(cn, "picker-confirm")) {
+        /* Skip the disabled second save and open the destructive one's confirmation. */
+        press_n(api, ui, now, VELUM_BTN_DOWN, 2);
+        press_btn(api, ui, now, VELUM_BTN_A);
+    }
     /* The two ticker demos wait past the 0.7 s dwell so the scroll offset is visible. */
     /* 75 frames = 600 ms: every spring is at rest and the long-value cases are still inside the
      * 0.7 s ticker dwell, so the snapshots show the pre-scroll state. */
@@ -950,6 +964,9 @@ static int run_headless(const opts_t *o) {
         if (use_vk) pixels = (uint8_t *)malloc((size_t)W * (size_t)H * 4);
 
         for (int pass = 0; pass < 2; ++pass) {
+            /* The first render lays the page out, which is when focus-follow can move the
+             * scroll target; settle the springs on that target before the frame is kept. */
+            if (pass == 1) settle_frames(api, ui, &now, 45);
             if (pass == 1 && o->cheats_jump) settle_frames(api, ui, &now, 90);
             if (use_vk) {
                 if (!vk_host_begin_frame(vk, &f)) {

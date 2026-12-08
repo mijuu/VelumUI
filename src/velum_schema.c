@@ -77,9 +77,10 @@ static int32_t item_clone(const velum_context_t *c, velum_item_t *di, const void
     }
     if (di->actions && di->action_count) {
         uint32_t n = di->action_count;
-        if (n > VELUM_ACTION_BAR_MAX) {
+        if (di->kind == VELUM_ITEM_ACTION_BAR && n > VELUM_ACTION_BAR_MAX) {
             /* A strip of five verbs has no honest layout, so the extra buttons are dropped
-             * rather than squeezed: say so, because the host lost an action. */
+             * rather than squeezed: say so, because the host lost an action. A picker is paged,
+             * so it keeps every button its host supplies. */
             velum_log(c, VELUM_LOG_WARN,
                       "item '%s': action_count %u exceeds the %d-button limit; the rest are "
                       "dropped",
@@ -109,8 +110,9 @@ static int32_t item_clone(const velum_context_t *c, velum_item_t *di, const void
             di->actions = NULL;
             di->action_count = 0;
         }
-        /* The selection must start on a button that can actually fire. */
-        if (di->actions && di->action_count) {
+        /* The strip's cursor must start on a button that can actually fire. A picker has no
+         * cursor: its list opens on the first enabled option every time. */
+        if (di->kind == VELUM_ITEM_ACTION_BAR && di->actions && di->action_count) {
             int32_t sel = di->value.i;
             if (sel < 0) sel = 0;
             if (sel >= (int32_t)di->action_count) sel = (int32_t)di->action_count - 1;
@@ -199,6 +201,8 @@ static void schema_validate(const velum_context_t *c) {
         }
         if (!it->is_static && it->kind == VELUM_ITEM_ACTION_BAR && it->action_count == 0)
             velum_log(c, VELUM_LOG_WARN, "item '%s': action bar has no buttons", id);
+        if (!it->is_static && it->kind == VELUM_ITEM_PICKER && it->action_count == 0)
+            velum_log(c, VELUM_LOG_WARN, "item '%s': picker has no verbs", id);
 
         /* A later item with the same id shadows the earlier one for set_value and for
          * visible_if_id, which is never what a host meant. */
@@ -539,25 +543,29 @@ void velum_set_item_state(velum_context_t *c, const char *item_id, int32_t disab
     if (!c || !item_id) return;
     const velum_item_t *found = velum_find_item(c, item_id, NULL, NULL);
     if (!found) {
-        /* A button id is not an item id: a strip is patched through its own buttons, so the
-         * host can grey out one verb ("Disable all" with nothing enabled) without rebuilding
-         * the page it is drawing. A badge belongs to the row, not to a button, so a badge-only
-         * patch has nothing to look for here. */
+        /* A button id is not an item id: a strip or a picker is patched through its own
+         * buttons, so the host can grey out one verb ("Disable all" with nothing enabled) without
+         * rebuilding the page it is drawing. A badge belongs to the row, not to a button, so a
+         * badge-only patch has nothing to look for here. */
         if (!*item_id) return;
         if (disabled >= 0) {
             for (uint32_t i = 0; i < c->item_total; ++i) {
                 velum_item_t *bar = &c->items[i];
-                if (bar->kind != VELUM_ITEM_ACTION_BAR || !bar->actions) continue;
+                if ((bar->kind != VELUM_ITEM_ACTION_BAR && bar->kind != VELUM_ITEM_PICKER) ||
+                    !bar->actions)
+                    continue;
                 uint32_t n = bar->action_count;
-                if (n > VELUM_ACTION_BAR_MAX) n = VELUM_ACTION_BAR_MAX;
+                if (bar->kind == VELUM_ITEM_ACTION_BAR && n > VELUM_ACTION_BAR_MAX)
+                    n = VELUM_ACTION_BAR_MAX;
                 for (uint32_t b = 0; b < n; ++b) {
                     velum_action_btn_t *btn = (velum_action_btn_t *)&bar->actions[b];
                     if (!btn->id || strcmp(btn->id, item_id) != 0) continue;
                     int32_t d = disabled ? 1 : 0;
                     if (btn->disabled == d) return;
                     btn->disabled = d;
-                    /* A selection may not sit on a button that can no longer fire. */
-                    if (d && bar->value.i == (int32_t)b) {
+                    /* A strip's cursor may not sit on a button that can no longer fire; a picker has
+                     * no cursor. */
+                    if (d && bar->kind == VELUM_ITEM_ACTION_BAR && bar->value.i == (int32_t)b) {
                         int32_t next = velum_action_bar_next(bar, -1, 1, n);
                         if (next >= 0) bar->value.i = next;
                         velum_sync_item_spring(c, bar, 0);

@@ -171,6 +171,7 @@ typedef enum velum_string_kind_t {
     VELUM_STR_HINT_SECTION,
     VELUM_STR_INFO_CLOSE,
     VELUM_STR_INFO_SCROLL,
+    VELUM_STR_PICK,
     VELUM_STR_COUNT
 } velum_string_kind_t;
 
@@ -659,6 +660,9 @@ uint32_t velum_total_visible_focusable(const velum_context_t *c);
 int32_t velum_item_pending_restart(const velum_context_t *c, const velum_item_t *it);
 /* The single source of truth for how many options one overlay page holds. */
 uint32_t velum_option_page_size(const velum_item_t *it);
+/* How many entries a pushed option list shows: `option_count` for a list-backed value, the
+ * button count for a PICKER. */
+uint32_t velum_list_count(const velum_item_t *it);
 
 /* core.c — state transitions the input and overlay modules drive */
 void velum_sfx(velum_context_t *c, velum_sfx_t id);
@@ -740,8 +744,8 @@ void velum_open_option_overlay(velum_context_t *c, const velum_item_t *it);
 void velum_open_confirm_modal(velum_context_t *c, const velum_item_t *it);
 void velum_open_rail_confirm(velum_context_t *c);   /* the rail action's confirmation (chrome, no item) */
 void velum_confirm_fire(velum_context_t *c, const velum_item_t *it, int32_t confirmed);
-/* Opens the confirmation for one button of an ACTION_BAR item (or for the item itself when it
- * carries its own confirm_title). */
+/* Opens the confirmation for one button of an ACTION_BAR strip or one option of a PICKER (or for
+ * the item itself when it carries its own confirm_title). */
 void velum_open_action_confirm(velum_context_t *c, const velum_item_t *it, int32_t btn_idx);
 /* Dims the frame and asks the active (or closing) surface to lay itself out. */
 void velum_layout_overlay(velum_context_t *c, const velum_layout_t *L, const velum_theme_t *t,

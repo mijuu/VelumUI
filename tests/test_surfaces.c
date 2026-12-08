@@ -1594,12 +1594,62 @@ static void test_detail_and_info_modal(void) {
     API()->destroy(c);
 }
 
+static void test_picker_pager(void) {
+    static velum_item_t it[1];
+    static velum_action_btn_t btns[7];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+    static const char *const labels[] = { "Slot 0", "Slot 1", "Slot 2", "Slot 3",
+                                          "Slot 4", "Slot 5", "Slot 6" };
+
+    memset(btns, 0, sizeof btns);
+    for (int i = 0; i < 7; ++i) {
+        btns[i].struct_size = (uint32_t)sizeof btns[i];
+        btns[i].id = labels[i];
+        btns[i].label = labels[i];
+    }
+    memset(it, 0, sizeof it);
+    item(&it[0], "pick", "Import save", VELUM_ITEM_PICKER);
+    it[0].actions = btns; it[0].action_count = 7; it[0].page_size = 3;
+
+    velum_context_t *c = make_single_item_ctx(it, 1, pg, &sc, VELUM_LAYOUT_CARD_CENTER);
+    render_null(c, 2400, 1080);
+    c->item = 0;
+    int before = g_actions;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_LIST && c->overlay_sel == 0 && c->overlay_page == 0,
+          "a paged picker must open on its first verb (sel=%d page=%d)",
+          c->overlay_sel, c->overlay_page);
+    advance_ms(c, 500); render_null(c, 2400, 1080);
+    CHECK(find_text_cmd(c, "1 / 3", 2) != NULL,
+          "a paged picker must show the same ‹ n / m › footer as a paged list");
+    CHECK(find_text_cmd(c, "\xE2\x80\xB9", 2) != NULL &&
+          find_text_cmd(c, "\xE2\x80\xBA", 2) != NULL, "the picker pager must have both arrows");
+    CHECK(find_text_cmd(c, "← / →  Page", 2) != NULL,
+          "a paged picker must name the paging input");
+    CHECK(find_text_cmd(c, "\xE2\x9C\x93", 1) == NULL, "a picker list never draws a check");
+
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->overlay_page == 1 && c->overlay_sel == 3,
+          "Right must page the picker and select the page's first verb (sel=%d page=%d)",
+          c->overlay_sel, c->overlay_page);
+    render_null(c, 2400, 1080);
+    CHECK(find_text_cmd(c, "2 / 3", 2) != NULL, "the picker footer must follow the page");
+
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_NONE && g_actions == before + 1,
+          "A on a paged picker verb must fire once and close (overlay=%d actions=%d)",
+          c->overlay, g_actions - before);
+    API()->destroy(c);
+}
+
 void run_suite_surfaces(void) {
     test_toast_motion();
     test_toast_stale_dt();
     test_toast_anchors();
     test_overlays();
     test_overlay_gutter_and_pager();
+    test_picker_pager();
     test_modal_body_wraps();
     test_modal_body_wraps_cjk();
     test_modal_body_clamps();

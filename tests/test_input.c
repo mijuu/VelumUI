@@ -758,7 +758,209 @@ static void test_select_stepper(void) {
     API()->destroy(c);
 }
 
-/* The family label is chrome only: the same button still toggles a switch and fires a row. */
+/* A picker is a command row, not a setting: it shows the localized verb and `▾`, holds no
+ * value, and A opens its verb list. Left/Right, L2/R2 and X do nothing; the chosen verb fires
+ * on_action with its own id and never on_change. A destructive verb asks first, exactly like a
+ * strip button, and a disabled verb is shown but skipped. */
+static int g_pk_action_n = 0;
+static char g_pk_action_id[32];
+static int g_pk_change_n = 0;
+
+static void pk_action_cb(void *user, const char *id) {
+    (void)user;
+    ++g_pk_action_n;
+    g_pk_action_id[0] = 0;
+    if (id) snprintf(g_pk_action_id, sizeof g_pk_action_id, "%s", id);
+}
+
+static void pk_change_cb(void *user, const char *id, velum_value_t v) {
+    (void)user; (void)id; (void)v; ++g_pk_change_n;
+}
+
+static int g_pk_visit_n = 0;
+static int g_pk_visit_saw_picker = 0;
+
+static void pk_visit_cb(void *user, const char *id, velum_item_kind_t kind,
+                        const velum_value_t *v) {
+    (void)user; (void)kind; (void)v;
+    ++g_pk_visit_n;
+    if (id && strcmp(id, "import") == 0) g_pk_visit_saw_picker = 1;
+}
+
+static void test_picker(void) {
+    static velum_item_t it[2];
+    static velum_action_btn_t btns[3];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+
+    memset(btns, 0, sizeof btns);
+    for (int i = 0; i < 3; ++i) btns[i].struct_size = (uint32_t)sizeof btns[i];
+    btns[0].id = "save1"; btns[0].label = "20251208-140200";
+    btns[1].id = "save2"; btns[1].label = "20251207-221530";
+    btns[1].disabled = 1;
+    btns[2].id = "save3"; btns[2].label = "20251206-040115";
+    btns[2].destructive = 1;
+    btns[2].confirm_title = "Overwrite this save?";
+    btns[2].confirm_body = "The existing slot will be replaced.";
+
+    memset(it, 0, sizeof it);
+    item(&it[0], "import", "Import save", VELUM_ITEM_PICKER);
+    it[0].actions = btns; it[0].action_count = 3;
+    it[0].has_default = 1;      /* must still be inert: a picker has no value to reset */
+    item(&it[1], "after", "Another row", VELUM_ITEM_SWITCH);
+
+    memset(pg, 0, sizeof pg);
+    pg[0].struct_size = (uint32_t)sizeof pg[0];
+    pg[0].id = "p"; pg[0].title = "Saves";
+    pg[0].items = it; pg[0].item_count = 2;
+    memset(&sc, 0, sizeof sc);
+    sc.struct_size = (uint32_t)sizeof sc;
+    sc.game_title = "G"; sc.pages = pg; sc.page_count = 1;
+
+    /* The action callback is a config field, so the fixture builds its own context. */
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+    cfg.on_action = pk_action_cb;
+    velum_context_t *c = API()->create(&cfg);
+    API()->set_schema(c, &sc);
+    API()->open(c, g_now);
+    API()->set_on_change(c, pk_change_cb);
+    g_pk_action_n = 0; g_pk_change_n = 0;
+    advance_ms(c, 700); render_null(c, 1920, 1080);
+
+    CHECK(velum_page_visible_focusable(c, 0) == 2, "both rows must be focus stops, got %d",
+          velum_page_visible_focusable(c, 0));
+    int32_t r = row_of_item(c, 0);
+    CHECK(r >= 0, "the picker row must be laid out");
+    CHECK(find_text_in_row(c, "\xE2\x80\xB9", 0, r) == NULL &&
+          find_text_in_row(c, "\xE2\x80\xBA", 0, r) == NULL,
+          "a picker row must show no step arrows");
+    CHECK(find_text_in_row(c, "\xE2\x96\xBE", 0, r) != NULL,
+          "a picker row keeps its list marker");
+    CHECK(find_text_in_row(c, velum_str(c, VELUM_STR_PICK), 1, r) != NULL,
+          "a picker row shows the choose verb");
+    CHECK(find_text_cmd(c, "X  Reset", 2) == NULL,
+          "a picker must not advertise a reset that does nothing");
+
+    /* Stepping and reset are inert: a picker is not a value. */
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    pad(c, VELUM_BTN_LEFT); pad(c, 0);
+    pad(c, VELUM_BTN_R2); pad(c, 0);
+    pad(c, VELUM_BTN_L2); pad(c, 0);
+    pad(c, VELUM_BTN_X); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_NONE && g_pk_action_n == 0 && g_pk_change_n == 0,
+          "step keys and X must do nothing on a picker (overlay=%d actions=%d changes=%d)",
+          c->overlay, g_pk_action_n, g_pk_change_n);
+
+    /* A opens the list on its first enabled option; there is no current-value check. */
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_LIST && c->overlay_sel == 0,
+          "A must open the picker list on its first enabled option (overlay=%d sel=%d)",
+          c->overlay, c->overlay_sel);
+    advance_ms(c, 500); render_null(c, 1920, 1080);
+    CHECK(find_text_cmd(c, "20251208-140200", 1) != NULL, "the first verb must be drawn");
+    CHECK(find_text_cmd(c, "20251207-221530", 1) != NULL,
+          "a disabled verb is shown, not hidden");
+    CHECK(find_text_cmd(c, "\xE2\x9C\x93", 1) == NULL,
+          "a picker list must never draw a current-value check");
+    CHECK(count_zones(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW) == 3,
+          "every verb keeps a hit zone, disabled or not");
+
+    /* Down skips the disabled verb; the destructive one is tinted. */
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->overlay_sel == 2, "Down must skip the disabled verb, got %d", c->overlay_sel);
+    render_null(c, 1920, 1080);
+    const velum_cmd_t *danger = find_text_cmd(c, "20251206-040115", 1);
+    CHECK(danger && color_is(danger->fill, c->theme.danger),
+          "a destructive verb is tinted danger in the list");
+
+    /* A opens that verb's confirmation, open on Cancel, and Cancel fires nothing. */
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_CONFIRM && c->overlay_action_idx == 2 &&
+          c->overlay_sel == 0,
+          "a verb with a confirm_title must ask first (overlay=%d idx=%d sel=%d)",
+          c->overlay, c->overlay_action_idx, c->overlay_sel);
+    advance_ms(c, 500); render_null(c, 1920, 1080);
+    CHECK(find_text_cmd(c, "Overwrite this save?", 0) != NULL,
+          "the confirmation must use the verb's own title");
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_NONE && g_pk_action_n == 0,
+          "Cancel must close without firing");
+
+    /* Confirming reports the verb's own id, closes, and writes no value. */
+    advance_ms(c, 900);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_LIST, "A must reopen the list");
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_CONFIRM, "the destructive verb must ask again");
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(g_pk_action_n == 1 && strcmp(g_pk_action_id, "save3") == 0,
+          "Confirm must fire the verb id, got '%s' (%d)", g_pk_action_id, g_pk_action_n);
+    CHECK(c->overlay == VELUM_OVERLAY_NONE && API()->lifecycle(c) == VELUM_STATE_OPEN,
+          "committing a verb must close the list and keep the menu open");
+    CHECK(g_pk_change_n == 0 && c->items[0].value.i == 0,
+          "a picker must never write a value (changes=%d value=%d)",
+          g_pk_change_n, c->items[0].value.i);
+
+    /* A plain verb fires directly on A. */
+    advance_ms(c, 900);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(g_pk_action_n == 2 && strcmp(g_pk_action_id, "save1") == 0,
+          "a plain verb must fire on A, got '%s' (%d)", g_pk_action_id, g_pk_action_n);
+    CHECK(c->overlay == VELUM_OVERLAY_NONE, "a plain verb must close the list");
+    CHECK(!API()->is_modified(c, "import"), "a picker is never modified as a value");
+    CHECK(!API()->needs_restart(c), "a picker never asks for a restart");
+    g_pk_visit_n = 0; g_pk_visit_saw_picker = 0;
+    API()->for_each_value(c, pk_visit_cb, NULL);
+    CHECK(g_pk_visit_n == 1 && !g_pk_visit_saw_picker,
+          "for_each_value must skip a picker (visited=%d)", g_pk_visit_n);
+
+    /* Pointer: a tap anywhere on the row opens the list; a tap on a disabled verb is inert;
+     * a tap on an enabled verb fires it. */
+    advance_ms(c, 900);
+    render_null(c, 1920, 1080);
+    const velum_zone_t *rowz = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 0, -1);
+    CHECK(rowz != NULL, "the picker row must have a row zone");
+    if (rowz) {
+        pt_click(c, rowz->x + rowz->w * 0.2f, rowz->y + rowz->h * 0.5f);
+        CHECK(c->overlay == VELUM_OVERLAY_LIST,
+              "a tap on the picker row must open its list");
+    }
+    advance_ms(c, 500); render_null(c, 1920, 1080);
+    const velum_zone_t *zdis = find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW, -1, 1);
+    CHECK(zdis != NULL, "the disabled verb must keep its zone");
+    if (zdis) {
+        pt_click(c, zone_cx(zdis), zone_cy(zdis));
+        CHECK(c->overlay == VELUM_OVERLAY_LIST && c->overlay_sel == 0,
+              "a tap on a disabled verb must not move the selection or fire");
+    }
+    const velum_zone_t *z0 = find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW, -1, 0);
+    if (z0) {
+        pt_click(c, zone_cx(z0), zone_cy(z0));
+        CHECK(g_pk_action_n == 3 && strcmp(g_pk_action_id, "save1") == 0,
+              "a tap on an enabled verb must fire it, got '%s' (%d)",
+              g_pk_action_id, g_pk_action_n);
+        CHECK(c->overlay == VELUM_OVERLAY_NONE, "a tapped verb must close the list");
+    }
+
+    /* The host can still grey out one verb by its id, like a strip button. */
+    API()->set_item_state(c, "save1", 1, NULL);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_LIST && c->overlay_sel == 2,
+          "set_item_state must disable a picker verb (overlay=%d sel=%d)",
+          c->overlay, c->overlay_sel);
+    pad(c, VELUM_BTN_B); pad(c, 0);
+
+    API()->set_on_change(c, NULL);
+    API()->destroy(c);
+}
+
 static void test_gamepad_type_keeps_semantics(void) {
     const velum_gamepad_type_t types[3] = { VELUM_GAMEPAD_GENERIC, VELUM_GAMEPAD_PLAYSTATION,
                                             VELUM_GAMEPAD_SWITCH };
@@ -1531,6 +1733,7 @@ void run_suite_input(void) {
     test_pointer_label_inert();
     test_pointer_overlay_pager();
     test_select_stepper();
+    test_picker();
     test_gamepad_type_keeps_semantics();
     test_static_items_and_focus();
     test_section_and_page_jump();

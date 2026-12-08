@@ -68,3 +68,7 @@ mv|54_display_tablet_card_en.png|castle|slate|card|en|default|display=tablet,dpi
 mv|55_display_desktop_1440p_en.png|castle|slate|card|en|default|display=desktop,dpi=200|2560x1440|1|-|-|0|1
 mv|56_display_desktop_21x9_zh.png|castle|obsidian|drawer|zh|default|display=desktop,dpi=160|3440x1440|1|-|-|0|1
 mv|57_display_tv_4k_card_zh.png|castle|obsidian|card|zh|default|display=tv,overscan|3840x2160|1|-|-|0|1
+m|58_picker_row_phone_zh.png|castle|obsidian|drawer|zh|picker|-|2400x1080|1|-|-|0|1
+m|59_picker_list_phone_zh.png|castle|obsidian|drawer|zh|picker-list|-|2400x1080|1|-|-|0|1
+m|60_picker_confirm_phone_zh.png|castle|obsidian|drawer|zh|picker-confirm|-|2400x1080|1|-|-|0|1
+m|61_picker_list_card_en.png|castle|slate|card|en|picker-list|-|2560x1600|1|-|-|0|1

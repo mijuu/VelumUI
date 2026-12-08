@@ -243,8 +243,8 @@ One compilation unit each, all inside the single `libvelum`:
 | `velum_input.c` | gamepad and pointer queues, root semantics, slider drag, touch/wheel scroll | re-derive geometry, or name a surface |
 | `velum_layout.c` | hit zones, row planning, the two presets, the page-transition transform, hit testing | change page/focus/selection, or emit a primitive inline |
 | `velum_canvas.c` | the draw primitives: rects, shadows, borders, text runs, clip push/pop, paragraphs, measure, the panel chrome | plan a row, decide focus, or know a widget kind |
-| `velum_widgets.c` | the closed set `ROW`/`SWITCH`/`SEGMENTED`/`SLIDER`/`DROPDOWN`/`PAGED_LIST`/`ACTION_BAR` paints | be extendable from the host |
-| `velum_overlay.c` | the option list, the confirm modal, the surface registry | know the root list's geometry |
+| `velum_widgets.c` | the closed set `ROW`/`SWITCH`/`SEGMENTED`/`SLIDER`/`DROPDOWN`/`PAGED_LIST`/`ACTION_BAR`/`PICKER` paints | be extendable from the host |
+| `velum_overlay.c` | the option list (a value's options or a picker's verbs), the confirm modal, the surface registry | know the root list's geometry |
 | `velum_toast.c` | the non-blocking notice channel: ring queue, dwell clock, push-up springs, the four tone badges and the anchored pill layout | add a hit zone, take focus, or be reachable from the surface registry |
 | `velum_padtest.c` | the controller test surface, start to finish | mutate the schema |
 | `velum_info.c` | the read-only scrollable info modal surface, start to finish | mutate the schema |
@@ -434,6 +434,13 @@ version 1.
   fields to one button without upgrading the whole array. `VELUM_STATIC_SUMMARY` was appended to
   `velum_static_style_t`, so an old host's `static_style` values keep their old meaning and a
   summary only appears when a host asks for one.
+- The picker is the same rule again. `VELUM_ITEM_PICKER` was appended to `velum_item_kind_t`
+  (value 7, so every existing kind keeps its number), reuses `actions`/`action_count` with the
+  same `velum_action_btn_t` descriptors a strip uses, and adds no field to `velum_item_t`. Unlike
+  a strip it is paged and keeps every button the host supplies (the four-button cap is a strip
+  layout rule, never a picker limit). `velum_strings_t` grew `pick` (the row's `Choose` verb) at
+  the end, completed from the locale preset when a host leaves it NULL, and `set_item_state` can
+  now patch a picker's verbs by button id exactly as it patches a strip's.
 - Host **arrays** are strided by each element's own `struct_size`, not by the size this library
   was built with (`velum_elem_stride`): `velum_schema_t::pages`, `velum_page_t::items` and
   `velum_item_t::actions`. A host compiled against an older, shorter descriptor is therefore read

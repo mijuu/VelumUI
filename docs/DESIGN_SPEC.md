@@ -37,6 +37,10 @@ one is a bug, not a style opinion.
    current value"; `‹ n / m ›` means paging. A list-backed value is never edited blind: the
    focused row shows its step availability and emphasizes `▾`; an arrow that cannot be used is
    hidden but keeps its slot, so the value never shifts; `A` always opens the complete list.
+   A `VELUM_ITEM_PICKER` row is the exception that proves the grammar: it shows the localized
+   verb `Choose ▾` instead of a value, has no `‹`/`›`, and `Left`/`Right` and `L2`/`R2` are
+   inert. Its list is a command list: `A` fires the chosen verb's own action and never writes a
+   value.
 6. **Token and grid discipline.** Three type sizes, a `4, 8, 12, 16, 24, 32 dp` grid, no
    half-step font sizes (no `0.82 × caption`) and no ad-hoc alphas. Derived chrome may combine
    tokens (a border is `warn` at 60% opacity); it may not invent a new ramp.
@@ -85,7 +89,7 @@ one is a bug, not a style opinion.
    tone lives in the bar and the heading and nowhere else.
    A static item takes vertical space in the page, is revealed with the focused row below it, and
    registers no hit zone: `Up`/`Down` step over it and a tap can never land on it. The widget set
-   stays closed at seven (§3b); a page that is mostly structure is still one declarative schema,
+   stays closed at eight (§3b); a page that is mostly structure is still one declarative schema,
    not a second layout engine.
 
 14. **A button strip is one focus stop, and its verbs are not values.**
@@ -140,7 +144,19 @@ one is a bug, not a style opinion.
     X/category hints. Shoulders switch category from the action and pull focus back into the
     new page's first row; `Left`/`Right` are inert because a top-level action has no second
     level. The action takes no place in a page, registers no row and changes no value, so the
-    widget set stays closed at seven.
+    widget set stays closed at eight.
+
+17. **A picker is a command list, not a value.**
+    `VELUM_ITEM_PICKER` is the eighth widget: a row of verbs that is opened deliberately. The
+    row draws the localized `Choose` verb and its `▾`; `A` (or a tap anywhere on the row) pushes
+    the same option overlay a `DROPDOWN` uses; and choosing an option fires `on_action` with that
+    option's own id. It holds no value: no path calls `on_change`, there is no current-value
+    check in its list, `X` is inert because there is nothing to reset, and nothing enters the
+    restart baseline or `for_each_value`. A `destructive` option is tinted `danger` in the list,
+    a disabled option stays visible but is skipped by `Up`/`Down` and inert to `A` and taps, and
+    an option with a `confirm_title` opens the confirmation surface a strip button uses, with
+    Cancel first when the option is destructive. Use it when a strip is too narrow and a
+    list-backed value would lie about state: importing a save, choosing a file to overwrite.
 
 ## 1. Scale and grid
 
@@ -341,6 +357,7 @@ Derived chrome composes the tokens above; it adds no geometry fields:
 | overlay check | size `type_body`; right edge `pad_x` inside the overlay border; option text stops `8 dp` before the check |
 | overlay pager | height `line_caption + 16 dp`; `‹`, counter, `›` separated by `8 dp`, centred; the first/last arrow is `text_disabled`, the rest `accent` |
 | list-backed value (`DROPDOWN`, `PAGED_LIST`, collapsed `SEGMENTED`) | `42%` column: `[‹ 16] [4] [value] [4] [› 16] [4] [▾ 16]`; value `type_body`, glyphs `type_title`; every slot is always reserved; `▾` is always visible (focused `accent`, unfocused `text_secondary`, disabled `text_disabled`); a focused row also shows `‹`/`›`, omitting a boundary arrow |
+| picker (`VELUM_ITEM_PICKER`) | the same `42%` column with no step slots: `[verb] [4] [▾ 16]`; the verb is the localized `Choose`, `type_body`, `text_secondary` (`text_disabled` when unavailable); `▾` is always visible and turns `accent` on focus. Nothing in the column is a value, so nothing can truncate into a lie: a long translation ellipsises like a label |
 | controller test | device pill: `surface_sunken` + 1 dp `accent` at 55% opacity, `accent` caption; Close: `surface_sunken` + 1 dp `hairline_strong`, `text_primary` body; hold bar: `surface_sunken` track + `accent` fill at `slider_track_h`, drawn **only while holding**; diagram: `surface_sunken` body with `surface_raised` controls that turn `accent` when active, stick wells with a `hairline` rest crosshair and an `accent` thumb on motion/click, `lt`/`rt` analog bars with a percentage read-out |
 | slider read-out (`VELUM_ITEM_SLIDER`) | `type_caption`, `text_secondary`, right-aligned in a column that starts at `slider_value_w` and grows to fit the formatted value, capped at 42% of the control width with the track held at 40 dp minimum. The number is **rounded half away from zero** and never prints `-0`. Decimals come from `step_f` unless the item names a `value_format`: none for a whole or zero step, one for a 0.1 multiple, two otherwise (`1.5` at step `0.5`, `1.25` at step `0.25`). `value_format` accepts literal text around exactly one `%[flags][width][.precision](f\|F\|g\|G)` conversion, with `%%` for a literal percent (`"%.0f%%"` → `85%`, `"%+.1f dB"` → `+3.5 dB`); any other conversion, a second conversion or no conversion rejects the whole format and the auto form is used, so a host typo can never reach `printf` |
 | section header (`VELUM_STATIC_SECTION`) | height `section_h`; `text_secondary` caption baseline sitting on a 1 dp `hairline` rule at the band's bottom edge; no box, no background |
@@ -361,8 +378,9 @@ Strings the library draws itself (not game content) come from `velum_strings_t` 
 Each field is independent: a NULL field falls back to its English default, so a locale may translate
 only the hint bar or only the modal buttons. The full set is: the four hint-bar slots, `cancel`,
 `confirm`, `restart_badge`, `settings_title`, `confirm_title`, `reset_to_default`,
-`page_counter_format` (a two-int printf format), and `hint_page` (the `← / →` paging slot shown
-only inside a multi-page overlay; `L2 / R2` still page). `padtest_title`, `padtest_close`,
+`page_counter_format` (a two-int printf format), `hint_page` (the `← / →` paging slot shown
+only inside a multi-page overlay; `L2 / R2` still page), and `pick` (the `Choose` verb in a
+`PICKER` row). `padtest_title`, `padtest_close`,
 `padtest_hold_exit` and `padtest_hint` belong to the controller test; `padtest_hold_exit` is
 family-aware when left NULL (`Hold ○ to exit` on PlayStation, `Hold A to exit` on Switch,
 `Hold B to exit` otherwise) so a host that only sets `gamepad_type` still gets the right glyph.
@@ -636,6 +654,9 @@ blur still runs once per `backdrop_revision`.
   `text_secondary` at rest and `text_disabled` on a disabled row; only the actionable step arrows
   are `accent` too. `Left`/`Right` still step the value, and the overlay keeps its check, pager
   and current-page opening.
+- A `PICKER` row uses the same `42%` control column with only the verb and the marker:
+  `Choose ▾` (localized), no step slots and no value. It is a command, so its whole row is the
+  button: `A` or a tap anywhere on it opens the list, whose verbs have no check.
 
 ### Toast chrome
 
@@ -887,10 +908,10 @@ same target activates, a drag or a target mismatch cancels. Hover is not impleme
 | `Up` / `Down` | move focus to previous/next **visible** item, with repeat. `Down` past the last item focuses the rail action when the host set one (§0.16); `Up` there returns to the last item and `Down` wraps to the first |
 | `A` (rail action focused) | open its confirmation; its `page` does not change and the page recedes behind it |
 | `Left` / `Right` (rail action focused) | no-op: a top-level action has no second level |
-| `Left` / `Right` | adjust the focused item (`SWITCH` toggles, `SEGMENTED`/`DROPDOWN` step, `SLIDER` steps by `step_f`, `PAGED_LIST` pages) |
-| `A` | `ROW` with confirm → push modal; `ROW` without → fire action; `DROPDOWN`/`PAGED_LIST` → push overlay; a `SEGMENTED` row drawn as a stepper → push overlay; a full pill strip → no-op |
+| `Left` / `Right` | adjust the focused item (`SWITCH` toggles, `SEGMENTED`/`DROPDOWN` step, `SLIDER` steps by `step_f`, `PAGED_LIST` pages); inert on a `PICKER` |
+| `A` | `ROW` with confirm → push modal; `ROW` without → fire action; `DROPDOWN`/`PAGED_LIST` → push overlay; a `PICKER` → push its verb list; a `SEGMENTED` row drawn as a stepper → push overlay; a full pill strip → no-op |
 | `B` | at root → request close; with a non-root page → no-op (there is no page stack in v1) |
-| `X` | focused item back to `default_val` if `has_default`; toast "Reset to default". Inert on an `ACTION_BAR`: its cursor is not a value |
+| `X` | focused item back to `default_val` if `has_default`; toast "Reset to default". Inert on an `ACTION_BAR` and on a `PICKER`: neither holds a value |
 | `Y` | open the read-only info modal for the focused row's `detail_text`, if it has one; a row with no detail text is a no-op. Works even when the row is `disabled`: reading never changes a value |
 | `L1` / `R1` | previous/next category, focus resets to first visible item; from the rail action this also leaves the action and pulls focus into the new page |
 | `L2` / `R2` | on a sectioned page or an overflowing flat page: jump to the previous/next section's first row, or by one viewport of rows; both clamp at the ends and never wrap. On a flat page that fits, the old meaning survives: step/page the focused `PAGED_LIST` |
@@ -930,6 +951,7 @@ the direction the player meant, not whichever axis crossed first.
 | `DROPDOWN` | previous / next option while closed | push overlay | overlay captures all input |
 | `PAGED_LIST` | previous / next option while closed | push overlay | `L2`/`R2` page in place, but only on a page that fits and has no sections: there the shoulders belong to the list jump (§8 root table) |
 | `ACTION_BAR` | move the cursor to the previous/next **enabled** button; a disabled one is skipped and the ends clamp | fire the selected button (confirm first if it has `confirm_title`) | never calls `on_change`; one focus stop; no root focus pill; `Y` still opens the row's own `detail_text` |
+| `PICKER` | no-op | push its verb list | holds no value and never calls `on_change`; the chosen verb fires `on_action` with its own id (confirm first if it has `confirm_title`); disabled verbs are skipped in the list; a tap anywhere on the row opens it; no root reset hint |
 
 A `SEGMENTED` row falls back to the stepper form when its options do not fit; that decision is
 made by the layout and reused by input, so the row never behaves differently from how it looks.
@@ -942,25 +964,31 @@ complete list with its check and pager. When the focused value is wider than its
 and then scrolls in place (§6); moving focus, changing the value or changing the page restarts
 the dwell, and opening the overlay hands the ticker to the selected overlay row.
 
-### `DROPDOWN` / `PAGED_LIST` / collapsed `SEGMENTED` overlay (pushed)
+### `DROPDOWN` / `PAGED_LIST` / collapsed `SEGMENTED` / `PICKER` overlay (pushed)
 
 | Input | Effect |
 |---|---|
-| `Up` / `Down` | move selection inside the overlay; the page follows the selection, so it is always visible |
+| `Up` / `Down` | move selection inside the overlay; the page follows the selection, so it is always visible; on a `PICKER` a disabled verb is skipped |
 | `Left` / `Right` or `L2` / `R2` | page a multi-page overlay; the selection moves to that page's first row |
-| `A` | commit selection, pop overlay |
+| `A` | commit selection, pop overlay; on a `PICKER`, fire that verb's own action instead (after its confirmation, when it declares one) |
 | `B` | pop overlay, **keep the menu open**, value unchanged |
 | anything else | no-op — the overlay must not leak input to the root list |
 
-An overlay opens on the page of its current value. Every overlay with more than one page (a
+A value overlay opens on the page of its current value. Every overlay with more than one page (a
 `DROPDOWN` over eight options auto-pages) draws `‹ n / m ›` and adds `hint_page` to the hint bar;
 the hint says `← / →`, while `L2`/`R2` keep working as an alternative. A selected option wider
 than its column dwells and then scrolls (§6); changing selection or page restarts the dwell.
 
+A `PICKER` list holds verbs, not values, so the same surface changes three things: it opens on
+its first enabled verb (there is no current choice), it draws **no check** and gives the label
+the full panel width, and it never writes a value. A disabled verb stays visible but cannot take
+the highlight; a destructive verb is tinted `danger`; and a verb with `confirm_title` pushes the
+confirmation surface before firing.
+
 ### `CONFIRM_MODAL` (pushed)
 
-Opened by a `ROW`, by an `ACTION_BAR` button, or by the rail action (§0.16); the title, the body,
-the destructive flag and the id come from whichever opened it.
+Opened by a `ROW`, by an `ACTION_BAR` button, by a `PICKER` option, or by the rail action
+(§0.16); the title, the body, the destructive flag and the id come from whichever opened it.
 
 | Input | Effect |
 |---|---|
@@ -1135,7 +1163,7 @@ Root UP activation:
 | Part | Effect |
 |---|---|
 | tab | switch page, focus first row, scroll to top |
-| row label | focus the row only. A widget with a control column (switch, segmented, slider, dropdown/paged list, `ACTION_BAR`) never activates from its label, so a tap near the text cannot change a value |
+| row label | focus the row only. A widget with a control column (switch, segmented, slider, dropdown/paged list, `ACTION_BAR`) never activates from its label, so a tap near the text cannot change a value. A `PICKER` is the exception: it is a command, so its whole row is the button and a tap anywhere opens the verb list |
 | switch pill | toggle |
 | segmented cell | select that option |
 | stepper left / right | step one option |
@@ -1147,7 +1175,9 @@ Root UP activation:
 
 Every widget in the table has its own control column, so its label is a focus target and nothing
 else. A plain `ROW` (a confirm or action row) has no control column: the row itself is the
-button, so its label keeps the row's `A` semantics and a tap anywhere on it still activates.
+button, so its label keeps the row's `A` semantics and a tap anywhere on it still activates. A
+`PICKER` is a command as well, so even though it draws a `Choose ▾` window, the whole row is its
+button and a tap on the label opens the list instead of only focusing.
 
 Touch targets: tabs, rows, switch pills, overlay rows, pager arrows and modal buttons reach at
 least 44 dp. Segmented cells get 44 dp of height and keep their equal cell width. The dense

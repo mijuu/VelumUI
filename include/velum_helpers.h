@@ -114,7 +114,8 @@
       .options = (opts_), .option_count = (count_), .page_size = (page_sz_),           \
       __VA_ARGS__ }
 
-/* One verb in a strip. A strip is a single focus stop: Left/Right move between its buttons. */
+/* One verb in a strip or a picker. A strip is a single focus stop: Left/Right move between its
+ * buttons. A picker lays the same verbs out as a paged list. */
 #define VELUM_ACTION_BTN(id_, label_) VELUM_ACTION_BTN_EX(id_, label_, )
 
 #define VELUM_ACTION_BTN_EX(id_, label_, ...)                                        \
@@ -126,6 +127,16 @@
 #define VELUM_ACTION_BAR_EX(id_, btns_, count_, ...)                                 \
     { .struct_size = (uint32_t)sizeof(velum_item_t),                                 \
       .id = (id_), .kind = VELUM_ITEM_ACTION_BAR,                                     \
+      .actions = (btns_), .action_count = (count_), __VA_ARGS__ }
+
+/* A one-shot command list: the row shows `Choose ▾`, its list draws no check, and choosing a
+ * verb fires on_action with that button's id. It holds no value and never calls on_change. Few
+ * verbs fit a strip; many (saves to import, files to overwrite) belong here. */
+#define VELUM_PICKER(id_, label_, btns_, count_) VELUM_PICKER_EX(id_, label_, btns_, count_, )
+
+#define VELUM_PICKER_EX(id_, label_, btns_, count_, ...)                             \
+    { .struct_size = (uint32_t)sizeof(velum_item_t),                                 \
+      .id = (id_), .label = (label_), .kind = VELUM_ITEM_PICKER,                      \
       .actions = (btns_), .action_count = (count_), __VA_ARGS__ }
 
 /* ---------------------------------------------------------------------------------------------

@@ -73,8 +73,11 @@ void velum_overlay_close(velum_context_t *c) {
 static void confirm_props(const velum_item_t *it, int32_t action_idx, const char **id,
                           const char **title, const char **body, int32_t *destructive) {
     const velum_action_btn_t *btn = NULL;
-    if (it && it->kind == VELUM_ITEM_ACTION_BAR && it->actions && action_idx >= 0 &&
-        (uint32_t)action_idx < it->action_count && (uint32_t)action_idx < VELUM_ACTION_BAR_MAX)
+    int32_t is_list = it && (it->kind == VELUM_ITEM_ACTION_BAR ||
+                             it->kind == VELUM_ITEM_PICKER);
+    if (is_list && it->actions && action_idx >= 0 &&
+        (uint32_t)action_idx < it->action_count &&
+        (it->kind != VELUM_ITEM_ACTION_BAR || (uint32_t)action_idx < VELUM_ACTION_BAR_MAX))
         btn = &it->actions[action_idx];
     if (id) *id = btn ? btn->id : (it ? it->id : NULL);
     if (title) *title = btn ? btn->confirm_title : (it ? it->confirm_title : NULL);
@@ -186,10 +189,13 @@ void velum_open_confirm_modal(velum_context_t *c, const velum_item_t *it) {
     velum_sfx(c, VELUM_SFX_CONFIRM);
 }
 
-/* The same surface, opened for one button of an ACTION_BAR strip. */
+/* The same surface, opened for one verb of an ACTION_BAR strip or one option of a PICKER. */
 void velum_open_action_confirm(velum_context_t *c, const velum_item_t *it, int32_t btn_idx) {
-    if (!it || it->kind != VELUM_ITEM_ACTION_BAR || !it->actions || btn_idx < 0 ||
-        (uint32_t)btn_idx >= it->action_count || (uint32_t)btn_idx >= VELUM_ACTION_BAR_MAX)
+    int32_t is_list = it && (it->kind == VELUM_ITEM_ACTION_BAR ||
+                             it->kind == VELUM_ITEM_PICKER);
+    if (!is_list || !it->actions || btn_idx < 0 ||
+        (uint32_t)btn_idx >= it->action_count ||
+        (it->kind == VELUM_ITEM_ACTION_BAR && (uint32_t)btn_idx >= VELUM_ACTION_BAR_MAX))
         return;
     c->overlay_closing_action_idx = -1;
     velum_overlay_enter(c, VELUM_OVERLAY_CONFIRM, it);
@@ -203,19 +209,62 @@ void velum_open_action_confirm(velum_context_t *c, const velum_item_t *it, int32
     velum_sfx(c, VELUM_SFX_CONFIRM);
 }
 
+/* One entry of a pushed option list: a value's option text, or a picker's verb. */
+static int32_t list_picker(const velum_item_t *it) { return it->kind == VELUM_ITEM_PICKER; }
+
+static const char *list_label(const velum_item_t *it, int32_t idx) {
+    return list_picker(it) ? it->actions[idx].label : it->options[idx];
+}
+
+static int32_t list_disabled(const velum_item_t *it, int32_t idx) {
+    return list_picker(it) && it->actions[idx].disabled;
+}
+
+static int32_t list_destructive(const velum_item_t *it, int32_t idx) {
+    return list_picker(it) && it->actions[idx].destructive;
+}
+
+/* A picker opens on its first enabled option and never rests on a disabled one; a value list
+ * has no disabled entries, so every option is reachable. */
+static int32_t list_first_enabled(const velum_item_t *it, int32_t n) {
+    if (list_picker(it)) {
+        for (int32_t k = 0; k < n; ++k)
+            if (!it->actions[k].disabled) return k;
+    }
+    return 0;
+}
+
+static int32_t list_next_enabled(const velum_item_t *it, int32_t from, int32_t dir, int32_t n) {
+    if (!list_picker(it)) {
+        int32_t v = from + dir;
+        if (v < 0) v = 0;
+        if (v >= n) v = n - 1;
+        return v;
+    }
+    for (int32_t k = from + dir; k >= 0 && k < n; k += dir)
+        if (!it->actions[k].disabled) return k;
+    return from;
+}
+
 /* Opens the option overlay for any list-backed widget, positioned on the current value's page
- * so the selected row is on screen immediately. */
+ * so the selected row is on screen immediately. A picker has no current value: it opens on its
+ * first enabled option. */
 void velum_open_option_overlay(velum_context_t *c, const velum_item_t *it) {
     if (!it) return;
-    int32_t n = (int32_t)it->option_count;
+    int32_t n = (int32_t)velum_list_count(it);
     if (n <= 0) return;
     uint32_t ps = velum_option_page_size(it);
     int32_t pages = (n + (int32_t)ps - 1) / (int32_t)ps;
     if (pages < 1) pages = 1;
 
-    int32_t sel = it->value.i;
-    if (sel < 0) sel = 0;
-    if (sel >= n) sel = n - 1;
+    int32_t sel;
+    if (list_picker(it)) {
+        sel = list_first_enabled(it, n);
+    } else {
+        sel = it->value.i;
+        if (sel < 0) sel = 0;
+        if (sel >= n) sel = n - 1;
+    }
 
     c->overlay = VELUM_OVERLAY_LIST;
     velum_scroll_gesture_end(c);
@@ -267,7 +316,7 @@ static void list_move_sel(velum_context_t *c, const velum_item_t *fit, int32_t v
 
 /* Left/Right and L2/R2 page exactly alike; the selection lands on the page's first row. */
 static void list_page(velum_context_t *c, const velum_item_t *fit, int32_t dir, int64_t now) {
-    int32_t n = (int32_t)fit->option_count;
+    int32_t n = (int32_t)velum_list_count(fit);
     int32_t ps = (int32_t)velum_option_page_size(fit);
     int32_t pages = (n + ps - 1) / ps;
     if (pages < 1) pages = 1;
@@ -290,11 +339,32 @@ static void list_page(velum_context_t *c, const velum_item_t *fit, int32_t dir, 
     c->ticker_active = 0;
 }
 
+/* A picker commits by firing the option's own verb, never by writing a value. A verb that
+ * declares a confirm_title opens the same confirmation a strip button uses; cancelling it leaves
+ * the menu open with the list closed, because the picker is one surface, not a stack. */
+static void list_picker_activate(velum_context_t *c, velum_item_t *it, int32_t idx) {
+    if (!it->actions || idx < 0 || (uint32_t)idx >= it->action_count) return;
+    const velum_action_btn_t *btn = &it->actions[idx];
+    if (it->disabled || btn->disabled) return;
+    if (btn->confirm_title && *btn->confirm_title) {
+        velum_open_action_confirm(c, it, idx);
+        return;
+    }
+    if (!c->cfg.on_action || !btn->id || !*btn->id) return;
+    /* Copied first: the host may replace the page from inside on_action, which frees the id. */
+    char *id = velum_dup_str(btn->id);
+    if (!id) return;
+    velum_sfx(c, VELUM_SFX_CONFIRM);
+    c->cfg.on_action(c->cfg.user, id);
+    free(id);
+    if (c->overlay == VELUM_OVERLAY_LIST) velum_overlay_close(c);
+}
+
 static void list_gamepad(velum_context_t *c, uint32_t btn, uint32_t pressed, int64_t now) {
     (void)btn;
     const velum_item_t *fit = velum_focused_item(c);
     if (!fit) { velum_overlay_close(c); return; }
-    int32_t n = (int32_t)fit->option_count;
+    int32_t n = (int32_t)velum_list_count(fit);
 
     int32_t up = (pressed & VELUM_BTN_UP) != 0;
     int32_t down = (pressed & VELUM_BTN_DOWN) != 0;
@@ -304,9 +374,7 @@ static void list_gamepad(velum_context_t *c, uint32_t btn, uint32_t pressed, int
     int32_t r2 = (pressed & VELUM_BTN_R2) != 0;
 
     if (up || down) {
-        int32_t v = c->overlay_sel + (down ? 1 : -1);
-        if (v < 0) v = 0;
-        if (v >= n) v = n - 1;
+        int32_t v = list_next_enabled(fit, c->overlay_sel, down ? 1 : -1, n);
         if (v != c->overlay_sel) {
             list_move_sel(c, fit, v, now);
             velum_sfx(c, VELUM_SFX_MOVE);
@@ -315,6 +383,10 @@ static void list_gamepad(velum_context_t *c, uint32_t btn, uint32_t pressed, int
         list_page(c, fit, (r2 || right) ? 1 : -1, now);
     } else if (pressed & VELUM_BTN_A) {
         velum_item_t *mit = (velum_item_t *)fit;
+        if (list_picker(fit)) {
+            list_picker_activate(c, mit, c->overlay_sel);
+            return;
+        }
         velum_value_t nv = mit->value;
         nv.i = c->overlay_sel;
         velum_sfx(c, VELUM_SFX_CONFIRM);
@@ -328,9 +400,12 @@ static void list_gamepad(velum_context_t *c, uint32_t btn, uint32_t pressed, int
 
 static void list_pointer_down(velum_context_t *c, const velum_hit_t *hit) {
     if (hit->part == VELUM_ZONE_OVERLAY_ROW && hit->index >= 0) {
+        const velum_item_t *it = velum_item_at(c, hit->item);
+        /* A disabled verb is visible but cannot take the highlight, exactly like a strip. */
+        if (it && list_disabled(it, hit->index)) return;
         c->overlay_sel = hit->index;
         /* The highlight slides to the tapped row instead of teleporting. */
-        uint32_t ps = velum_option_page_size(velum_item_at(c, hit->item));
+        uint32_t ps = velum_option_page_size(it);
         int32_t row_in_page = ps ? hit->index % (int32_t)ps : 0;
         velum_spring_set(&c->overlay_sel_anim, (float)row_in_page);
     }
@@ -339,9 +414,14 @@ static void list_pointer_down(velum_context_t *c, const velum_hit_t *hit) {
 static void list_pointer_activate(velum_context_t *c, const velum_press_t *pr) {
     velum_item_t *it = velum_item_at(c, pr->item);
     if (!it) return;
-    int32_t n = (int32_t)it->option_count;
+    int32_t n = (int32_t)velum_list_count(it);
     if (pr->part == VELUM_ZONE_OVERLAY_ROW) {
         if (pr->index < 0 || pr->index >= n) return;
+        if (list_disabled(it, pr->index)) return;
+        if (list_picker(it)) {
+            list_picker_activate(c, it, pr->index);
+            return;
+        }
         velum_value_t nv = it->value;
         nv.i = pr->index;
         velum_sfx(c, VELUM_SFX_CONFIRM);
@@ -362,9 +442,9 @@ static int32_t list_hints(const velum_context_t *c, const char *out[4]) {
     out[hn++] = velum_str(c, VELUM_STR_HINT_SELECT);
     out[hn++] = velum_str(c, VELUM_STR_HINT_BACK);
     const velum_item_t *fit = velum_focused_item(c);
-    if (fit && fit->option_count) {
+    if (fit && velum_list_count(fit)) {
         uint32_t ps = velum_option_page_size(fit);
-        uint32_t pages = (fit->option_count + ps - 1u) / ps;
+        uint32_t pages = (velum_list_count(fit) + ps - 1u) / ps;
         if (pages > 1u) out[hn++] = velum_str(c, VELUM_STR_HINT_PAGE);
     }
     return hn;
@@ -405,7 +485,8 @@ static void list_layout(velum_context_t *c, const velum_layout_t *L, const velum
     velum_layout_t M = *L;
     int32_t panel_start = c->cmd_n;
 
-    uint32_t n = it->option_count;
+    int32_t picker = list_picker(it);
+    uint32_t n = velum_list_count(it);
     if (n == 0) return;
     /* The layout is authoritative for the ticker: a selected row that fits clears it, an
      * overflowing one keeps it pending (dwell) or active (scrolling). A closing surface owns no
@@ -474,13 +555,15 @@ static void list_layout(velum_context_t *c, const velum_layout_t *L, const velum
                         t->accent_soft);
     }
 
-    /* The check owns a gutter inside the right border; the label column stops short of it. */
+    /* The check owns a gutter inside the right border; the label column stops short of it. A
+     * picker has no current value, so its verb list owns the full width. */
     float check_size = t->type_body * s;
     float check_w = velum_measure(c, "\xE2\x9C\x93", 1, check_size);
     float gutter = t->pad_x * s;
     float check_x = M.x + M.w - gutter - check_w;
     float text_x = M.x + pad * 0.7f;
-    float text_w = check_x - text_x - 8.0f * s;
+    float text_w = picker ? (M.x + M.w - pad * 0.7f) - text_x
+                          : check_x - text_x - 8.0f * s;
     if (text_w < 20.0f * s) text_w = 20.0f * s;
     int32_t list_start = c->cmd_n;
 
@@ -488,16 +571,20 @@ static void list_layout(velum_context_t *c, const velum_layout_t *L, const velum
         uint32_t idx = first + i;
         float ry = M.y + pad * 0.75f + (float)i * row_h;
         int32_t sel = ((int32_t)idx == cur_sel);
-        int32_t current = (it->value.i == (int32_t)idx);
+        int32_t current = !picker && (it->value.i == (int32_t)idx);
+        int32_t dis = it->disabled || list_disabled(it, idx);
         if (interactive)
             velum_zone_add(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW,
                            velum_item_index_of(c, it), -1, (int32_t)idx,
                            M.x + pad * 0.5f, ry, M.w - pad, row_h, VELUM_ZONE_PRIO_ROW);
 
         float size = t->type_body * s;
-        velum_color_t col = current ? t->text_primary : t->text_secondary;
+        velum_color_t col = dis ? t->text_disabled
+                                : (list_destructive(it, idx)
+                                       ? t->danger
+                                       : (current ? t->text_primary : t->text_secondary));
         float ty = ry + row_h * 0.5f - size * 0.52f;
-        const char *option = it->options[idx];
+        const char *option = list_label(it, idx);
         int32_t ticking = 0;
 
         if (sel && interactive) {
@@ -531,7 +618,7 @@ static void list_layout(velum_context_t *c, const velum_layout_t *L, const velum
         }
         if (!ticking)
             velum_text(c, text_x, ty, text_w, option, 1, col, 0);
-        if (current)
+        if (!picker && current)
             velum_text(c, check_x, ry + row_h * 0.5f - check_size * 0.52f, check_w,
                        "\xE2\x9C\x93", 1, t->accent, 0);
     }

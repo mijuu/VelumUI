@@ -489,6 +489,7 @@ void velum_strings_free(velum_strings_t *s) {
     VELUM_FREE_STR(hint_section);
     VELUM_FREE_STR(info_close);
     VELUM_FREE_STR(info_scroll_hint);
+    VELUM_FREE_STR(pick);
 #undef VELUM_FREE_STR
     memset(s, 0, sizeof *s);
 }
@@ -528,6 +529,7 @@ void velum_strings_dup(velum_strings_t *dst, const velum_strings_t *src) {
     VELUM_DUP_STR(hint_section);
     VELUM_DUP_STR(info_close);
     VELUM_DUP_STR(info_scroll_hint);
+    VELUM_DUP_STR(pick);
 #undef VELUM_DUP_STR
 }
 
@@ -569,6 +571,7 @@ static const char *string_field(const velum_strings_t *s, velum_string_kind_t ki
         case VELUM_STR_HINT_SECTION:  return s->hint_section;
         case VELUM_STR_INFO_CLOSE:    return s->info_close;
         case VELUM_STR_INFO_SCROLL:   return s->info_scroll_hint;
+        case VELUM_STR_PICK:          return s->pick;
         case VELUM_STR_COUNT:         break;
     }
     return NULL;
@@ -640,34 +643,35 @@ typedef struct {
     const char *reset_toast, *counter_fmt, *hint_page;
     const char *padtest_title, *padtest_close, *padtest_hint;
     const char *info_close, *info_scroll;
+    const char *pick;
 } chrome_words_t;
 
 static const chrome_words_t k_words_en = {
     "Cancel", "Confirm", "RESTART", "Settings", "Confirm",
     "Reset to default", "%d / %d", "← / →  Page",
     "Controller Test", "Close", "Press any button or move a stick",
-    "Close", "↑ / ↓  Scroll"
+    "Close", "↑ / ↓  Scroll", "Choose"
 };
 
 static const chrome_words_t k_words_zh_hans = {
     "取消", "确认", "需重启", "设置", "确认",
     "已重置为默认值", "%d / %d", "← / →  翻页",
     "手柄测试", "关闭", "按任意键或推动摇杆",
-    "关闭", "↑ / ↓  滚动"
+    "关闭", "↑ / ↓  滚动", "选择"
 };
 
 static const chrome_words_t k_words_zh_hant = {
     "取消", "確認", "需重啟", "設定", "確認",
     "已重設為預設值", "%d / %d", "← / →  翻頁",
     "手把測試", "關閉", "按任意鍵或推動搖桿",
-    "關閉", "↑ / ↓  捲動"
+    "關閉", "↑ / ↓  捲動", "選擇"
 };
 
 static const chrome_words_t k_words_ja = {
     "キャンセル", "決定", "要再起動", "設定", "決定",
     "初期値に戻しました", "%d / %d", "← / →  ページ",
     "コントローラーテスト", "閉じる", "いずれかのボタンかスティック",
-    "閉じる", "↑ / ↓  スクロール"
+    "閉じる", "↑ / ↓  スクロール", "選択"
 };
 
 velum_chrome_lang_t velum_parse_lang(const char *locale) {
@@ -750,6 +754,7 @@ const char *velum_locale_string(velum_chrome_lang_t lang, velum_gamepad_type_t t
         case VELUM_STR_PADTEST_HINT:  return w->padtest_hint;
         case VELUM_STR_INFO_CLOSE:    return w->info_close;
         case VELUM_STR_INFO_SCROLL:   return w->info_scroll;
+        case VELUM_STR_PICK:          return w->pick;
         default:                      break;
     }
     /* The seven hint kinds are the only ones hint_for() answers, and it answered for every
@@ -821,7 +826,7 @@ const char *velum_default_string(velum_string_kind_t kind) {
         "Cancel", "Confirm", "RESTART", "Settings", "Confirm",
         "Reset to default", "%d / %d", "← / →  Page",
         "Controller Test", "Close", "Hold B to exit", "Press any button or move a stick",
-        "Y  Details", "L2 / R2  Jump", "Close", "↑ / ↓  Scroll"
+        "Y  Details", "L2 / R2  Jump", "Close", "↑ / ↓  Scroll", "Choose"
     };
     return k_defaults[kind];
 }

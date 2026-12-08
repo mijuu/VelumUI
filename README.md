@@ -1,10 +1,10 @@
 # VelumUI
 
-**A native, console-grade in-game overlay menu library for ported games.**
+**A native, console-grade in-game overlay menu for ported games.**
 
-VelumUI draws a controller-first settings menu natively over a frozen game frame — no engine
-dependency, no HTML/CSS runtime, no C++ ABI surface. One C header, one prebuilt shared library,
-one thin host adapter.
+VelumUI draws a controller-first pause menu, confirmation modals and non-blocking toasts natively
+over a frozen game frame — no engine dependency, no HTML/CSS runtime, no C++ ABI surface. One C
+header, one prebuilt shared library, one thin host adapter.
 
 ```c
 #include <velum.h>
@@ -12,15 +12,26 @@ one thin host adapter.
 static velum_context_t *g_ui;
 
 void host_init(void) {
-  velum_config_t cfg = {0};
-  VELUM_INIT_STRUCT(&cfg);            // struct_size, for forward compatibility
-  cfg.backend        = VELUM_BACKEND_METAL;
-  cfg.layout_preset  = VELUM_LAYOUT_DRAWER_LEFT;
-  cfg.theme_preset   = VELUM_THEME_CONSOLE_OBSIDIAN;
-  cfg.mtl.device     = (__bridge void *)mtl_device;
-  g_ui = velum_create(&cfg);
+  velum_config_t cfg;
+  VELUM_INIT_STRUCT(&cfg);            // fills struct_size, zeroes the rest
+  cfg.backend       = VELUM_BACKEND_METAL;
+  cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+  cfg.theme_preset  = VELUM_THEME_CONSOLE_OBSIDIAN;
+  cfg.be.mtl.device = (__bridge void *)mtl_device;
+
+  const velum_api_t *api = velum_get_api(VELUM_API_VERSION);
+  g_ui = api->create(&cfg);
 }
 ```
+
+<p align="center">
+  <img src="docs/images/menu-drawer-zh.png" width="49%" alt="Drawer layout with Chinese chrome">
+  <img src="docs/images/menu-card-en.png" width="49%" alt="Card layout with English chrome">
+</p>
+<p align="center">
+  <img src="docs/images/theme-parchment-zh.png" width="49%" alt="Parchment theme">
+  <img src="docs/images/toasts-zh.png" width="49%" alt="Four toast tones over the open menu">
+</p>
 
 ## Why another menu library
 
@@ -29,15 +40,44 @@ closed commercial product (NoesisGUI), or they cannot be reused across engines a
 hand-drawn menu). VelumUI is deliberately narrow:
 
 - **Schema driven** — a settings schema produces the whole menu; a new page or item is data.
-- **Six widgets + modal + toast** — row, switch, segmented, slider, dropdown, paged list.
-- **Design-token themed** — colors, radii, type, blur, shadow and motion are theme data.
+- **Closed control set** — seven widget kinds: row, switch, segmented, slider, dropdown, paged
+  list and action bar. Plus confirmation/info modals, toasts and a read-only controller test.
+- **Design-token themed** — six presets (Console Obsidian, Horizon Slate, Parchment, Blackout,
+  Gunmetal, Phosphor) and a custom token struct. Colors, radii, type, grain, blur, shadow and
+  motion are all theme data.
+- **Two layouts** — a floating left drawer with a category rail, or a centered two-column card.
 - **SDF rendered** — crisp rounded geometry, analytic soft shadows and frosted glass in one pass.
 - **Spring motion** — interruptible, frame-rate independent, settles to 0 fps when idle.
 - **Zero C++** — pure C11 core; Objective-C only inside the Metal backend.
 
+## Surfaces
+
+- **Pause menu** — pages with static headings and notes, declarative visibility, restart-required
+  markers, and an optional top-level rail action (quit) behind a confirmation.
+- **Controls** — switch, segmented (which auto-collapses to a list-backed stepper when it does not
+  fit), slider, dropdown, paged list and action bar. Long values dwell then scroll; pointer,
+  touch, wheel and gamepad share one set of semantic actions.
+- **Overlays** — confirmation modal and a read-only info modal with a scrollable body.
+- **Toasts** — four tones (info, success, warn, error), six anchors, never focusable and drawn
+  even while the menu is closed.
+- **Controller test** — a read-only surface that shows every button, stick and trigger the host
+  reports. Detection and the device name stay in the host; the library only labels and draws.
+- **Chrome** — localized strings, controller-family hint labels, and sans/serif/mono font styles
+  with no font file shipped by default.
+
 ## Status
 
-**M0** — specification and vertical-slice skeleton. Nothing is released; the ABI is not frozen.
+**Pre-1.0.** No release artifacts yet. The ABI is not frozen, but it is strictly append-only:
+`VELUM_API_VERSION` is 1, new fields and entry points go at the end, and hosts rebuild against the
+header. Descriptors are copied field-wise, so an older host never reads past its own struct.
+
+| Target | Renderer | State |
+|---|---|---|
+| macOS | Metal | Verified: headless tests and the snapshot suite |
+| macOS | Vulkan through MoltenVK | Verified: `make snapshot-vk` renders the same scenarios |
+| Android arm64 | Vulkan, host-supplied function pointers | Verified on device: interactive harness with a real swapchain |
+| Windows x64 | Vulkan, host-supplied function pointers | Build script present; not yet exercised on a Windows machine |
+| any (tests) | none (`VELUM_BACKEND_NULL`) | Logic and layout only |
 
 ## Layout
 
@@ -48,18 +88,21 @@ hand-drawn menu). VelumUI is deliberately narrow:
 | `src/metal/` | Built-in Metal backend: cached blur, SDF shader, CoreText glyph atlas |
 | `src/vk/` | Vulkan backend (host-supplied function pointers only, never links `libvulkan`) |
 | `preview/` | macOS interactive previewer + headless PNG snapshot generator |
+| `preview/android/` | On-device Vulkan harness (real swapchain, pointer and touch) |
 | `tests/` | Headless logic tests (no GPU required) |
-| `docs/DESIGN_SPEC.md` | Tokens, motion, lifecycle and the gamepad truth table |
-| `docs/ARCHITECTURE.md` | Boundaries, GPU contract, distribution |
+| `docs/DESIGN_SPEC.md` | Source of truth: tokens, motion, chrome and the gamepad truth table |
+| `docs/ARCHITECTURE.md` | Boundaries, GPU contract, text path and ABI rules |
+| `docs/INTEGRATION.md` | Step-by-step host adapter with the frame loop and schema |
 | `AGENTS.md` | Non-negotiable engineering rules |
 
 ## Build
 
 ```sh
-make            # libvelum.dylib, libvelum.a, previewer
-make test       # headless logic tests + dlopen ABI smoke test
-make snapshot   # offscreen Metal PNGs in build/snapshots/
-make preview    # interactive window (WASD/Enter/Esc/R/Q/E/Tab/T)
+make             # libvelum.dylib, libvelum.a, previewer (macOS)
+make test        # headless logic tests + dlopen ABI smoke test
+make snapshot    # offscreen Metal PNGs in build/snapshots/
+make snapshot-vk # the same scenarios through Vulkan/MoltenVK in build/snapshots_vk/ (needs MoltenVK)
+make preview     # interactive window (WASD/Enter/Esc/R/Q/E/Tab/T)
 ```
 
 The interactive previewer reads real controllers through `GameController.framework` (Xbox,
@@ -72,6 +115,7 @@ make preview
 build/velum_preview --pad-debug                       # log connect, buttons, triggers, sticks
 build/velum_preview --edge --pad-type switch          # labels only; physical mapping stays auto
 build/velum_preview --lang zh --pad-debug             # Chinese chrome + raw pad diagnostics
+build/velum_preview --scene desert                    # test frame: castle|desert|volcano|orbit
 ```
 
 `--pad-type auto|generic|xbox|playstation|switch` only overrides the hint-bar labels. The
@@ -82,7 +126,9 @@ Integrating hosts choose the labels with `api->set_gamepad_type()` and replace l
 at runtime with `api->set_strings()`; both are appended to `velum_api_t`, so `VELUM_API_VERSION`
 stays 1. A host that maps physical buttons itself may ignore the type entirely.
 
-Android (arm64, standalone shared library):
+### Android
+
+The library builds as a standalone arm64 shared object with no Vulkan loader dependency:
 
 ```sh
 python3 tools/build_android.py --ndk /path/to/android-ndk
@@ -100,7 +146,10 @@ adb shell am start -n org.nx2a.velumharness/android.app.NativeActivity
 Tap a row or control to operate it; tap outside the panel to close; with the menu closed, a tap
 cycles to the next preset and opens again. Back exits.
 
-Windows (from an x64 Developer Command Prompt; FreeType enables the text path):
+### Windows
+
+From an x64 Developer Command Prompt. FreeType enables the text path; without it the DLL still
+lays out correctly with the deterministic estimator but cannot rasterize glyphs:
 
 ```bat
 python tools\build_windows.py --freetype C:\deps\freetype
@@ -109,13 +158,31 @@ python tools\build_windows.py --tests --freetype C:\deps\freetype
 
 ## Integrating a host
 
-1. Load `libvelum` (`dlopen` or link) and call `velum_get_api(1)`.
+1. Load `libvelum` (`dlopen` or link) and call `velum_get_api(VELUM_API_VERSION)`.
 2. Hand the GPU device/queue once; hand a command buffer and the target image each frame.
 3. Register the settings schema.
-4. Forward input; call `velum_want_frame()` to decide whether to present again.
+4. Forward gamepad/pointer snapshots; call `api->want_frame()` every frame.
+5. Present the target yourself — the library never owns the present path.
 
-The library never takes over the present path: it only records draws into the command buffer you
-give it, outside any active render pass.
+The library only records draws into the command buffer you give it, outside any active render
+pass. The frame loop, Vulkan layout rules, schema example, callbacks and platform details are in
+[docs/INTEGRATION.md](docs/INTEGRATION.md).
+
+## Non-goals
+
+- No text input, IME or on-screen keyboard.
+- No on-screen virtual gamepad, remapping, calibration or rumble.
+- No FPS/HUD counters, performance overlays or general layout/window management.
+- No custom draw or custom element ABI, no accessibility tree and no scripting in v1.
+- No host engine includes, host globals or host environment reads.
+- No build-time feature flags and no plugin ABI: one full-featured library.
+
+## Documentation
+
+`docs/DESIGN_SPEC.md` is the source of truth for tokens, motion and the input truth table;
+behavior changes update it in the same commit. `docs/ARCHITECTURE.md` explains the boundary and
+the GPU contract. `docs/INTEGRATION.md` is the host walkthrough. `AGENTS.md` holds the rules a
+change must satisfy.
 
 ## License
 

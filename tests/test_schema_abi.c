@@ -1507,7 +1507,7 @@ static void test_abi_short_structs(void) {
     static velum_item_t rows[20];
     static velum_page_t rpage[1];
     static velum_schema_t rschema;
-    static char rids[20][8], rlabels[20][16];
+    static char rids[20][16], rlabels[20][16];
     for (int i = 0; i < 20; ++i) {
         snprintf(rids[i], sizeof rids[i], "r%d", i);
         snprintf(rlabels[i], sizeof rlabels[i], "Row %d", i);

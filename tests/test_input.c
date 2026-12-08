@@ -923,7 +923,7 @@ static void test_static_items_and_focus(void) {
     static velum_item_t tall[12];
     static velum_page_t tpage[1];
     static velum_schema_t tsc;
-    static char tall_ids[8][8];
+    static char tall_ids[8][16];
     memset(tall, 0, sizeof tall);
     static_item(&tall[0], "tsec_a", "Working", NULL, VELUM_STATIC_SECTION);
     static_item(&tall[1], "tnote_a", "How it works", "These rows are padding.", VELUM_STATIC_NOTE);
@@ -1034,7 +1034,7 @@ static void test_section_and_page_jump(void) {
     static velum_item_t flat[20];
     static velum_page_t fpage[1];
     static velum_schema_t fsc;
-    static char fids[20][8];
+    static char fids[20][16];
     for (int i = 0; i < 20; ++i) {
         snprintf(fids[i], sizeof fids[i], "r%d", i);
         item(&flat[i], fids[i], "Flat row", VELUM_ITEM_SWITCH);

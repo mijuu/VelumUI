@@ -791,8 +791,10 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
     c->have_advanced = 1;
     if (dt > 0.25f) dt = 0.25f;
 
-    /* Drain the input queue: a full pad state snapshot plus any pointer events. */
+    /* Drain the input queue: a full pad state snapshot plus any pointer events. Zero the snapshot
+     * up front so a compiler that cannot see the have_pad guard does not read it as live. */
     velum_gamepad_t pad;
+    memset(&pad, 0, sizeof pad);
     int32_t have_pad = 0;
     velum_pointer_t ptrs[VELUM_MAX_PTR_EVENTS];
     int32_t ptr_n = 0;

@@ -86,6 +86,15 @@ float    velum_text_estimate(const char *s, float size);  /* fallback measure, i
 uint64_t velum_hash_bytes(uint64_t h, const void *p, size_t n);
 uint64_t velum_hash_str(uint64_t h, const char *s);
 
+/* ---------------------------------------------------------------------------------------------
+ * Slider read-out
+ *
+ * The text to the right of a slider track. Auto (no format) shows as many decimals as the step
+ * needs and never more; value_format overrides it with one validated float conversion. Shared
+ * with the tests so the rounding rule can be proven without a display.
+ * ------------------------------------------------------------------------------------------- */
+void velum_format_slider_value(const velum_item_t *it, char *buf, size_t cap);
+
 int64_t velum_now_ns(void);
 
 /* ---------------------------------------------------------------------------------------------

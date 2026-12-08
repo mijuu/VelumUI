@@ -264,6 +264,29 @@ tail **adds** fields: it cannot restate one the short form already set, because 
 initializing the same member twice. The header is optional — the library never includes it — and
 every macro is usable in a file-scope `static const` initializer.
 
+### Slider values and units
+
+A slider's read-out needs no configuration: the library rounds half away from zero, never prints
+`-0`, and shows as many decimals as `step_f` needs (none for a whole step, one for a half step,
+two for a quarter step). Give it a format only when the value carries a unit:
+
+```c
+VELUM_SLIDER_EX("sharp", "Sharpness", 0.0f, 100.0f, 5.0f, 60.0f,
+                .value_format = "%.0f%%"),          /* 60%          */
+VELUM_SLIDER_EX("gain", "Gain", -12.0f, 12.0f, 0.5f, 3.5f,
+                .value_format = "%+.1f dB"),        /* +3.5 dB      */
+VELUM_SLIDER_EX("res", "Resolution Scale", 0.5f, 1.0f, 0.05f, 0.85f,
+                .value_format = "%.2fx"),           /* 0.85x        */
+```
+
+The accepted syntax is literal text around exactly one
+`%[flags][width][.precision](f|F|g|G)` conversion, with `%%` for a literal percent. Flags are any of
+`-`, `+`, space, `0`, `#`; width is at most 16 and precision at most 6. Anything else — a second
+conversion, `%s`, `%d`, `%n`, a format with no conversion at all — is rejected whole and the auto
+form is used instead, so a typo in a host format is a cosmetic surprise and never a crash. The
+read-out column widens to fit its text (up to 42% of the control) rather than truncating the value,
+so `"+3.5 dB"` fits and the track keeps at least 40 dp.
+
 ## 4. Drive the frame loop
 
 Call `want_frame` every frame, including while the menu is closed: it advances springs, drains the

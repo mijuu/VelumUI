@@ -1304,8 +1304,124 @@ static void test_large_page_viewport_culling(void) {
     free(labels);
 }
 
+/* The slider read-out is the one place a number reaches the screen, so its rounding and its
+ * formatting are worth pinning exactly: the old code truncated toward zero and printed "-5" for
+ * -6.0, which is wrong in a way a player notices. */
+static void slider_fmt(velum_item_t *it, float v, float step, const char *fmt, char *out,
+                       size_t cap) {
+    memset(it, 0, sizeof *it);
+    it->struct_size = (uint32_t)sizeof *it;
+    it->kind = VELUM_ITEM_SLIDER;
+    it->value.f = v;
+    it->step_f = step;
+    it->value_format = fmt;
+    velum_format_slider_value(it, out, cap);
+}
+
+#define EXPECT_FMT(v, step, fmt, want) do {                                            \
+    char _o[64];                                                                       \
+    slider_fmt(&it, (v), (step), (fmt), _o, sizeof _o);                                 \
+    CHECK(strcmp(_o, (want)) == 0, "%g step %g fmt %s: want \"%s\", got \"%s\"",        \
+          (double)(v), (double)(step), (fmt) ? (fmt) : "(auto)", (want), _o);           \
+} while (0)
+
+static void test_slider_value_format(void) {
+    velum_item_t it;
+
+    /* Rounding is half away from zero, in both directions, and never prints "-0". */
+    EXPECT_FMT(-6.0f, 1.0f, NULL, "-6");
+    EXPECT_FMT(-6.4f, 1.0f, NULL, "-6");
+    EXPECT_FMT(-6.6f, 1.0f, NULL, "-7");
+    EXPECT_FMT(-0.0f, 1.0f, NULL, "0");
+    EXPECT_FMT(-0.01f, 1.0f, NULL, "0");
+    EXPECT_FMT(6.6f, 1.0f, NULL, "7");
+
+    /* Auto decimals follow the step, so a half or quarter step is legible without a format. */
+    EXPECT_FMT(55.0f, 1.0f, NULL, "55");
+    EXPECT_FMT(55.0f, 5.0f, NULL, "55");
+    EXPECT_FMT(1.5f, 0.5f, NULL, "1.5");
+    EXPECT_FMT(1.25f, 0.25f, NULL, "1.25");
+    EXPECT_FMT(42.0f, 0.0f, NULL, "42");
+    EXPECT_FMT(2.005f, 0.01f, NULL, "2.01");
+
+    /* A host format: units, a sign, literal text, and a literal percent. */
+    EXPECT_FMT(85.0f, 5.0f, "%.0f%%", "85%");
+    EXPECT_FMT(3.5f, 0.5f, "%+.1f dB", "+3.5 dB");
+    EXPECT_FMT(-3.5f, 0.5f, "%+.1f dB", "-3.5 dB");
+    EXPECT_FMT(-0.001f, 0.5f, "%+.1f dB", "+0.0 dB");
+    EXPECT_FMT(0.0f, 0.5f, "%+.1f dB", "+0.0 dB");
+    EXPECT_FMT(1.5f, 0.5f, "%.2fx", "1.50x");
+    EXPECT_FMT(2.5f, 0.5f, "val=%g%%", "val=2.5%");
+    EXPECT_FMT(55.0f, 5.0f, "%% %.0f", "% 55");
+
+    /* Width and flags behave like printf, including zero padding after the sign. */
+    EXPECT_FMT(3.5f, 0.5f, "%05.1f", "003.5");
+    EXPECT_FMT(-3.5f, 0.5f, "%05.1f", "-03.5");
+    EXPECT_FMT(3.5f, 0.5f, "%-8.1f|", "3.5     |");
+    EXPECT_FMT(3.5f, 0.5f, "%8.1f|", "     3.5|");
+
+    /* Anything that is not exactly one float conversion is rejected whole and falls back to
+     * auto, so a host typo can never hand a foreign conversion to printf. */
+    EXPECT_FMT(55.0f, 5.0f, "%s", "55");
+    EXPECT_FMT(55.0f, 5.0f, "%n", "55");
+    EXPECT_FMT(55.0f, 5.0f, "%d", "55");
+    EXPECT_FMT(55.0f, 5.0f, "%f %f", "55");
+    EXPECT_FMT(55.0f, 5.0f, "no-spec", "55");
+    EXPECT_FMT(55.0f, 5.0f, "%", "55");
+    EXPECT_FMT(55.0f, 5.0f, "%%", "55");
+    EXPECT_FMT(55.0f, 5.0f, "%99.1f", "55");
+    EXPECT_FMT(55.0f, 5.0f, "%.9f", "55");
+
+    /* A non-finite value must not reach printf at all. */
+    velum_item_t nan_it;
+    char o[64];
+    memset(&nan_it, 0, sizeof nan_it);
+    nan_it.struct_size = (uint32_t)sizeof nan_it;
+    nan_it.kind = VELUM_ITEM_SLIDER;
+    nan_it.value.f = (float)(0.0 / 0.0);
+    nan_it.step_f = 1.0f;
+    velum_format_slider_value(&nan_it, o, sizeof o);
+    CHECK(strcmp(o, "0") == 0, "a NaN read-out must print 0, got \"%s\"", o);
+
+    /* The format string is copied by set_schema, so a host may free it: prove the drawn column
+     * widened for a value that measures wider than the token, using a stack buffer we poison. */
+    char fmt[16];
+    strcpy(fmt, "%+.1f dB");
+    velum_item_t items[1];
+    memset(items, 0, sizeof items);
+    items[0].struct_size = (uint32_t)sizeof items[0];
+    items[0].id = "vol";
+    items[0].label = "Volume";
+    items[0].kind = VELUM_ITEM_SLIDER;
+    items[0].min_f = -10.0f;
+    items[0].max_f = 10.0f;
+    items[0].step_f = 0.5f;
+    items[0].value.f = 3.5f;
+    items[0].value_format = fmt;
+
+    velum_page_t page;
+    velum_schema_t schema;
+    velum_context_t *c = make_single_item_ctx(items, 1, &page, &schema,
+                                              VELUM_LAYOUT_DRAWER_LEFT);
+    memset(fmt, 'Z', sizeof fmt - 1);
+    fmt[sizeof fmt - 1] = '\0';
+    render_null(c, 1920, 1080);
+
+    const velum_cmd_t *cmd = find_text_cmd(c, "+3.5 dB", 2);
+    CHECK(cmd != NULL, "the formatted read-out must be drawn");
+    if (cmd) {
+        float min_w = c->theme.slider_value_w * c->ui_scale;
+        CHECK(cmd->max_w > min_w,
+              "a long read-out must widen its column past %.1f dp, got %.1f",
+              (double)c->theme.slider_value_w, (double)(cmd->max_w / c->ui_scale));
+        CHECK(cmd->align == 2, "the read-out must stay right-aligned in its widened column");
+    }
+    API()->destroy(c);
+}
+
 void run_suite_layout(void) {
     test_layout_and_hit();
+    test_slider_value_format();
     test_hit_zones();
     test_focus_pill_not_clipped(VELUM_LAYOUT_DRAWER_LEFT);
     test_focus_pill_not_clipped(VELUM_LAYOUT_CARD_CENTER);

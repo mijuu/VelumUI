@@ -5,7 +5,216 @@
  * pointer input and the gamepad truth table always agree about where a control is. */
 #include "velum_draw.h"
 
+#include <math.h>
 #include <stdio.h>
+#include <string.h>
+
+/* ------------------------------------------------------------------------------------------ */
+/* Slider read-out formatting                                                                  */
+
+/* How many decimals the auto format shows: enough to distinguish two adjacent steps, and no
+ * more. A step of 1 needs none, a half step one, a quarter step two -- the widest step a slider
+ * can sensibly declare is 0.01, so two is the cap and no read-out ever wanders. */
+static int32_t slider_decimals(float step) {
+    double st = fabs((double)step);
+    if (st <= 1e-9) return 0;                       /* no step: the value is already whole */
+    if (fabs(st - floor(st + 0.5)) < 1e-4) return 0;
+    if (fabs(st * 10.0 - floor(st * 10.0 + 0.5)) < 1e-3) return 1;
+    return 2;
+}
+
+/* Half a unit in the last printed place, indexed by the decimal count. Used to decide whether a
+ * value rounds away to zero, which is how "-0" is kept off the screen: a table rather than
+ * pow() keeps this allocation-free and free of the libm dependency a double power would add. */
+static const double k_half_eps[7] = {
+    0.5, 0.05, 0.005, 0.0005, 0.00005, 0.000005, 0.0000005
+};
+
+/* Rounds before printing, which printf would do anyway, but also folds anything that rounds to
+ * zero onto +0.0: without that, stepping a signed slider through zero prints "-0". */
+static double slider_round(double v, int32_t decimals) {
+    double mult = decimals == 0 ? 1.0 : decimals == 1 ? 10.0 : 100.0;
+    /* Round half away from zero, symmetric about the origin: floor(v + 0.5) alone sends -6.6 to
+     * -8, which is exactly the bug this replaces. */
+    double r = v < 0.0 ? -floor(-v * mult + 0.5) / mult : floor(v * mult + 0.5) / mult;
+    if (r == 0.0) r = 0.0;          /* fold -0.0 so the read-out never prints "-0" */
+    return r;
+}
+
+/* The value with no host format: "55", "1.5", "0.25". */
+static void format_slider_auto(double v, float step, char *buf, size_t cap) {
+    int32_t dec = slider_decimals(step);
+    double r = slider_round(v, dec);
+    /* The three formats are constants so -Wformat-nonliteral stays satisfied: a variable format
+     * string is a hole a host typo could fall through, and the parser below exists to close it. */
+    switch (dec) {
+        case 0:  snprintf(buf, cap, "%.0f", r); break;
+        case 1:  snprintf(buf, cap, "%.1f", r); break;
+        default: snprintf(buf, cap, "%.2f", r); break;
+    }
+}
+
+/* Copy `src` into `dst` honouring the remaining room, always NUL-terminating. Returns 0 only when
+ * nothing at all could be written. */
+static int32_t append_str(char *dst, size_t cap, size_t *used, const char *src) {
+    if (*used + 1u >= cap) return 0;
+    while (*src && *used + 1u < cap) dst[(*used)++] = *src++;
+    dst[*used] = '\0';
+    return 1;
+}
+
+static int32_t append_char(char *dst, size_t cap, size_t *used, char ch) {
+    if (*used + 1u >= cap) return 0;
+    dst[(*used)++] = ch;
+    dst[*used] = '\0';
+    return 1;
+}
+
+/* A host format, validated and then rendered without ever handing the host's string to printf as
+ * a format. Exactly one float conversion is accepted, surrounded by literal text:
+ *
+ *     %[flags][width][.precision](f|F|g|G)
+ *
+ * with flags from "-+ 0#". "%%" is a literal percent. Anything else -- a second conversion, an
+ * int or string conversion, a bare "%" -- rejects the whole format, and the caller falls back to
+ * the auto form. That is what makes value_format safe to expose: the host controls width and
+ * precision, never the conversion itself. */
+static int32_t format_slider_custom(const char *fmt, double v, char *buf, size_t cap) {
+    const char *p = fmt;
+    char prefix[64], suffix[64];
+    size_t plen = 0, slen = 0;
+
+    /* Literal prefix. "%%" is a literal percent anywhere in that run, so it must be collapsed
+     * here too: "%% %.0f" prints "% 85", not a rejection. */
+    while (*p) {
+        if (*p == '%') {
+            if (p[1] == '%') {
+                if (plen + 2u >= sizeof prefix) return 0;
+                prefix[plen++] = '%';
+                p += 2;
+                continue;
+            }
+            break;
+        }
+        if (plen + 2u >= sizeof prefix) return 0;
+        prefix[plen++] = *p++;
+    }
+    if (*p != '%') return 0;                       /* no conversion at all */
+    ++p;
+    prefix[plen] = '\0';
+
+    int32_t flag_minus = 0, flag_plus = 0, flag_space = 0, flag_zero = 0, flag_hash = 0;
+    for (;; ++p) {
+        if (*p == '-') flag_minus = 1;
+        else if (*p == '+') flag_plus = 1;
+        else if (*p == ' ') flag_space = 1;
+        else if (*p == '0') flag_zero = 1;
+        else if (*p == '#') flag_hash = 1;
+        else break;
+    }
+
+    int32_t width = 0;
+    while (*p >= '0' && *p <= '9') {
+        width = width * 10 + (*p - '0');
+        if (width > 16) return 0;                  /* wider than any read-out column */
+        ++p;
+    }
+
+    /* printf's own default is six significant digits for every conversion accepted here, so an
+     * absent precision and an explicit one print the same thing. */
+    int32_t precision = 6;
+    if (*p == '.') {
+        ++p;
+        precision = 0;
+        while (*p >= '0' && *p <= '9') {
+            precision = precision * 10 + (*p - '0');
+            if (precision > 6) return 0;
+            ++p;
+        }
+    }
+
+    char conv = *p;
+    if (conv != 'f' && conv != 'F' && conv != 'g' && conv != 'G') return 0;
+    ++p;
+
+    /* Literal suffix. A second single '%' is a second conversion, so it rejects the format. */
+    while (*p) {
+        if (*p == '%') {
+            if (p[1] != '%') return 0;
+            ++p;
+        }
+        if (slen + 2u >= sizeof suffix) return 0;
+        suffix[slen++] = *p++;
+    }
+    suffix[slen] = '\0';
+
+    /* Fold values that round away to zero onto +0.0, so a signed format prints "+0.0", never
+     * "-0.0". `g` has its own threshold rule, so only the fixed forms need this. */
+    if (conv == 'f' || conv == 'F') {
+        double eps = k_half_eps[precision < 0 ? 0 : precision > 6 ? 6 : precision];
+        if (v < eps && v > -eps) v = 0.0;
+    }
+    if (v == 0.0) v = 0.0;
+
+    int32_t neg = v < 0.0;
+    double mag = neg ? -v : v;
+    char sign_ch = neg ? '-' : (flag_plus ? '+' : (flag_space ? ' ' : '\0'));
+
+    /* The magnitude only: the sign is placed after padding, so "%05.1f" with -3.5 is "-03.5"
+     * rather than "0-3.5". Every call site is a constant format string -- which is the whole
+     * point of parsing the host's format instead of passing it to printf. */
+    char mag_buf[64];
+    switch (conv) {
+        case 'f':
+            if (flag_hash) snprintf(mag_buf, sizeof mag_buf, "%#.*f", precision, mag);
+            else           snprintf(mag_buf, sizeof mag_buf, "%.*f", precision, mag);
+            break;
+        case 'F':
+            if (flag_hash) snprintf(mag_buf, sizeof mag_buf, "%#.*F", precision, mag);
+            else           snprintf(mag_buf, sizeof mag_buf, "%.*F", precision, mag);
+            break;
+        case 'g':
+            if (flag_hash) snprintf(mag_buf, sizeof mag_buf, "%#.*g", precision, mag);
+            else           snprintf(mag_buf, sizeof mag_buf, "%.*g", precision, mag);
+            break;
+        default:
+            if (flag_hash) snprintf(mag_buf, sizeof mag_buf, "%#.*G", precision, mag);
+            else           snprintf(mag_buf, sizeof mag_buf, "%.*G", precision, mag);
+            break;
+    }
+
+    size_t mlen = strlen(mag_buf);
+    int32_t sign_len = sign_ch ? 1 : 0;
+    size_t body = (size_t)sign_len + mlen;
+    size_t pad = width > 0 && (size_t)width > body ? (size_t)width - body : 0;
+
+    size_t used = 0;
+    buf[0] = '\0';
+    if (!append_str(buf, cap, &used, prefix)) return 0;
+    if (!flag_minus && !flag_zero)
+        for (size_t i = 0; i < pad; ++i) if (!append_char(buf, cap, &used, ' ')) return 0;
+    if (sign_ch && !append_char(buf, cap, &used, sign_ch)) return 0;
+    if (!flag_minus && flag_zero)
+        for (size_t i = 0; i < pad; ++i) if (!append_char(buf, cap, &used, '0')) return 0;
+    if (!append_str(buf, cap, &used, mag_buf)) return 0;
+    if (flag_minus)
+        for (size_t i = 0; i < pad; ++i) if (!append_char(buf, cap, &used, ' ')) return 0;
+    if (!append_str(buf, cap, &used, suffix)) return 0;
+    return 1;
+}
+
+void velum_format_slider_value(const velum_item_t *it, char *buf, size_t cap) {
+    if (!buf || cap == 0) return;
+    buf[0] = '\0';
+    if (!it) return;
+    double v = isfinite((double)it->value.f) ? (double)it->value.f : 0.0;
+    if (it->value_format && *it->value_format) {
+        if (format_slider_custom(it->value_format, v, buf, cap)) return;
+        /* A rejected format is the host's typo, not a reason to draw nothing: the auto form is
+         * the documented fallback, and a slider that reads "55" is better than a blank one. */
+    }
+    format_slider_auto(v, it->step_f, buf, cap);
+}
 
 void velum_paint_switch(velum_context_t *c, const velum_item_t *it, int32_t focus,
                         float x, float y, float w, float h, float on_t,
@@ -228,7 +437,18 @@ void velum_paint_select_value(velum_context_t *c,
 
 void velum_paint_slider(velum_context_t *c, const velum_item_t *it, int32_t focus,
                         float x, float y, float w, float h, const velum_theme_t *t, float s) {
-    float value_w = t->slider_value_w * s;
+    /* The read-out is measured before the track is sized, so a host format such as "%+.1f dB"
+     * widens its own column instead of being truncated. Short numeric values measure below the
+     * token width, so the common case keeps exactly the geometry it always had. */
+    char buf[64];
+    velum_format_slider_value(it, buf, sizeof buf);
+    float min_w = t->slider_value_w * s;
+    float measured = velum_measure(c, buf, 2, t->type_caption * s);
+    float value_w = measured > min_w ? measured : min_w;
+    /* A pathological format may not eat the track: the read-out is capped at the same 42% the
+     * layout reserves for a slider's control column. */
+    float cap_w = w * 0.42f;
+    if (value_w > cap_w) value_w = cap_w;
     float track_w = w - value_w - t->button_gap * s;
     if (track_w < 40.0f * s) track_w = 40.0f * s;
     float th = t->slider_track_h * s;
@@ -274,8 +494,6 @@ void velum_paint_slider(velum_context_t *c, const velum_item_t *it, int32_t focu
         }
     }
 
-    char buf[32];
-    snprintf(buf, sizeof buf, "%d", (int)(it->value.f + 0.5f));
     velum_text(c, tx + track_w + t->button_gap * s, y + h * 0.5f - t->type_caption * s * 0.52f,
                value_w, buf, 2, t->text_secondary, 2);
 }

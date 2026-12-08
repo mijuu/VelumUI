@@ -25,6 +25,7 @@ static void item_free_fields(velum_item_t *it) {
     free((void *)it->confirm_title);
     free((void *)it->confirm_body);
     free((void *)it->detail_text);
+    free((void *)it->value_format);
     if (it->actions) {
         for (uint32_t k = 0; k < it->action_count; ++k) {
             free((void *)it->actions[k].id);
@@ -61,6 +62,7 @@ static int32_t item_clone(const velum_context_t *c, velum_item_t *di, const void
     di->confirm_title = velum_dup_str(di->confirm_title);
     di->confirm_body = velum_dup_str(di->confirm_body);
     di->detail_text = velum_dup_str(di->detail_text);
+    di->value_format = velum_dup_str(di->value_format);
     if (di->options && di->option_count) {
         uint32_t option_count = di->option_count;
         const char *const *option_src = di->options;

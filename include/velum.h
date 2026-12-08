@@ -318,6 +318,19 @@ typedef struct velum_item_t {
      * above it). Ignored on every other kind. */
     const velum_action_btn_t *actions;
     uint32_t action_count;
+
+    /* SLIDER: how the read-out to the right of the track is written. NULL, empty or rejected
+     * means "auto from step_f": zero decimals for an integer step, one for a half step, two
+     * otherwise, always rounded rather than truncated and never printing "-0".
+     *
+     * The accepted syntax is literal text with exactly one numeric conversion,
+     *   %[flags][width][.precision](f|F|g|G)
+     * where the flags are any of `-`, `+`, space, `0` and `#`. A literal `%%` prints one `%`.
+     * Examples: "%.0f%%" -> "85%", "%+.1f dB" -> "+3.5 dB", "%.2fx" -> "1.50x".
+     * A format with a second conversion, a non-float conversion ("%s", "%n", "%d") or no
+     * conversion at all is rejected as a whole and falls back to auto, so a host typo can never
+     * reach printf. Anything appended to this struct must stay after this field. */
+    const char *value_format;
 } velum_item_t;
 
 typedef struct velum_page_t {

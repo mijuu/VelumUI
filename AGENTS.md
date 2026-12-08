@@ -27,7 +27,10 @@ per-button action to it.
 
 - Core is **strict C11**: `-std=c11 -Wall -Wextra -Werror -fvisibility=hidden`.
 - Objective-C (`.m`) is allowed **only** in `src/metal/` and `preview/`. Never in the core.
-- **Zero C++** anywhere: not in `src/`, not in public headers, not in the build.
+- **Zero C++** in the library or its build: not in `src/`, not in `include/`, not in `tests/`, not
+  in `preview/`, and not in the `Makefile` or `tools/build_*.py`. Optional, opt-in host-side
+  bindings (such as the header-only C++17 wrapper in `extras/`) live strictly outside the library,
+  are never compiled into any library target, and are smoke-tested independently in CI.
 - Build is a plain `Makefile` plus `tools/build_android.py` and `tools/build_windows.py`. Do not
   introduce CMake, Ninja, Meson, Bazel, package managers, or vendored third-party code without
   asking first.

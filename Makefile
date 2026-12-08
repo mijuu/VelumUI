@@ -131,149 +131,18 @@ $(PREVIEW): preview/mac_preview.m $(SCENARIOS_OBJ) $(VK_HOST_OBJ) $(FRAME_OBJ) $
 test: $(TESTBIN) $(DYLIB)
 	@$(TESTBIN)
 
-snapshot: $(PREVIEW)
+# One manifest drives the Metal, Vulkan and FreeType/Vulkan snapshot sets. Each row carries its
+# scene, theme, layout, language, state and modifiers; see preview/shots.txt.
+snapshot: $(PREVIEW) preview/shots.txt
 	@mkdir -p $(SNAPDIR)
-	$(PREVIEW) --headless --out $(SNAPDIR)/01_ps5_drawer_zh.png \
-		--preset drawer --theme obsidian --lang zh --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/02_switch_card_en.png \
-		--preset card --theme slate --lang en --srgb 1 --size 1920x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/03_confirm_modal_toast.png \
-		--preset drawer --theme obsidian --lang zh --modal --toast --srgb 1 --size 1920x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/04_unorm_gamma_check.png \
-		--preset drawer --theme obsidian --lang zh --srgb 0 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/05_long_label_de.png \
-		--preset drawer --theme obsidian --lang en --long --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/06_restart_badge_phone_zh.png \
-		--preset drawer --theme obsidian --lang zh --changed --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/06_restart_badge_tablet_en.png \
-		--preset card --theme slate --lang en --changed --srgb 1 --size 2560x1600
-	$(PREVIEW) --headless --out $(SNAPDIR)/07_segmented_collapse_phone.png \
-		--preset drawer --theme obsidian --lang zh --long-segmented --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/08_overlay_paged_card.png \
-		--preset card --theme obsidian --lang zh --paged --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/09_overlay_dropdown_card.png \
-		--preset card --theme slate --lang en --dropdown --srgb 1 --size 2560x1600
-	$(PREVIEW) --headless --out $(SNAPDIR)/10_select_stepper_drawer.png \
-		--preset drawer --theme obsidian --lang zh --stepper --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/11_select_stepper_last.png \
-		--preset drawer --theme obsidian --lang zh --stepper-last --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/12_select_stepper_card.png \
-		--preset card --theme slate --lang en --stepper --srgb 1 --size 2560x1600
-	$(PREVIEW) --headless --out $(SNAPDIR)/13_paged_mid_phone_zh.png \
-		--preset drawer --theme obsidian --lang zh --case paged-mid --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/14_paged_last_phone_zh.png \
-		--preset drawer --theme obsidian --lang zh --case paged-last --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/15_autopage_first_card_en.png \
-		--preset card --theme slate --lang en --case autopage-first --srgb 1 --size 2560x1600
-	$(PREVIEW) --headless --out $(SNAPDIR)/16_autopage_last_card_en.png \
-		--preset card --theme slate --lang en --case autopage-last --srgb 1 --size 2560x1600
-	$(PREVIEW) --headless --out $(SNAPDIR)/17_long_value_stepper_phone_zh.png \
-		--preset drawer --theme obsidian --lang zh --case long-value --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/18_long_option_overlay_phone_zh.png \
-		--preset drawer --theme obsidian --lang zh --case long-overlay --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/19_long_label_card_de.png \
-		--preset card --theme slate --lang en --long --srgb 1 --size 2560x1600
-	$(PREVIEW) --headless --out $(SNAPDIR)/20_long_confirm_modal_phone_en.png \
-		--preset drawer --theme obsidian --lang en --long --modal --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/21_single_option_phone_zh.png \
-		--preset drawer --theme obsidian --lang zh --case single --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/22_disabled_rows_card_en.png \
-		--preset card --theme slate --lang en --case disabled --srgb 1 --size 2560x1600
-	$(PREVIEW) --headless --out $(SNAPDIR)/23_long_subtitle_badge_phone_zh.png \
-		--preset drawer --theme obsidian --lang zh --case long-label --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/24_long_segmented_card_en.png \
-		--preset card --theme slate --lang en --long-segmented --srgb 1 --size 2560x1600
-	$(PREVIEW) --headless --out $(SNAPDIR)/25_long_option_ticker_phone_zh.png \
-		--preset drawer --theme obsidian --lang zh --case long-ticker --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/26_long_value_ticker_phone_zh.png \
-		--preset drawer --theme obsidian --lang zh --case long-value-ticker --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/27_switch_hint_zh.png \
-		--preset drawer --theme obsidian --lang zh --type switch --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/28_ps_hint_zh.png \
-		--preset drawer --theme obsidian --lang zh --type playstation --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/29_padtest_xbox_en.png \
-		--preset drawer --theme obsidian --lang en --type xbox --pad-test --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/30_padtest_ps_zh.png \
-		--preset drawer --theme obsidian --lang zh --type playstation --pad-test --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/31_padtest_switch_card_en.png \
-		--preset card --theme slate --lang en --type switch --pad-test --pad-test-hold --srgb 1 --size 2560x1600
-	$(PREVIEW) --headless --out $(SNAPDIR)/32_cheats_empty_drawer_zh.png \
-		--preset drawer --theme obsidian --lang zh --cheats-empty --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/33_cheats_loaded_drawer_zh.png \
-		--preset drawer --theme obsidian --lang zh --cheats-loaded --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/34_cheats_loaded_card_en.png \
-		--preset card --theme slate --lang en --cheats-jump --srgb 1 --size 2560x1600
-	$(PREVIEW) --headless --out $(SNAPDIR)/35_info_modal_drawer_zh.png \
-		--preset drawer --theme obsidian --lang zh --cheats-detail --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/36_toast_stack_drawer_zh.png \
-		--preset drawer --theme obsidian --lang zh --toast-stack --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/37_toast_combat_closed_en.png \
-		--preset drawer --theme obsidian --lang en --toast-combat --srgb 1 --size 1920x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/38_toast_bottom_right_card_en.png \
-		--preset card --theme slate --lang en --toast-stack --toast-anchor bottom-right \
-		--srgb 1 --size 1920x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/39_parchment_drawer_zh.png \
-		--preset drawer --theme parchment --lang zh --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/40_parchment_card_en.png \
-		--preset card --theme parchment --lang en --srgb 1 --size 1920x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/41_parchment_modal_toast_zh.png \
-		--preset drawer --theme parchment --lang zh --modal --toast --srgb 1 --size 1920x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/42_parchment_overlay_card_zh.png \
-		--preset card --theme parchment --lang zh --paged --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/43_blackout_drawer_zh.png \
-		--preset drawer --theme blackout --lang zh --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/44_gunmetal_card_en.png \
-		--preset card --theme gunmetal --lang en --srgb 1 --size 1920x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/45_phosphor_drawer_en.png \
-		--preset drawer --theme phosphor --lang en --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/46_rail_action_card_zh.png \
-		--preset card --theme obsidian --lang zh --rail-action --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --out $(SNAPDIR)/47_rail_action_focus_drawer_en.png \
-		--preset drawer --theme slate --lang en --rail-action --case rail-focus --srgb 1 --size 2400x1080
+	$(PREVIEW) --shots preview/shots.txt --target metal --shots-out $(SNAPDIR)
 
-# The same scenarios, recorded by the Vulkan backend through MoltenVK. The flags are identical to
-# `snapshot` above, plus --backend vulkan, so a pixel diff measures the two renderers and nothing
-# else. 01 is rendered twice: once with dynamic rendering and once through a classic render pass,
-# because the two paths must agree with each other as well as with Metal.
-snapshot-vk: $(PREVIEW)
+# The same manifest through the Vulkan backend (MoltenVK on a development Mac). Rows tagged v
+# are rendered here; the f subset is built by snapshot-vk-ft. 01 also has a classic-render-pass
+# variant, so the two Vulkan paths must agree with each other as well as with Metal.
+snapshot-vk: $(PREVIEW) preview/shots.txt
 	@mkdir -p $(SNAPDIR_VK)
-	$(PREVIEW) --headless --backend vulkan --vk-dynamic 1 --out $(SNAPDIR_VK)/01_ps5_drawer_zh.png \
-		--preset drawer --theme obsidian --lang zh --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --backend vulkan --vk-dynamic 0 --out $(SNAPDIR_VK)/01_ps5_drawer_zh_rp.png \
-		--preset drawer --theme obsidian --lang zh --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/02_switch_card_en.png \
-		--preset card --theme slate --lang en --srgb 1 --size 1920x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/03_confirm_modal_toast.png \
-		--preset drawer --theme obsidian --lang zh --modal --toast --srgb 1 --size 1920x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/04_unorm_gamma_check.png \
-		--preset drawer --theme obsidian --lang zh --srgb 0 --size 2400x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/06_restart_badge_phone_zh.png \
-		--preset drawer --theme obsidian --lang zh --changed --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/08_overlay_paged_card.png \
-		--preset card --theme obsidian --lang zh --paged --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/26_long_value_ticker_phone_zh.png \
-		--preset drawer --theme obsidian --lang zh --case long-value-ticker --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/29_padtest_xbox_en.png \
-		--preset drawer --theme obsidian --lang en --type xbox --pad-test --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/33_cheats_loaded_drawer_zh.png \
-		--preset drawer --theme obsidian --lang zh --cheats-loaded --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/35_info_modal_drawer_zh.png \
-		--preset drawer --theme obsidian --lang zh --cheats-detail --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/36_toast_stack_drawer_zh.png \
-		--preset drawer --theme obsidian --lang zh --toast-stack --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/37_toast_combat_closed_en.png \
-		--preset drawer --theme obsidian --lang en --toast-combat --srgb 1 --size 1920x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/38_toast_bottom_right_card_en.png \
-		--preset card --theme slate --lang en --toast-stack --toast-anchor bottom-right \
-		--srgb 1 --size 1920x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/39_parchment_drawer_zh.png \
-		--preset drawer --theme parchment --lang zh --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/40_parchment_card_en.png \
-		--preset card --theme parchment --lang en --srgb 1 --size 1920x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/46_rail_action_card_zh.png \
-		--preset card --theme obsidian --lang zh --rail-action --srgb 1 --size 2400x1080
-	$(PREVIEW) --headless --backend vulkan --out $(SNAPDIR_VK)/47_rail_action_focus_drawer_en.png \
-		--preset drawer --theme slate --lang en --rail-action --case rail-focus --srgb 1 --size 2400x1080
+	$(PREVIEW) --shots preview/shots.txt --target vk --shots-out $(SNAPDIR_VK)
 
 # The Android text path on a Mac: a second libvelum.dylib whose only difference is the FreeType
 # rasterizer, plus a previewer binary that lives beside it so @loader_path picks it up. This is
@@ -304,20 +173,9 @@ $(BUILD)/ft/velum_preview: preview/mac_preview.m $(BUILD)/ft/scenarios.o $(BUILD
 		-framework CoreGraphics -framework CoreText -framework CoreVideo \
 		-framework GameController
 
-snapshot-vk-ft: $(BUILD)/ft/velum_preview
+snapshot-vk-ft: $(BUILD)/ft/velum_preview preview/shots.txt
 	@mkdir -p $(SNAPDIR_FT)
-	$(BUILD)/ft/velum_preview --headless --backend vulkan --out $(SNAPDIR_FT)/01_ps5_drawer_zh.png \
-		--preset drawer --theme obsidian --lang zh --srgb 1 --size 2400x1080
-	$(BUILD)/ft/velum_preview --headless --backend vulkan --out $(SNAPDIR_FT)/02_switch_card_en.png \
-		--preset card --theme slate --lang en --srgb 1 --size 1920x1080
-	$(BUILD)/ft/velum_preview --headless --backend vulkan --out $(SNAPDIR_FT)/29_padtest_xbox_en.png \
-		--preset drawer --theme obsidian --lang en --type xbox --pad-test --srgb 1 --size 2400x1080
-	$(BUILD)/ft/velum_preview --headless --backend vulkan --out $(SNAPDIR_FT)/35_info_modal_drawer_zh.png \
-		--preset drawer --theme obsidian --lang zh --cheats-detail --srgb 1 --size 2400x1080
-	$(BUILD)/ft/velum_preview --headless --backend vulkan --out $(SNAPDIR_FT)/39_parchment_drawer_zh.png \
-		--preset drawer --theme parchment --lang zh --srgb 1 --size 2400x1080
-	$(BUILD)/ft/velum_preview --headless --backend vulkan --out $(SNAPDIR_FT)/40_parchment_card_en.png \
-		--preset card --theme parchment --lang en --srgb 1 --size 1920x1080
+	$(BUILD)/ft/velum_preview --shots preview/shots.txt --target ft --shots-out $(SNAPDIR_FT)
 
 # The embedded SPIR-V is generated from src/vk/shaders/; these targets keep it honest.
 shaders:

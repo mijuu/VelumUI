@@ -789,7 +789,8 @@ static int run_headless(const opts_t *o) {
         if (!dev) { fprintf(stderr, "velum preview: no Metal device\n"); return 1; }
 
         velum_scenario_zh = o->zh;
-        if (o->long_labels) velum_scenario_long_labels = "Bildwiederholungsrate und vertikale Synchronisation";
+        velum_scenario_long_labels = o->long_labels
+            ? "Bildwiederholungsrate und vertikale Synchronisation" : NULL;
         velum_scenario_long_segmented = o->long_segmented;
         velum_scenario_edge = (o->edge || o->case_name != NULL) ? 1 : 0;
         velum_scenario_cheats_legacy = o->paged ? 1 : 0;
@@ -922,6 +923,104 @@ static int run_headless(const opts_t *o) {
         [target release];
     }
     return 0;
+}
+
+
+/* ---------------------------------------------------------------------------------------------
+ * Shot manifest
+ * ------------------------------------------------------------------------------------------- */
+
+static void apply_shot_extras(const char *extra, opts_t *o) {
+    char buf[128];
+    if (!extra || !*extra || !strcmp(extra, "-")) return;
+    snprintf(buf, sizeof buf, "%s", extra);
+    char *p = buf;
+    while (p && *p) {
+        char *comma = strchr(p, ',');
+        if (comma) *comma = '\0';
+        if (!strcmp(p, "toast")) o->toast = 1;
+        else if (!strcmp(p, "long")) o->long_labels = 1;
+        else if (!strcmp(p, "longseg")) o->long_segmented = 1;
+        p = comma ? comma + 1 : NULL;
+    }
+}
+
+/* One data file drives every headless target. Rows are:
+ * targets|out|scene|theme|layout|lang|state|extra|size|srgb|pad|anchor|rail|vk_dynamic
+ * `targets` is a string of m/v/f; `extra` is a comma list of toast/long/longseg. */
+static int run_shots(const char *path, char target, const char *outdir) {
+    FILE *f = fopen(path, "r");
+    if (!f) {
+        fprintf(stderr, "velum preview: cannot open shots file '%s'\n", path);
+        return 2;
+    }
+    char line[1024];
+    int count = 0, failed = 0;
+    while (fgets(line, sizeof line, f)) {
+        size_t len = strlen(line);
+        while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = '\0';
+        if (!len || line[0] == '#') continue;
+
+        char *field[14];
+        int nf = 0;
+        char *p = line;
+        while (nf < 14) {
+            field[nf++] = p;
+            char *bar = strchr(p, '|');
+            if (!bar) break;
+            *bar = '\0';
+            p = bar + 1;
+        }
+        if (nf != 14) {
+            fprintf(stderr, "velum preview: bad shot row (%d fields): %s\n", nf, line);
+            failed++;
+            continue;
+        }
+        if (!strchr(field[0], target)) continue;
+
+        opts_t o;
+        memset(&o, 0, sizeof o);
+        o.preset = field[4];
+        o.theme = field[3];
+        o.zh = !strcmp(field[5], "zh");
+        o.srgb = atoi(field[9]);
+        o.pad_type = strcmp(field[10], "-") ? field[10] : NULL;
+        o.toast_anchor = strcmp(field[11], "-") ? field[11] : NULL;
+        o.rail_action = atoi(field[12]);
+        o.vk_dynamic = atoi(field[13]);
+        o.backend = target == 'm' ? "metal" : "vulkan";
+        if (sscanf(field[8], "%dx%d", &o.w, &o.h) != 2 || o.w <= 0 || o.h <= 0) {
+            fprintf(stderr, "velum preview: bad shot size '%s' for %s\n", field[8], field[1]);
+            failed++;
+            continue;
+        }
+
+        const state_def_t *state = state_find(field[6]);
+        if (!state) {
+            fprintf(stderr, "velum preview: unknown shot state '%s' for %s\n", field[6], field[1]);
+            failed++;
+            continue;
+        }
+        state_apply(&o, state);
+        apply_shot_extras(field[7], &o);
+
+        int scene = velum_preview_scene_from_name(field[2]);
+        if (scene < 0) {
+            fprintf(stderr, "velum preview: unknown shot scene '%s' for %s\n", field[2], field[1]);
+            failed++;
+            continue;
+        }
+        g_scene = (velum_preview_scene_t)scene;
+
+        char out_path[1024];
+        snprintf(out_path, sizeof out_path, "%s/%s", outdir, field[1]);
+        o.out = out_path;
+        printf("[%d] %s\n", ++count, field[1]);
+        if (run_headless(&o) != 0) failed++;
+    }
+    fclose(f);
+    if (failed) fprintf(stderr, "velum preview: %d shot(s) failed\n", failed);
+    return failed ? 1 : 0;
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -2106,12 +2205,18 @@ int main(int argc, char **argv) {
     o.h = 1080;
 
     int headless = 0;
+    const char *shots_file = NULL;
+    const char *shots_target = NULL;
+    const char *shots_out = NULL;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--headless")) headless = 1;
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) o.out = argv[++i];
         else if (!strcmp(argv[i], "--preset") && i + 1 < argc) o.preset = argv[++i];
         else if (!strcmp(argv[i], "--theme") && i + 1 < argc) o.theme = argv[++i];
         else if (!strcmp(argv[i], "--scene") && i + 1 < argc) o.scene = argv[++i];
+        else if (!strcmp(argv[i], "--shots") && i + 1 < argc) shots_file = argv[++i];
+        else if (!strcmp(argv[i], "--target") && i + 1 < argc) shots_target = argv[++i];
+        else if (!strcmp(argv[i], "--shots-out") && i + 1 < argc) shots_out = argv[++i];
         else if (!strcmp(argv[i], "--state") && i + 1 < argc) {
             const char *state_name = argv[++i];
             const state_def_t *state = state_find(state_name);
@@ -2169,6 +2274,7 @@ int main(int argc, char **argv) {
                    "  interactive: %s [--edge] [--case CASE] [window options]\n"
                    "  headless:    %s --headless --out p.png [--case CASE] [options]\n"
                    "  --state NAME  menu state (--list-states prints every name)\n"
+                   "  --shots FILE --target metal|vk|ft --shots-out DIR  render a shot manifest\n"
                    "options: --preset drawer|card --theme obsidian|slate|parchment|blackout|gunmetal|phosphor "
                    "--scene castle|desert|volcano|orbit --lang en|zh "
                    "--srgb 0|1 --modal --dropdown --paged --changed --stepper "
@@ -2229,6 +2335,22 @@ int main(int argc, char **argv) {
         fprintf(stderr, "velum preview: unknown --toast-anchor '%s' (top-center|top-left|"
                         "top-right|bottom-center|bottom-left|bottom-right)\n", o.toast_anchor);
         return 2;
+    }
+
+    if (shots_file) {
+        if (!shots_target || !shots_out) {
+            fprintf(stderr, "velum preview: --shots needs --target metal|vk|ft and --shots-out DIR\n");
+            return 2;
+        }
+        char target = 0;
+        if (!strcmp(shots_target, "metal")) target = 'm';
+        else if (!strcmp(shots_target, "vk") || !strcmp(shots_target, "vulkan")) target = 'v';
+        else if (!strcmp(shots_target, "ft")) target = 'f';
+        else {
+            fprintf(stderr, "velum preview: unknown --target '%s' (metal|vk|ft)\n", shots_target);
+            return 2;
+        }
+        return run_shots(shots_file, target, shots_out);
     }
 
     if (headless) return run_headless(&o);

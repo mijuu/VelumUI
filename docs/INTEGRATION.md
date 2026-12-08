@@ -56,6 +56,35 @@ It resolves `velum_get_api` and checks `VELUM_API_VERSION` for you, and on any f
 the library itself and zeroes the struct, so there is nothing to clean up. Nothing else in the
 header depends on it.
 
+Two variations on that call cover the two cases every host with a private copy hits:
+
+```c
+/* "the library beside my own module" — jniLibs, a payload directory, a portable install. */
+static const int k_velum_anchor = 0;   /* any address in your module; data, not a function */
+char err[256];
+if (!velum_load_beside(&k_velum_anchor, NULL, &lib, err, sizeof err))
+    fprintf(stderr, "velum: %s\n", err);
+
+/* ... or when you resolved the path yourself, and want to know why it failed. */
+if (!velum_load_library_err(path, &lib, err, sizeof err))
+    fprintf(stderr, "velum: %s\n", err);
+```
+
+`velum_load_beside` takes the directory of the calling module from the OS and replaces only the
+file name, which is what makes it work on Android with `extractNativeLibs="false"`:
+`dladdr` reports `/data/app/…/base.apk!/lib/arm64-v8a/libyourgame.so`, and bionic's `dlopen` accepts
+`…/base.apk!/lib/arm64-v8a/libvelum.so` while `realpath()` would fail on it. The anchor must be a
+data address (`&some_static`) rather than a function: converting a function pointer to `void *` is
+not guaranteed by C, and `-Wpedantic` rejects it. Passing `NULL` instead searches the directory of
+the running executable, and `filename == NULL` means the platform's default name
+(`libvelum.so` / `libvelum.dylib` / `velum.dll`). On a glibc build compiled without `_GNU_SOURCE`,
+an anchor cannot be resolved at all; that case reports it through `err` instead of failing to
+compile.
+
+All three return 0 with the struct zeroed and nothing left open, so there is never a partial load
+to undo. The `err` buffer is optional everywhere; it is the difference between "the menu did not
+appear" and `dlopen failed: … (no such file)` in a player's log.
+
 `velum_get_api` returns `NULL` for an unknown version. Treat that as "this library build is too
 old for this host" rather than guessing at the table.
 

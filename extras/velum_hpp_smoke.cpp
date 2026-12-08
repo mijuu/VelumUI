@@ -40,9 +40,31 @@ static const velum_schema_t k_schema =
 
 int main(int argc, char **argv) {
     velum::Library lib;
-    if (!lib.load(argc > 1 ? argv[1] : "build/libvelum.dylib")) {
-        std::printf("load failed\n");
-        return 1;
+
+    // A failure has to say why: the whole point of the diagnostic variant is that a host's startup
+    // log names the missing file rather than "the menu did not appear".
+    {
+        char err[256];
+        velum::Library missing;
+        if (missing.load("/nonexistent/libvelum-does-not-exist.so", err, sizeof err)) {
+            std::printf("a nonexistent library must not load\n");
+            return 1;
+        }
+        if (!err[0]) {
+            std::printf("a failed load must explain itself\n");
+            return 1;
+        }
+        std::printf("load error: %s\n", err);
+    }
+
+    // The default path is beside the test binary, which is how a host that ships the DLL next to
+    // its own executable loads it. The anchor is a static variable, as the header asks.
+    static const int k_anchor = 0;
+    if (!lib.load_beside(&k_anchor)) {
+        if (!lib.load(argc > 1 ? argv[1] : "build/libvelum.dylib")) {
+            std::printf("load failed\n");
+            return 1;
+        }
     }
     if (!lib) {
         std::printf("the library reports an empty table\n");

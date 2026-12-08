@@ -43,6 +43,7 @@
 
 #include "velum_helpers.h"
 
+#include <cstddef>
 #include <cstdint>
 
 namespace velum {
@@ -73,11 +74,28 @@ public:
     ~Library() { unload(); }
 
     /* Loads `path` and asks for the version this header was compiled against. A failure leaves the
-     * object empty, so a caller has nothing to clean up. */
-    bool load(const char *path) noexcept {
+     * object empty, so a caller has nothing to clean up. `err` optionally receives the reason a
+     * load failed (missing file, a dependency the loader could not satisfy, an ABI mismatch). */
+    bool load(const char *path, char *err = nullptr, std::size_t err_cap = 0) noexcept {
         unload();
         velum_library_t lib;
-        if (!velum_load_library(path, &lib)) return false;
+        if (!velum_load_library_err(path, &lib, err, err_cap)) return false;
+        lib_ = lib;
+        return true;
+    }
+
+    /* Loads the library that sits beside the calling module: the Android `jniLibs` layout, a
+     * game's payload directory, or any host that ships the DLL next to its own binary.
+     *
+     * `anchor` is the address of a static variable in the caller's own translation unit, which is
+     * what identifies "my module"; nullptr asks for the running executable's directory instead.
+     * `filename` nullptr selects the platform's default name (libvelum.so / libvelum.dylib /
+     * velum.dll). */
+    bool load_beside(const void *anchor, const char *filename = nullptr,
+                     char *err = nullptr, std::size_t err_cap = 0) noexcept {
+        unload();
+        velum_library_t lib;
+        if (!velum_load_beside(anchor, filename, &lib, err, err_cap)) return false;
         lib_ = lib;
         return true;
     }

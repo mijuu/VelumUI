@@ -2597,6 +2597,76 @@ const char *lib_path = VELUM_TEST_SHLIB;
     CHECK(velum_load_library("", &bad) == 0, "an empty path must be refused");
     CHECK(velum_load_library(NULL, &bad) == 0, "a NULL path must be refused");
     CHECK(velum_load_library(lib_path, NULL) == 0, "a NULL out-pointer must be refused");
+
+    /* The diagnostic variant says why, and says nothing when it works. A host's startup log is
+     * the only place a missing library shows up, so "it did not load" is not enough. */
+    char err[512];
+    memset(err, 'Z', sizeof err);
+    err[0] = '\0';
+    CHECK(velum_load_library_err(lib_path, &bad, err, sizeof err) == 1,
+          "the diagnostic loader must load the real library");
+    CHECK(err[0] == '\0', "a successful load must leave the error buffer empty, got %s", err);
+    velum_unload_library(&bad);
+
+    err[0] = '\0';
+    CHECK(velum_load_library_err("/nonexistent/velum-test-library", &bad, err, sizeof err) == 0,
+          "a missing library must be refused");
+    CHECK(err[0] != '\0', "a missing library must explain itself");
+    CHECK(strstr(err, "dlopen") != NULL || strstr(err, "LoadLibrary") != NULL,
+          "the reason must name the failing call, got %s", err);
+
+    err[0] = '\0';
+    CHECK(velum_load_library_err("", &bad, err, sizeof err) == 0, "an empty path must be refused");
+    CHECK(strstr(err, "empty") != NULL, "and say the path was empty, got %s", err);
+
+    err[0] = '\0';
+    CHECK(velum_load_library_err(NULL, &bad, err, sizeof err) == 0, "a NULL path must be refused");
+    CHECK(err[0] != '\0', "and explain that too");
+
+    err[0] = '\0';
+    CHECK(velum_load_library_err(lib_path, NULL, err, sizeof err) == 0,
+          "a NULL out-pointer must be refused");
+    CHECK(err[0] != '\0', "and explain that too");
+
+    /* And it tolerates having no buffer at all, which is what velum_load_library does. */
+    CHECK(velum_load_library_err("/nonexistent/velum-test-library", &bad, NULL, 0) == 0,
+          "a NULL error buffer must be allowed");
+
+    /* velum_load_beside: the library sits in build/ beside the test binary, so the default
+     * filename and both anchor forms must find it. This is the call an APK or a payload-directory
+     * host makes instead of hand-writing dladdr + a path join. */
+    static const int k_anchor = 0;
+    memset(&lib, 0xA5, sizeof lib);
+    err[0] = '\0';
+    if (velum_load_beside(&k_anchor, NULL, &lib, err, sizeof err)) {
+        CHECK(lib.handle != NULL && lib.api != NULL, "load_beside must fill the struct");
+        CHECK(VELUM_API_HAS(lib.api, create), "and resolve a callable table");
+        velum_unload_library(&lib);
+    } else {
+        /* The test binary is linked against the static archive, so it may not sit in build/ on
+         * every runner. A skip is honest; a silent pass is not. */
+        fprintf(stderr, "note: load_beside(anchor) skipped (%s)\n", err);
+    }
+
+    memset(&lib, 0xA5, sizeof lib);
+    err[0] = '\0';
+    if (velum_load_beside(NULL, NULL, &lib, err, sizeof err)) {
+        CHECK(lib.handle != NULL && lib.api != NULL, "load_beside(NULL) must fill the struct");
+        velum_unload_library(&lib);
+    } else {
+        fprintf(stderr, "note: load_beside(NULL) skipped (%s)\n", err);
+    }
+
+    /* A name that is not there must fail and say so, with the directory intact in the message. */
+    err[0] = '\0';
+    CHECK(velum_load_beside(&k_anchor, "libvelum-not-here", &bad, err, sizeof err) == 0,
+          "a missing file beside the module must be refused");
+    CHECK(err[0] != '\0', "and explain itself");
+    CHECK(bad.handle == NULL && bad.api == NULL, "a failed load_beside must zero the struct");
+
+    err[0] = '\0';
+    CHECK(velum_load_beside(&k_anchor, NULL, NULL, err, sizeof err) == 0,
+          "a NULL out-pointer must be refused");
 }
 
 /* One context per (locale, family) is the composition the presets exist for: the words come from

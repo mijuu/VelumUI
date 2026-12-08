@@ -203,16 +203,46 @@
  * needs none of this; one that ships the library beside its binary (Android's jniLibs, a game's
  * payload directory) has to resolve it at runtime, which otherwise means a dozen lines of
  * dlopen/LoadLibrary per platform plus a function-pointer cast that `-Wpedantic` objects to.
+ *
+ * Three calls, in the order most hosts want them:
+ *
+ *   velum_load_beside(&anchor, NULL, &lib, err, sizeof err)   the DLL/.so next to my module
+ *   velum_load_library(path, &lib)                            a path I resolved myself
+ *   velum_load_library_err(path, &lib, err, sizeof err)       ... and tell me why if it fails
+ *
+ * Every one of them leaves `out` zeroed on failure and unloads whatever it had opened, so a
+ * caller never has to clean up a partial load. The `err`/`err_cap` pair is optional everywhere:
+ * pass NULL and the failure is silent, exactly as before.
  * ------------------------------------------------------------------------------------------- */
 
 #ifdef VELUM_ENABLE_LOADER
 
+#include <stdio.h>
 #include <string.h>
 
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
 #include <windows.h>
 #else
 #include <dlfcn.h>
+#if defined(__APPLE__)
+#include <mach-o/dyld.h>
+#endif
+#if defined(__linux__) || defined(__ANDROID__)
+#include <unistd.h>
+#endif
+#endif
+
+/* The loader's own name differs on every platform, and a host that ships "the library beside me"
+ * should not have to spell it. */
+#if defined(_WIN32)
+#define VELUM_DEFAULT_LIB_NAME "velum.dll"
+#elif defined(__APPLE__)
+#define VELUM_DEFAULT_LIB_NAME "libvelum.dylib"
+#else
+#define VELUM_DEFAULT_LIB_NAME "libvelum.so"
 #endif
 
 typedef struct velum_library_t {
@@ -224,37 +254,53 @@ typedef struct velum_library_t {
     const velum_api_t *api;
 } velum_library_t;
 
-/* Loads `path`, resolves `velum_get_api` and asks for the version this header was compiled
- * against. Returns 1 and fills `out` on success. On failure it returns 0 with `out` zeroed and the
- * library already unloaded, so a caller has nothing to clean up. */
-static inline int velum_load_library(const char *path, velum_library_t *out) {
-    if (!out) return 0;
-    out->handle = NULL;
-    out->api = NULL;
-    if (!path || !*path) return 0;
+/* Writes `msg` into the caller's buffer, doing nothing when there is no buffer. */
+static inline void velum_loader_note_(char *err, size_t err_cap, const char *msg) {
+    if (!err || err_cap == 0) return;
+    (void)snprintf(err, err_cap, "%s", msg ? msg : "");
+}
 
-    /* The symbol is a function and the object holding it is data, so it is converted with memcpy
-     * rather than a cast: that is portable, and it keeps -Wpedantic quiet on both platforms
-     * (GetProcAddress returns FARPROC on Windows, dlsym returns void* elsewhere). */
-    void *sym = NULL;
-
+/* Resolves the table and asks for the version this header was compiled against. The handle is
+ * already open; on failure it is closed here so no caller has to remember which stage failed. */
+static inline int velum_loader_bind_(void *handle, velum_library_t *out,
+                                     char *err, size_t err_cap) {
 #if defined(_WIN32)
-    HMODULE h = LoadLibraryA(path);
-    if (!h) return 0;
+    HMODULE h = (HMODULE)handle;
     FARPROC raw = GetProcAddress(h, "velum_get_api");
-    if (!raw) { FreeLibrary(h); return 0; }
+    if (!raw) {
+        velum_loader_note_(err, err_cap, "the library does not export velum_get_api");
+        FreeLibrary(h);
+        return 0;
+    }
+    /* The symbol is a function and the object holding it is data, so it is converted with memcpy
+     * rather than a cast: that is portable, and it keeps -Wpedantic quiet (GetProcAddress returns
+     * FARPROC on Windows, dlsym returns void* elsewhere). */
+    void *sym = NULL;
     memcpy(&sym, &raw, sizeof sym);
 #else
-    void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
-    if (!h) return 0;
-    sym = dlsym(h, "velum_get_api");
-    if (!sym) { dlclose(h); return 0; }
+    void *h = handle;
+    void *sym = dlsym(h, "velum_get_api");
+    if (!sym) {
+        /* dlerror() points into thread-local storage that dlclose() below would clobber, so the
+         * text is copied out before the handle goes away. */
+        const char *why = dlerror();
+        char msg[256];
+        (void)snprintf(msg, sizeof msg, "dlsym(velum_get_api) failed: %s", why ? why : "no detail");
+        velum_loader_note_(err, err_cap, msg);
+        dlclose(h);
+        return 0;
+    }
 #endif
 
     const velum_api_t *(*get_api)(uint32_t) = NULL;
     memcpy(&get_api, &sym, sizeof get_api);
     const velum_api_t *api = get_api(VELUM_API_VERSION);
     if (!api) {
+        char msg[160];
+        (void)snprintf(msg, sizeof msg, "velum_get_api(%u) returned NULL: the library speaks a "
+                                        "different ABI version than this header",
+                       (unsigned)VELUM_API_VERSION);
+        velum_loader_note_(err, err_cap, msg);
 #if defined(_WIN32)
         FreeLibrary(h);
 #else
@@ -265,6 +311,228 @@ static inline int velum_load_library(const char *path, velum_library_t *out) {
     out->handle = h;
     out->api = api;
     return 1;
+}
+
+#if defined(_WIN32)
+/* UTF-8 (the only encoding this header accepts) to UTF-16, without a heap allocation. The return
+ * value is the character count including the terminator, or 0 on failure. */
+static inline int velum_utf8_to_wide_(const char *utf8, wchar_t *out, int cap) {
+    if (!utf8 || !out || cap <= 0) return 0;
+    return MultiByteToWideChar(CP_UTF8, 0, utf8, -1, out, cap);
+}
+
+/* The UTF-16 half of the loader. `LoadLibraryW` is deliberate: the ANSI entry point mangles a
+ * path with any character outside the machine's code page, which a game installed under a
+ * localized directory name has. */
+static inline int velum_load_library_w_(const wchar_t *wpath, velum_library_t *out,
+                                        char *err, size_t err_cap) {
+    HMODULE h = LoadLibraryW(wpath);
+    if (!h) {
+        char msg[128];
+        (void)snprintf(msg, sizeof msg, "LoadLibraryW failed (GetLastError %lu)",
+                       (unsigned long)GetLastError());
+        velum_loader_note_(err, err_cap, msg);
+        return 0;
+    }
+    return velum_loader_bind_((void *)h, out, err, err_cap);
+}
+#endif
+
+/* Loads `path`, resolves `velum_get_api` and asks for the version this header was compiled
+ * against. Returns 1 and fills `out` on success. On failure it returns 0 with `out` zeroed and the
+ * library already unloaded, so a caller has nothing to clean up.
+ *
+ * `err` is optional. When it is given it receives a short, NUL-terminated, human-readable reason
+ * (a `dlerror()` line, `GetLastError()`, a missing export, an ABI mismatch) and is left empty on
+ * success. It is written even for the argument errors, because "the path was empty" is exactly
+ * the kind of thing a host spends an hour on. */
+static inline int velum_load_library_err(const char *path, velum_library_t *out,
+                                        char *err, size_t err_cap) {
+    if (err && err_cap) err[0] = '\0';
+    if (!out) {
+        velum_loader_note_(err, err_cap, "no output struct was given");
+        return 0;
+    }
+    out->handle = NULL;
+    out->api = NULL;
+    if (!path || !*path) {
+        velum_loader_note_(err, err_cap, "the library path is empty");
+        return 0;
+    }
+
+#if defined(_WIN32)
+    wchar_t wpath[1024];
+    if (velum_utf8_to_wide_(path, wpath, (int)(sizeof wpath / sizeof wpath[0])) <= 0) {
+        velum_loader_note_(err, err_cap, "the library path is not valid UTF-8");
+        return 0;
+    }
+    return velum_load_library_w_(wpath, out, err, err_cap);
+#else
+    void *h = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!h) {
+        const char *why = dlerror();
+        char msg[512];
+        (void)snprintf(msg, sizeof msg, "dlopen failed: %s", why ? why : "no detail");
+        velum_loader_note_(err, err_cap, msg);
+        return 0;
+    }
+    return velum_loader_bind_(h, out, err, err_cap);
+#endif
+}
+
+/* The two-argument form every existing host already calls. */
+static inline int velum_load_library(const char *path, velum_library_t *out) {
+    return velum_load_library_err(path, out, NULL, 0);
+}
+
+#if defined(_WIN32)
+/* The Windows half of velum_load_beside: build the UTF-16 path, then hand it to LoadLibraryW. */
+static inline int velum_load_beside_w_(const void *anchor, const char *name,
+                                       velum_library_t *out, char *err, size_t err_cap) {
+    HMODULE mod = NULL;
+    DWORD flags = anchor ? (GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                            GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT) : 0;
+    if (!GetModuleHandleExW(flags, (LPCWSTR)anchor, &mod)) {
+        char msg[128];
+        (void)snprintf(msg, sizeof msg, "GetModuleHandleExW failed (GetLastError %lu)",
+                       (unsigned long)GetLastError());
+        velum_loader_note_(err, err_cap, msg);
+        return 0;
+    }
+
+    wchar_t wdir[1024];
+    const DWORD cap = (DWORD)(sizeof wdir / sizeof wdir[0]);
+    DWORD n = GetModuleFileNameW(mod, wdir, cap);
+    if (n == 0 || n >= cap) {
+        char msg[128];
+        (void)snprintf(msg, sizeof msg, "GetModuleFileNameW failed (GetLastError %lu)",
+                       (unsigned long)GetLastError());
+        velum_loader_note_(err, err_cap, msg);
+        return 0;
+    }
+    /* Cut after the last separator; `n` is a length, not an index, so this starts at the end. */
+    DWORD cut = n;
+    while (cut > 0 && wdir[cut - 1] != L'\\' && wdir[cut - 1] != L'/') --cut;
+    if (cut == 0) {
+        velum_loader_note_(err, err_cap, "the module path has no directory component");
+        return 0;
+    }
+
+    wchar_t wname[256];
+    int wlen = velum_utf8_to_wide_(name, wname, (int)(sizeof wname / sizeof wname[0]));
+    if (wlen <= 0) {
+        velum_loader_note_(err, err_cap, "the library file name is not valid UTF-8");
+        return 0;
+    }
+    size_t total = (size_t)cut + (size_t)wlen;   /* wlen includes the terminator */
+    if (total > sizeof wdir / sizeof wdir[0]) {
+        velum_loader_note_(err, err_cap, "the resolved library path is too long");
+        return 0;
+    }
+    memcpy(wdir + cut, wname, (size_t)wlen * sizeof(wchar_t));
+    return velum_load_library_w_(wdir, out, err, err_cap);
+}
+#endif /* _WIN32 */
+
+/* Loads the library that sits in the same directory as the calling module.
+ *
+ * `anchor` is any address inside the module whose directory should be searched -- normally the
+ * address of a static variable in the host's own translation unit:
+ *
+ *   static const int k_velum_anchor = 0;
+ *   if (!velum_load_beside(&k_velum_anchor, NULL, &lib, err, sizeof err)) ...
+ *
+ * A data address is preferred to a function address because converting a function pointer to
+ * `const void *` is not guaranteed by C and `-Wpedantic` rejects it; a variable's address cannot
+ * be anything else. Passing NULL instead asks for the directory of the running executable, which
+ * is what a plain desktop host wants.
+ *
+ * `filename` NULL or "" selects VELUM_DEFAULT_LIB_NAME. The directory is taken verbatim from the
+ * OS -- the last path component is replaced and nothing else is touched. That matters on Android,
+ * where an app built with `extractNativeLibs="false"` loads straight out of the APK and the module
+ * path looks like `/data/app/.../base.apk!/lib/arm64-v8a/libother.so`; bionic's dlopen accepts
+ * that form, while `realpath()` would fail on it and truncating at the `!` would point inside the
+ * APK's zip entry table instead of the extracted library.
+ *
+ * `err`/`err_cap` behave as in velum_load_library_err. On a glibc build compiled without
+ * _GNU_SOURCE there is no `dladdr`, so an `anchor` cannot be resolved; that case reports its
+ * reason through `err` rather than failing silently or refusing to compile. */
+static inline int velum_load_beside(const void *anchor, const char *filename,
+                                    velum_library_t *out, char *err, size_t err_cap) {
+    if (err && err_cap) err[0] = '\0';
+    if (!out) {
+        velum_loader_note_(err, err_cap, "no output struct was given");
+        return 0;
+    }
+    out->handle = NULL;
+    out->api = NULL;
+
+    const char *name = (filename && *filename) ? filename : VELUM_DEFAULT_LIB_NAME;
+
+#if defined(_WIN32)
+    return velum_load_beside_w_(anchor, name, out, err, err_cap);
+#else
+
+    char dir[2048];
+    dir[0] = '\0';
+
+    if (anchor) {
+#if defined(__APPLE__) || defined(__ANDROID__) || defined(_GNU_SOURCE) || \
+    defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
+        Dl_info info;
+        if (dladdr(anchor, &info) == 0 || !info.dli_fname || !*info.dli_fname) {
+            velum_loader_note_(err, err_cap, "dladdr could not resolve the anchor address");
+            return 0;
+        }
+        (void)snprintf(dir, sizeof dir, "%s", info.dli_fname);
+#else
+        /* glibc hides dladdr behind _GNU_SOURCE, and it is too late to define it here: the host
+         * may already have included a system header. Report it instead of failing to compile. */
+        velum_loader_note_(err, err_cap,
+                           "velum_load_beside with an anchor needs _GNU_SOURCE on glibc");
+        return 0;
+#endif
+    } else {
+#if defined(__APPLE__)
+        char buf[2048];
+        uint32_t sz = (uint32_t)sizeof buf;
+        if (_NSGetExecutablePath(buf, &sz) != 0) {
+            velum_loader_note_(err, err_cap, "_NSGetExecutablePath needs a larger buffer");
+            return 0;
+        }
+        (void)snprintf(dir, sizeof dir, "%s", buf);
+#elif defined(__linux__) || defined(__ANDROID__)
+        ssize_t got = readlink("/proc/self/exe", dir, sizeof dir - 1);
+        if (got <= 0) {
+            velum_loader_note_(err, err_cap, "readlink(/proc/self/exe) failed");
+            return 0;
+        }
+        dir[got] = '\0';
+#else
+        velum_loader_note_(err, err_cap,
+                           "velum_load_beside needs an anchor on this platform");
+        return 0;
+#endif
+    }
+
+    char *slash = strrchr(dir, '/');
+    if (!slash) {
+        velum_loader_note_(err, err_cap, "the module path has no directory component");
+        return 0;
+    }
+    slash[1] = '\0';
+
+    char full[2048];
+    size_t dlen = strlen(dir);
+    size_t nlen = strlen(name);
+    if (dlen + nlen + 1 > sizeof full) {
+        velum_loader_note_(err, err_cap, "the resolved library path is too long");
+        return 0;
+    }
+    memcpy(full, dir, dlen);
+    memcpy(full + dlen, name, nlen + 1);
+    return velum_load_library_err(full, out, err, err_cap);
+#endif
 }
 
 /* Safe on a zeroed struct, and a second call is a no-op rather than a double free. */

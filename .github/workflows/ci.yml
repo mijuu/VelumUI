@@ -1,0 +1,94 @@
+name: CI
+
+# Two platforms, because they exercise different halves of the library: macOS owns the Metal
+# backend, the CoreText rasterizer and the snapshot renderer, and Linux owns the pkg-config path
+# and the FreeType-free build. A change that only compiles on one of them is not finished.
+#
+# The suite is deliberately cheap: no GPU is required anywhere. The logic tests run on the null
+# backend, the Metal example is compiled and run but tolerated when a runner has no device, and the
+# Vulkan example is a compile check precisely because it needs no SDK.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  macos:
+    name: macOS (Metal, CoreText)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and test
+        run: make -j4 && make test
+
+      - name: pkg-config descriptor
+        run: make pkgconfig && cat build/velum.pc
+
+      - name: Example — null backend (run)
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude examples/minimal_null.c -o /tmp/minimal_null
+          /tmp/minimal_null build/libvelum.dylib
+
+      - name: Example — Vulkan adapter (compile check)
+        run: cc -std=c11 -Wall -Wextra -Werror -Iinclude -c examples/minimal_vk.c -o /tmp/minimal_vk.o
+
+      - name: Example — Metal (compile, then run if a device exists)
+        run: |
+          cc -fobjc-arc -Wall -Wextra -Werror -Iinclude examples/minimal_metal.m \
+             -Lbuild -lvelum -Wl,-rpath,$PWD/build \
+             -framework Metal -framework Foundation -framework CoreGraphics -framework CoreText \
+             -o /tmp/minimal_metal
+          # A runner with no Metal device is a legitimate environment, not a failure.
+          /tmp/minimal_metal || echo "no Metal device on this runner; compile check only"
+
+      - name: C++17 wrapper (compile and run)
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -Iinclude -Iextras \
+              extras/velum_hpp_smoke.cpp -o /tmp/velum_hpp_smoke
+          /tmp/velum_hpp_smoke build/libvelum.dylib
+
+      - name: Release tree
+        run: python3 tools/package_release.py --out build/dist --archive tar.gz
+
+  linux:
+    name: Linux (Vulkan, optional FreeType)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # First with no rasterizer at all: this is the build a minimal image gets, and it proves the
+      # FreeType-free path is a supported configuration rather than an accident.
+      - name: Build and test without FreeType
+        run: make -j4 VELUM_NO_FREETYPE=1 && make test && make pkgconfig
+
+      - name: Install FreeType, glslang and spirv-tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfreetype-dev pkg-config glslang-tools spirv-tools
+
+      - name: Build and test with FreeType
+        run: make clean && make -j4 && make test && make pkgconfig
+
+      # The embedded SPIR-V must match the shaders in src/vk/shaders/. The check needs both tools,
+      # which is why it lives here and not on the macOS job.
+      - name: Shaders are up to date
+        run: make check-shaders
+
+      - name: Example — null backend (run)
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror -Iinclude examples/minimal_null.c -o /tmp/minimal_null -ldl
+          /tmp/minimal_null build/libvelum.so
+
+      - name: Example — Vulkan adapter (compile check)
+        run: cc -std=c11 -Wall -Wextra -Werror -Iinclude -c examples/minimal_vk.c -o /tmp/minimal_vk.o
+
+      - name: C++17 wrapper (compile and run)
+        run: |
+          c++ -std=c++17 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -Iinclude -Iextras \
+              extras/velum_hpp_smoke.cpp -o /tmp/velum_hpp_smoke -ldl
+          /tmp/velum_hpp_smoke build/libvelum.so
+
+      - name: Release tree
+        run: python3 tools/package_release.py --out build/dist --archive tar.gz

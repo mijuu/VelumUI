@@ -1500,8 +1500,9 @@ static void pad_recompute(void) {
         g_rt_down = 0;
     }
     g_pad_bits = bits;
-    /* The sticks and triggers are values, not actions: they are forwarded raw so the test
-     * surface can show them, and nothing else in the menu reads them. */
+    /* The sticks and triggers are forwarded raw. The library folds the left stick into the
+     * direction bits itself (§8 of the design spec) and the test surface displays both sticks, so
+     * the previewer adds no quantizer of its own. */
     g_pad_lt = lt_val;
     g_pad_rt = rt_val;
     if (live_in) {

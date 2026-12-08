@@ -35,6 +35,12 @@
  * file-scope `static const` initializer. Values are still clamped and snapped by the library: a
  * slider `init_` outside [min_, max_] is corrected there, not here.
  *
+ * The fields are written in declaration order, which matters for a C++ host: C accepts designated
+ * initializers in any order, but C++20 requires that order and GCC/Clang reject the out-of-order
+ * form even in C++17 mode. Keeping the macros ordered is what lets the same schema literal compile
+ * as both C11 and C++20. An `_EX` tail is the host's own responsibility on that front: it must
+ * name fields that come after the ones the short form set.
+ *
  * Strict C11, no C++, no third-party code. Including this header costs nothing at runtime. */
 #ifndef VELUM_HELPERS_H
 #define VELUM_HELPERS_H
@@ -71,8 +77,8 @@
 #define VELUM_SLIDER_EX(id_, label_, min_, max_, step_, init_, ...)                   \
     { .struct_size = (uint32_t)sizeof(velum_item_t),                                 \
       .id = (id_), .label = (label_), .kind = VELUM_ITEM_SLIDER,                      \
-      .min_f = (min_), .max_f = (max_), .step_f = (step_),                            \
       .value = { .f = (init_) }, .default_value = { .f = (init_) }, .has_default = 1, \
+      .min_f = (min_), .max_f = (max_), .step_f = (step_),                            \
       __VA_ARGS__ }
 
 /* 2-4 short choices that all deserve to be visible. More than that becomes the stepper anyway. */
@@ -82,8 +88,8 @@
 #define VELUM_SEGMENTED_EX(id_, label_, opts_, count_, init_, ...)                    \
     { .struct_size = (uint32_t)sizeof(velum_item_t),                                 \
       .id = (id_), .label = (label_), .kind = VELUM_ITEM_SEGMENTED,                   \
-      .options = (opts_), .option_count = (count_),                                   \
       .value = { .i = (init_) }, .default_value = { .i = (init_) }, .has_default = 1, \
+      .options = (opts_), .option_count = (count_),                                   \
       __VA_ARGS__ }
 
 /* A pushed list, for many choices where the row shows only the current one. */
@@ -93,8 +99,8 @@
 #define VELUM_DROPDOWN_EX(id_, label_, opts_, count_, init_, ...)                     \
     { .struct_size = (uint32_t)sizeof(velum_item_t),                                 \
       .id = (id_), .label = (label_), .kind = VELUM_ITEM_DROPDOWN,                    \
-      .options = (opts_), .option_count = (count_),                                   \
       .value = { .i = (init_) }, .default_value = { .i = (init_) }, .has_default = 1, \
+      .options = (opts_), .option_count = (count_),                                   \
       __VA_ARGS__ }
 
 /* A paged list, committed on open. `page_sz_` 0 uses the library's default. */
@@ -104,8 +110,8 @@
 #define VELUM_PAGED_LIST_EX(id_, label_, opts_, count_, page_sz_, init_, ...)          \
     { .struct_size = (uint32_t)sizeof(velum_item_t),                                 \
       .id = (id_), .label = (label_), .kind = VELUM_ITEM_PAGED_LIST,                  \
-      .options = (opts_), .option_count = (count_), .page_size = (page_sz_),           \
       .value = { .i = (init_) }, .default_value = { .i = (init_) }, .has_default = 1, \
+      .options = (opts_), .option_count = (count_), .page_size = (page_sz_),           \
       __VA_ARGS__ }
 
 /* One verb in a strip. A strip is a single focus stop: Left/Right move between its buttons. */

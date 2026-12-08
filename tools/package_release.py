@@ -51,6 +51,9 @@ PLATFORM_PRIVATE_LIBS = {
 }
 
 HEADERS = ("include/velum.h", "include/velum_helpers.h")
+# Optional, header-only, and never linked into the library; shipped so a C++ host needs nothing
+# beyond the SDK tree it just unpacked.
+EXTRAS = (("extras/velum.hpp", "extras"),)
 # Documentation that explains how to adopt the library, staged beside the headers.
 DOCS = ("docs/INTEGRATION.md", "docs/DESIGN_SPEC.md", "README.md")
 # Provenance, staged at the root of the tree where a licence is normally looked for.
@@ -105,6 +108,9 @@ def stage(args: argparse.Namespace) -> str:
 
     for rel in HEADERS:
         shutil.copy2(rel, _mk(root, "include", rel))
+    for rel, sub in EXTRAS:
+        if os.path.isfile(rel):
+            shutil.copy2(rel, _mk(root, sub, rel))
 
     staged_libs = find_libs(args.build_dir, args.platform)
     for path in staged_libs:
@@ -173,6 +179,7 @@ def main(argv: list[str]) -> int:
     if args.dry_run:
         print(f"platform: {args.platform}")
         print(f"headers:  {', '.join(HEADERS)}")
+        print(f"extras:   {', '.join(rel for rel, _ in EXTRAS if os.path.isfile(rel)) or '(none)'}")
         print(f"libs:     {', '.join(libs) if libs else '(none found)'}")
         print(f"docs:     {', '.join(d for d in DOCS if os.path.isfile(d))}")
         print(f"would stage into {os.path.join(args.out, f'velum-{args.version}-{args.platform}')}")

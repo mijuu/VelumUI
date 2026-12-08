@@ -62,7 +62,8 @@ hand-drawn menu). VelumUI is deliberately narrow:
 - **Two layouts** — a floating left drawer with a category rail, or a centered two-column card.
 - **SDF rendered** — crisp rounded geometry, analytic soft shadows and frosted glass in one pass.
 - **Spring motion** — interruptible, frame-rate independent, settles to 0 fps when idle.
-- **Zero C++** — pure C11 core; Objective-C only inside the Metal backend.
+- **Zero C++** — pure C11 core; Objective-C only inside the Metal backend. An optional
+  header-only C++17 wrapper lives in `extras/` and is never compiled into the library.
 
 ## Surfaces
 
@@ -88,6 +89,7 @@ header. Descriptors are copied field-wise, so an older host never reads past its
 | Target | Renderer | State |
 |---|---|---|
 | macOS | Metal | Verified: headless tests and the snapshot suite |
+| Linux | Vulkan, host-supplied function pointers | Supported: `make` builds `libvelum.so` + `libvelum.a` |
 | macOS | Vulkan through MoltenVK | Verified: `make snapshot-vk` renders the same scenarios |
 | Android arm64 | Vulkan, host-supplied function pointers | Verified on device: interactive harness with a real swapchain |
 | Windows x64 | Vulkan, host-supplied function pointers | Build script present; not yet exercised on a Windows machine |
@@ -99,6 +101,7 @@ header. Descriptors are copied field-wise, so an older host never reads past its
 |---|---|
 | `include/velum.h` | The entire public C ABI (versioned, `dlopen`-able) |
 | `include/velum_helpers.h` | Optional schema macros and a two-call loader; never part of the library |
+| `extras/velum.hpp` | Optional header-only C++17 host wrapper; never built into the library |
 | `src/` | Pure C11 core: springs, theme, input, focus stack, layout, draw list |
 | `src/metal/` | Built-in Metal backend: cached blur, SDF shader, CoreText glyph atlas |
 | `src/vk/` | Vulkan backend (host-supplied function pointers only, never links `libvulkan`) |
@@ -114,16 +117,23 @@ header. Descriptors are copied field-wise, so an older host never reads past its
 ## Build
 
 ```sh
-make             # libvelum.dylib, libvelum.a, previewer (macOS)
+make             # libvelum.dylib, libvelum.a, previewer (macOS); libvelum.so + .a (Linux)
 make test        # headless logic tests + dlopen ABI smoke test
+make pkgconfig   # build/velum.pc for `pkg-config --cflags --libs velum`
 make snapshot    # offscreen Metal PNGs in build/snapshots/
 make snapshot-vk # the same scenarios through Vulkan/MoltenVK in build/snapshots_vk/ (needs MoltenVK)
 make preview     # interactive window (WASD/Enter/Esc/R/Q/E/Tab/T)
 ```
 
+On Linux the default target builds the two libraries and nothing else: the previewer and the
+snapshot sets are an Objective-C host. FreeType is found through `pkg-config` when present, and
+`make VELUM_NO_FREETYPE=1` builds the FreeType-free variant. Nothing on either platform links
+`libvulkan`. `tools/package_release.py` stages the headers, libraries, `.pc` file and docs into a
+consumer SDK tree (optionally archived); `--dry-run` shows what it would copy.
+
 The interactive previewer reads real controllers through `GameController.framework` (Xbox,
 DualSense/DualShock, Switch Pro and other extended-gamepad profiles). Face buttons, shoulders,
-analog triggers, the dpad and Menu drive the menu; left/right sticks are not mapped yet.
+analog triggers, the dpad, the left stick and Menu drive the menu; the right stick is still free.
 Keyboard and controller input are merged. Press `` ` `` to open the preview hub: scene, theme,
 layout, language, menu state, pad family, toast anchor, the quit rail action, and live theme
 tokens (backdrop blur, radii, shadow, type size, row height, accent colour). Closing the menu

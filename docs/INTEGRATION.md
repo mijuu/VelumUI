@@ -1,0 +1,423 @@
+# Integrating VelumUI
+
+This is the host walkthrough: load the library, create the context, register a schema, drive the
+frame loop, forward input, and react to callbacks. The public surface is
+[`include/velum.h`](../include/velum.h); [ARCHITECTURE.md](ARCHITECTURE.md) explains why the
+boundary looks the way it does, and [DESIGN_SPEC.md](DESIGN_SPEC.md) is the source of truth for
+tokens, motion and the gamepad truth table.
+
+The host owns the game frame, the command buffer, the target image, the present path, input
+detection and audio. VelumUI owns the menu: ordering, focus, values, overlays, toasts and drawing.
+
+## 1. Load the library
+
+The only exported symbol is `velum_get_api`. Version 1 is the current table.
+
+```c
+#include <dlfcn.h>
+#include <velum.h>
+
+typedef const velum_api_t *(*velum_get_api_fn)(uint32_t);
+
+static void *g_lib;
+static const velum_api_t *g_api;
+
+int load_velum(const char *path) {
+    g_lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!g_lib) return 0;
+
+    velum_get_api_fn get_api = (velum_get_api_fn)dlsym(g_lib, "velum_get_api");
+    if (!get_api) return 0;
+
+    g_api = get_api(VELUM_API_VERSION);
+    return g_api != NULL && g_api->api_version == VELUM_API_VERSION;
+}
+```
+
+Keep the library handle open for as long as the context exists. On Windows use `LoadLibraryW` +
+`GetProcAddress`; a consumer does not need an import library, because `VELUM_EXPORT` is empty
+unless the library itself defines `VELUM_BUILD`.
+
+`velum_get_api` returns `NULL` for an unknown version. Treat that as "this library build is too
+old for this host" rather than guessing at the table.
+
+## 2. Create the context
+
+Every descriptor starts with `VELUM_INIT_STRUCT`, which fills `struct_size` and zeroes the rest.
+Never hand-set `struct_size` to a size smaller than the struct you actually declare, and never
+leave it zero unless you mean "the whole struct" (the config and theme readers accept both).
+
+```c
+velum_config_t cfg;
+VELUM_INIT_STRUCT(&cfg);
+cfg.backend       = VELUM_BACKEND_VULKAN;
+cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+cfg.theme_preset  = VELUM_THEME_CONSOLE_OBSIDIAN;
+cfg.locale        = "zh-Hans";          /* glyph fallback hint, BCP 47 */
+cfg.user_scale    = 1.0f;               /* multiplies the theme's dp scale */
+cfg.on_action     = on_action;
+cfg.on_sfx        = on_sfx;
+cfg.on_closed     = on_closed;
+cfg.user          = app;
+
+cfg.be.vk.instance            = instance;
+cfg.be.vk.physical_device     = physical_device;
+cfg.be.vk.device              = device;
+cfg.be.vk.queue               = queue;
+cfg.be.vk.queue_family        = queue_family;
+cfg.be.vk.get_instance_proc_addr = (void *)vkGetInstanceProcAddr;
+cfg.be.vk.get_device_proc_addr   = (void *)vkGetDeviceProcAddr;
+cfg.be.vk.has_dynamic_rendering  = 1;   /* set to what the device actually enabled */
+
+velum_context_t *ui = g_api->create(&cfg);
+if (!ui) { /* backend attach failed: check the handles above */ }
+```
+
+Metal uses the same struct with the other union member:
+
+```c
+cfg.backend       = VELUM_BACKEND_METAL;
+cfg.be.mtl.device = (__bridge void *)device;   /* id<MTLDevice> */
+```
+
+| Field | Meaning |
+|---|---|
+| `backend` | `VELUM_BACKEND_NULL` (layout/input only), `METAL`, `VULKAN` |
+| `layout_preset` | `VELUM_LAYOUT_DRAWER_LEFT` or `VELUM_LAYOUT_CARD_CENTER` |
+| `theme_preset` | One of the six built-ins, or `VELUM_THEME_CUSTOM` + `custom_theme` |
+| `user_scale` | Multiplies the theme's dp scale; `0` = 1.0 |
+| `locale` | BCP 47 hint for glyph fallback, e.g. `"ja"`, `"zh-Hans"` |
+| `strings` | Localized chrome; see §7 |
+| `on_action` / `on_sfx` / `on_closed` | Callbacks, with `user` passed back |
+| `be.mtl.*` / `be.vk.*` | Backend handles; see the two snippets above |
+| `font_path` | Optional first face of the glyph chain; copied |
+
+The custom theme is copied, and so is `font_path`. String pointers in `cfg.strings` are **not**
+copied — keep them alive until you replace them or destroy the context. Put them in static or
+long-lived storage rather than a temporary buffer.
+
+For tests and headless hosts, `VELUM_BACKEND_NULL` needs no GPU at all: layout, focus, hit testing
+and values still run, text is measured with the deterministic estimator, and nothing is drawn.
+
+## 3. Register the schema
+
+The schema is the menu. Pages contain items; item ids are the stable keys used by callbacks,
+`set_value`, `set_item_state` and `visible_if_id`. Order in the array is display order.
+
+```c
+static const char *const k_mode_opts[] = { "720p", "1080p", "1440p", "Native" };
+
+static const velum_action_btn_t k_cheat_actions[] = {
+    { .struct_size = sizeof(velum_action_btn_t),
+      .id = "cheats.import", .label = "Import" },
+    { .struct_size = sizeof(velum_action_btn_t),
+      .id = "cheats.clear", .label = "Clear",
+      .destructive = 1, .confirm_title = "Clear all cheats?" },
+};
+
+static const velum_item_t k_graphics_items[] = {
+    { .struct_size = sizeof(velum_item_t),
+      .id = "graphics.mode", .label = "Graphics Mode",
+      .kind = VELUM_ITEM_SEGMENTED,
+      .value.i = 1, .default_value.i = 1, .has_default = 1,
+      .options = k_mode_opts, .option_count = 4 },
+
+    { .struct_size = sizeof(velum_item_t),
+      .id = "graphics.sharpness", .label = "Sharpness",
+      .kind = VELUM_ITEM_SLIDER,
+      .min_f = 0.0f, .max_f = 100.0f, .step_f = 1.0f, .value.f = 55.0f },
+
+    { .struct_size = sizeof(velum_item_t),
+      .id = "graphics.superres", .label = "Super Resolution",
+      .kind = VELUM_ITEM_SWITCH, .value.i = 1 },
+
+    { .struct_size = sizeof(velum_item_t),
+      .id = "cheats.actions", .kind = VELUM_ITEM_ACTION_BAR,
+      .actions = k_cheat_actions, .action_count = 2 },
+};
+
+static const velum_page_t k_pages[] = {
+    { .struct_size = sizeof(velum_page_t),
+      .id = "graphics", .title = "Graphics", .glyph = "◆",
+      .items = k_graphics_items, .item_count = 4 },
+};
+
+static const velum_schema_t k_schema = {
+    .struct_size = sizeof(velum_schema_t),
+    .game_title  = "Aetherfall",
+    .subtitle    = "1080p · 60 fps · build 2026.12",
+    .pages = k_pages, .page_count = 1,
+};
+
+g_api->set_schema(ui, &k_schema);
+```
+
+The whole schema is deep-copied: ids, labels, subtypes, options, action buttons and strings. The
+arrays above may live on the stack or be freed as soon as `set_schema` returns. Replacing the
+schema is also how a host changes language; changed values of items that carry a default are
+matched by id and carried over.
+
+Useful item fields:
+
+| Field | Effect |
+|---|---|
+| `subtitle` | One line under the label |
+| `right_badge` | Read-only state text on a `ROW` (a count, a file name) |
+| `apply_mode` | `RESTART_REQUIRED` marks the row and feeds `needs_restart()` |
+| `has_default` + `default_value` | Gives `X` a reset target and the UI a modified marker |
+| `disabled` | Dims the row and skips it in focus and hit testing |
+| `focusable = 0` + `static_style` | Section heading, note, warning note or summary line |
+| `visible_if_id` + `visible_if_int` | Declarative dependency on another item's integer value |
+| `detail_text` | Read-only explanation, opened with `Y` or the detail cue |
+| `confirm_title` / `confirm_body` | Confirmation before a `ROW` action or an action button fires |
+| `actions` + `action_count` | The 1–4 buttons of a `VELUM_ITEM_ACTION_BAR` |
+
+A hidden item can never strand focus, and a segmented control that does not fit becomes the
+list-backed stepper automatically. Both are library behavior; do not duplicate them in the host.
+
+## 4. Drive the frame loop
+
+Call `want_frame` every frame, including while the menu is closed: it advances springs, drains the
+input queue and lets the library's own Menu-button toggle open the menu. It is a cheap check, not
+a repaint request.
+
+```c
+static int64_t monotonic_ns(void);   /* CLOCK_MONOTONIC, nanoseconds */
+
+void host_frame(host *h, VkCommandBuffer cb) {
+    int64_t now = monotonic_ns();
+
+    velum_gamepad_t pad;             /* see §5 */
+    VELUM_INIT_STRUCT(&pad);
+    pad.buttons = h->held_buttons;
+    g_api->submit_gamepad(ui, &pad, now);
+
+    if (!g_api->want_frame(ui, now))
+        return;                      /* leave the previous frame standing */
+
+    velum_frame_t f;
+    VELUM_INIT_STRUCT(&f);
+    f.width  = h->target_w;
+    f.height = h->target_h;
+    f.dpi    = h->display_dpi;       /* 0 means 160 (Android's baseline) */
+    f.safe_insets[0] = h->inset_left;
+    f.safe_insets[1] = h->inset_top;
+    f.safe_insets[2] = h->inset_right;
+    f.safe_insets[3] = h->inset_bottom;
+    f.target_is_srgb = h->target_is_srgb;
+    f.backdrop_uv_rect[0] = 0.0f; f.backdrop_uv_rect[1] = 0.0f;
+    f.backdrop_uv_rect[2] = 1.0f; f.backdrop_uv_rect[3] = 1.0f;
+    f.backdrop_revision = h->game_frame_serial;
+
+    f.be.vk.cmd_buffer           = (void *)cb;
+    f.be.vk.target_image         = (uint64_t)h->target_image;
+    f.be.vk.target_view          = (uint64_t)h->target_view;
+    f.be.vk.target_format        = h->target_format;
+    f.be.vk.target_current_layout = h->target_layout;
+    f.be.vk.target_final_layout   = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    f.be.vk.backdrop_image       = (uint64_t)h->game_image;
+    f.be.vk.backdrop_view        = (uint64_t)h->game_view;
+
+    g_api->render(ui, now, &f);
+    /* submit and present after render returns */
+}
+```
+
+Metal is the same descriptor with the Metal member:
+
+```c
+f.be.mtl.cmd_buffer       = (__bridge void *)cb;
+f.be.mtl.target_texture   = (__bridge void *)target;
+f.be.mtl.backdrop_texture = (__bridge void *)frozen;   /* NULL = no blur */
+```
+
+Rules the backend relies on:
+
+- The command buffer is ready for recording — Vulkan: **begun** and outside any
+  `vkCmdBeginRenderPass` / `vkCmdBeginRendering`; Metal: not inside a render encoder. The library
+  records atlas uploads and its blur chain there, which is illegal inside a pass.
+- `target_current_layout` is the image's real current layout. The library transitions it and
+  returns it in `target_final_layout` before returning. Use `TRANSFER_SRC_OPTIMAL` for readback,
+  `PRESENT_SRC_KHR` for a swapchain.
+- `backdrop_revision` changes **only** when the game frame content changed. The blurred backdrop is
+  cached against it; bumping it every frame throws the cache away. A frozen pause frame keeps the
+  same revision for the whole menu session.
+- `backdrop_uv_rect` is a crop into the game frame, with a flipped V (`v0 > v1`) for bottom-up
+  frames. Aspect-cover, pillarbox and letterbox math is the library's job once this rect is right.
+- `target_is_srgb = 1` tells the library the format encodes sRGB; it composes in linear light and
+  writes values accordingly. For a UNORM target pass `0` and it encodes explicitly.
+- `dpi` and `safe_insets` are what keep the menu the right size and out of notches. Both are in
+  display pixels; do not pass layout units or a guessed density.
+- `pre_transform_deg` records the host's rotation (0/90/180/270). Rotation and presentation remain
+  host-owned; pass the upright `width`/`height` you draw into.
+- The library never clears or presents the target. A menu that is closed with no toast returns
+  `want_frame == 0`. A toast can be drawn while the menu is closed: that frame has no backdrop
+  command, so the backend **loads** the target and draws the pills over your game content.
+
+For Android, the committed harness in `preview/android/velum_android_window.c` is the reference:
+it acquires a real swapchain image, tracks each image's layout, passes the frozen game texture as
+the backdrop and presents after `render`.
+
+## 5. Feed input
+
+Gamepad input is a **held-state snapshot**, not an event stream. Submit it whenever the state
+changes (or every frame); the library compares it with the previous snapshot and derives presses
+and releases when it next advances.
+
+```c
+velum_gamepad_t pad;
+VELUM_INIT_STRUCT(&pad);
+pad.buttons = held;                 /* VELUM_BTN_* bitmask */
+pad.lx = lx; pad.ly = ly;           /* -1..1, y down positive */
+pad.rx = rx; pad.ry = ry;
+pad.lt = trigger_l; pad.rt = trigger_r;   /* 0..1; controller test only */
+g_api->submit_gamepad(ui, &pad, now);
+```
+
+| Bit | Semantic meaning |
+|---|---|
+| `VELUM_BTN_UP` / `DOWN` / `LEFT` / `RIGHT` | Navigation and stepping |
+| `VELUM_BTN_A` | Confirm / activate |
+| `VELUM_BTN_B` | Back / close |
+| `VELUM_BTN_X` | Reset the focused item to its default |
+| `VELUM_BTN_Y` | Open the focused row's detail text |
+| `VELUM_BTN_L1` / `R1` | Previous / next category |
+| `VELUM_BTN_L2` / `R2` | Previous / next page in a paged list; scroll the info body by most of a screen |
+| `VELUM_BTN_MENU` | Toggle the menu open/closed |
+| `VELUM_BTN_L3` / `R3` / `SELECT` | Controller test only; no navigation meaning |
+
+Map the physical controller **by family layout** to these bits: whichever face button sits in the
+confirm position becomes `VELUM_BTN_A`. `set_gamepad_type` changes only the hint labels, never the
+semantics. Sticks are not navigation; if you want stick-driven menus, fold the stick into the
+dpad bits in the host.
+
+Pointer and touch events are submitted one at a time:
+
+```c
+velum_pointer_t p;
+VELUM_INIT_STRUCT(&p);
+p.kind = VELUM_POINTER_DOWN;        /* DOWN, MOVE, UP, SCROLL */
+p.x = x; p.y = y;                   /* display pixels, origin top-left */
+p.scroll_dy = dy;                   /* SCROLL only, positive = content down */
+g_api->submit_pointer(ui, &p, now);
+```
+
+A `DOWN` focuses what it hits; activation requires the `UP` to resolve to the same target. A tap
+outside the panel closes the menu; inside an overlay it closes the overlay and keeps the menu.
+Wheel and vertical drags share the same bounded rubber band. All of this follows the pointer
+section of the design spec; do not replay it with host state.
+
+Threading: `submit_gamepad` and `submit_pointer` are the only entry points safe to call from
+another thread (they write a locked queue). Everything else — `render`, `set_*`, `post_toast*`,
+`open*`, `request_close` — is a render-thread call.
+
+While `is_capturing_input(ui)` is true, do not forward game input to the game: the menu is opening,
+open or waiting for a button release. Toasts do not capture input.
+
+## 6. Lifecycle, callbacks and values
+
+`VELUM_BTN_MENU` and `B` drive opening and closing inside the library, so a host that calls
+`want_frame` every frame needs no menu-button state machine of its own. The programmatic calls are
+`api->open` and `api->request_close`.
+
+`CLOSING_WAIT_RELEASE` is deliberate: after the close spring finishes, the library keeps capturing
+and dropping input until no button is held (or 500 ms passes), so the press that closed the menu
+cannot also reach the game or reopen the menu. Unfreeze the game in `on_closed`, not earlier.
+
+Callbacks:
+
+| Callback | When |
+|---|---|
+| `on_action(user, id)` | A row action or action-bar button fired (after any confirmation) |
+| `on_change(user, id, value)` | The **user** changed a control; never from `set_value` |
+| `on_sfx(user, cue)` | The UI wants a short sound; the host plays it |
+| `on_closed(user)` | The close animation finished; the game may resume |
+
+Values:
+
+- `set_value(ui, id, &value)` patches a control without firing `on_change`.
+- `get_value` reads the current value; `is_modified` compares it with the item's default.
+- `needs_restart` reports whether any `RESTART_REQUIRED` item changed against the values captured
+  when the menu opened for this schema. Read it when you are about to offer a restart; closing
+  and reopening the menu does not clear it, while a new schema starts a new baseline.
+
+Dynamic updates are all optional:
+
+| Call | Use |
+|---|---|
+| `set_page(ui, page_id, &page)` | Replace one page in place (an import, an async list); surviving ids keep their values, and focus is kept by id when that row survives |
+| `set_item_state(ui, id, disabled, badge)` | Patch one row's disabled state or badge; `-1` / `NULL` means "leave alone" |
+| `post_toast_ex(ui, text, icon, ms)` | Non-blocking toast; `ms = 0` uses the default dwell |
+| `set_toast_anchor(ui, anchor)` | One of six anchors; notices glide to the new one |
+| `open_info_modal(ui, title, body, now)` | Read-only scrollable pane; ignored while the menu is closed |
+| `set_rail_action(ui, &action)` | The top-level quit button at the rail's foot; `NULL` removes it |
+| `open_gamepad_test(ui, now)` | Read-only controller surface; ignored while the menu is closed |
+| `set_theme` / `theme_preset` | Live theme override / fill a preset to start a custom theme |
+| `set_gamepad_type` / `set_gamepad_name` | Hint labels / device name for the test surface |
+
+The info modal and the rail action copy the strings they need, and `set_gamepad_name` copies the
+device name, so temporaries are fine there. Chrome set through `set_strings` is still borrowed.
+
+## 7. Chrome, themes and fonts
+
+`velum_strings_t` is the localized chrome. Every field is optional; leave it `NULL` for the
+built-in English default. Passing the struct to `set_strings` copies the struct but keeps **your**
+string pointers, so keep them alive until the next call or destroy. A struct from an older header
+is read field by field: every field you declared is kept, the rest falls back.
+
+```c
+velum_strings_t strings;
+VELUM_INIT_STRUCT(&strings);
+strings.cancel     = "取消";
+strings.confirm    = "确定";
+strings.hint_back  = "B  返回";
+g_api->set_strings(ui, &strings);   /* keep those pointers alive */
+```
+
+Fonts: `cfg.font_path` optionally names a `.ttf`/`.otf`/`.ttc` on the device as the first face of
+the chain; the platform cascade still follows it, so a partial face never turns CJK or the
+controller glyphs into boxes. `font_style` in the theme picks sans, serif or fixed-pitch from the
+platform.
+
+Builds without a rasterizer (the static test library, a Windows DLL built without `--freetype`)
+still lay out correctly with a deterministic width estimator; they just cannot draw glyphs.
+
+## 8. Platform notes
+
+| Platform | Build | Notes |
+|---|---|---|
+| macOS | `make`, `make snapshot-vk` | Metal backend, CoreText atlas; the same scenarios through MoltenVK |
+| Android | `tools/build_android.py` | arm64 `.so`, Vulkan only, FreeType text, no `libvulkan` linkage |
+| Windows | `tools/build_windows.py` | x64 DLL, Vulkan only, FreeType optional; not yet verified on Windows |
+
+Vulkan on any platform: the library includes no Vulkan headers and links no loader. It resolves
+every entry point from the two function pointers you pass. That is what keeps AdrenoTools, Turnip
+and other custom drivers working. The backend uses dynamic rendering when the host reports it and
+a classic render pass otherwise; the two paths are snapshot-compared.
+
+Android specifics: load the `.so` from the APK's `jniLibs`; pass the swapchain image's real
+layout; fill `safe_insets` from the window insets; freeze the last game frame for the backdrop and
+keep its revision stable while the menu is open.
+
+## 9. Integration checklist
+
+1. `VELUM_INIT_STRUCT` on every descriptor; `velum_get_api` returned a non-NULL table.
+2. `create` returned non-NULL with the whole backend config filled in.
+3. `want_frame` is called every frame, even while closed; `render` only when it returns true.
+4. The command buffer is outside any render pass, and the target layout is accurate.
+5. `backdrop_revision` changes only when the game frame changes.
+6. `dpi` and `safe_insets` are display-correct, and the target is in the orientation you draw.
+7. The pad is submitted as a held-state snapshot; confirm is mapped to `VELUM_BTN_A`; game input
+   is swallowed while `is_capturing_input` is true.
+8. Strings passed in `cfg.strings` or `set_strings` are still alive.
+9. On restart-required settings, `needs_restart` is read when the restart prompt is shown.
+10. Present happens after `render`, using the target the library handed back.
+
+## 10. Where to look next
+
+- [`DESIGN_SPEC.md`](DESIGN_SPEC.md) — tokens, motion, chrome rules, gamepad truth table.
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — boundary, frame contract, backdrop pipeline, text path,
+  ABI compatibility.
+- `preview/mac_preview.m` and `preview/vk_host.c` — a complete, small host for both backends.
+- `preview/android/` — a real swapchain host on Android.
+- `tests/` — the headless contract tests, including the ABI and input truth tables.

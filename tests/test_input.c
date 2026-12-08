@@ -1412,6 +1412,116 @@ static void test_rail_action(void) {
     API()->destroy(c);
 }
 
+/* The left stick is navigation, not a second input path: it presses and releases the same four
+ * direction bits the D-pad does, so every rule below is a rule about those bits. The test sticks
+ * to the thresholds and the dominance rule, because those are the only decisions the fold makes. */
+static void pad_stick(velum_context_t *c, uint32_t buttons, float lx, float ly) {
+    velum_gamepad_t p;
+    VELUM_INIT_STRUCT(&p);
+    p.buttons = buttons;
+    p.lx = lx;
+    p.ly = ly;
+    API()->submit_gamepad(c, &p, g_now);
+    (void)API()->want_frame(c, g_now);
+}
+
+static void test_left_stick_navigation(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    set_i(c, "sr", 1);              /* reveals `sharp`, so page 0 holds four rows */
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+    CHECK(velum_page_visible_focusable(c, 0) == 4, "the fixture must offer four rows");
+
+    /* Inside the deadzone nothing is pressed at all: no step, and no direction reported. */
+    pad_stick(c, 0, 0.0f, 0.40f);
+    CHECK(c->item == 0, "a stick inside the deadzone must not move focus, got %d", c->item);
+    CHECK(c->stick_dir == 0, "a stick inside the deadzone must report no direction");
+
+    /* Past the enter threshold the dominant axis becomes one press of that direction. */
+    pad_stick(c, 0, 0.0f, 0.70f);
+    CHECK(c->item == 1, "a stick held down must step once, got %d", c->item);
+    CHECK(c->stick_dir == VELUM_BTN_DOWN, "the fold must report Down");
+
+    /* Hysteresis: between the two thresholds the direction stays held, so it neither releases
+     * and re-presses (a second step) nor drops the repeat. */
+    pad_stick(c, 0, 0.0f, 0.45f);
+    CHECK(c->item == 1, "a held stick between the thresholds must not step again, got %d", c->item);
+    CHECK(c->stick_dir == VELUM_BTN_DOWN, "a held stick must keep its direction below 0.55");
+
+    pad_stick(c, 0, 0.0f, 0.20f);
+    CHECK(c->stick_dir == 0, "a stick past the release threshold must report no direction");
+
+    /* The dominant axis wins even when both are far past the threshold. */
+    pad_stick(c, 0, 0.40f, 0.75f);
+    CHECK(c->stick_dir == VELUM_BTN_DOWN, "the larger axis must win a diagonal push");
+    CHECK(c->item == 2, "a diagonal push must step down once, got %d", c->item);
+    pad_stick(c, 0, 0.0f, 0.0f);
+    CHECK(c->stick_dir == 0, "a centred stick must release");
+
+    /* Up returns, and then a right-dominant diagonal steps the focused slider. */
+    pad_stick(c, 0, 0.0f, -0.70f);
+    CHECK(c->item == 1 && c->stick_dir == VELUM_BTN_UP, "Up must step back to row 1, got %d",
+          c->item);
+    pad_stick(c, 0, 0.0f, 0.0f);
+
+    velum_value_t v;
+    memset(&v, 0, sizeof v);
+    CHECK(API()->get_value(c, "sharp", &v) && v.f == 60.0f, "the slider starts at 60");
+    pad_stick(c, 0, 0.80f, 0.30f);
+    CHECK(c->stick_dir == VELUM_BTN_RIGHT, "a right-dominant diagonal must report Right");
+    CHECK(API()->get_value(c, "sharp", &v) && v.f == 65.0f,
+          "a stick step must move the value like a D-pad press, got %.1f", v.f);
+    pad_stick(c, 0, 0.0f, 0.0f);
+
+    /* Holding the stick repeats on the D-pad's own clock: one press on entry, then the 320 ms
+     * delay and the accelerated steps, with no new press in between. */
+    pad_stick(c, 0, 0.0f, 0.80f);
+    CHECK(c->item == 2, "the entry press must move one row, got %d", c->item);
+    for (int i = 0; i < 10; ++i) {
+        g_now += 50000000ll;
+        pad_stick(c, 0, 0.0f, 0.80f);
+    }
+    CHECK(c->item >= 3, "a held stick must repeat past its single entry step, got %d", c->item);
+    pad_stick(c, 0, 0.0f, 0.0f);
+
+    /* The controller test reads the stick as a value: the surface must see it raw and the fold
+     * must stay out of the way, or the display would contradict what the player is doing. */
+    const int32_t item_before = c->item;
+    API()->open_gamepad_test(c, g_now);
+    advance_ms(c, 400);
+    CHECK(c->overlay == VELUM_OVERLAY_PADTEST, "the test surface must be open");
+    pad_stick(c, 0, 0.0f, 0.85f);
+    CHECK(c->padtest.live.ly > 0.8f, "the surface must receive the raw stick, got %.2f",
+          c->padtest.live.ly);
+    CHECK(c->stick_dir == 0, "the stick must not navigate the controller test");
+    CHECK(c->item == item_before, "nothing behind the test surface may move");
+    API()->destroy(c);
+
+    /* A host that binds the left stick to something else opts out and keeps it untouched. */
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+    cfg.on_action = on_action;
+    cfg.disable_stick_nav = 1;
+    velum_context_t *o = API()->create(&cfg);
+    if (o) {
+        API()->set_schema(o, &g_schema);
+        API()->open(o, g_now);
+        advance_ms(o, 600);
+        render_null(o, 1920, 1080);
+        pad_stick(o, 0, 0.0f, 0.85f);
+        CHECK(o->item == 0, "disable_stick_nav must leave focus alone, got %d", o->item);
+        CHECK(o->stick_dir == 0, "disable_stick_nav must never fold the stick");
+        API()->destroy(o);
+    } else {
+        CHECK(0, "create with disable_stick_nav");
+    }
+}
+
 void run_suite_input(void) {
     test_lifecycle();
     test_focus_and_visibility();
@@ -1426,4 +1536,5 @@ void run_suite_input(void) {
     test_section_and_page_jump();
     test_action_bar();
     test_rail_action();
+    test_left_stick_navigation();
 }

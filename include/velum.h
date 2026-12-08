@@ -587,6 +587,14 @@ typedef struct velum_config_t {
     /* The menu opened (appended: hosts must recompile). Optional; see velum_open_fn. Reported
      * through `user`. */
     velum_open_fn on_open;
+
+    /* Opt out of the built-in left-stick navigation (appended: hosts must recompile). 0 (the
+     * default) folds the left stick into the directional bits: a dominant axis past an enter
+     * threshold becomes Up/Down/Left/Right, it stays held until the axis falls below a lower
+     * release threshold, and it repeats exactly like a held D-pad. 1 leaves the stick entirely to
+     * the host, for a game that binds it to something else. The stick never navigates the
+     * controller test surface, because that surface's whole job is to display it raw. */
+    int32_t disable_stick_nav;
 } velum_config_t;
 
 /* ---------------------------------------------------------------------------------------------

@@ -800,10 +800,24 @@ same target activates, a drag or a target mismatch cancels. Hover is not impleme
 | `L2` / `R2` | on a sectioned page or an overflowing flat page: jump to the previous/next section's first row, or by one viewport of rows; both clamp at the ends and never wrap. On a flat page that fits, the old meaning survives: step/page the focused `PAGED_LIST` |
 | `Menu` | request close |
 
-Left-stick navigation is **not implemented**: `velum_gamepad_t` carries `lx/ly/rx/ry`, but the
-core and the previewer do not read them yet. A host that wants stick navigation must quantize
-the axis to the directional bits itself; a core-side deadzone/hysteresis contract is a separate
-design decision.
+Left-stick navigation is **built in**. `velum_gamepad_t` carries `lx/ly` (y down positive), and
+the core folds the left stick into one of the four direction bits before anything reads them, so a
+stick press is a press of `Up`/`Down`/`Left`/`Right` and every rule in the table above applies
+unchanged:
+
+- **Dominant axis.** The axis with the larger magnitude decides the direction; a diagonal push is
+the direction the player meant, not whichever axis crossed first.
+- **Two thresholds.** A direction is entered past `0.55` and only left below `0.35`. The band
+  between them is hysteresis: a stick resting against the edge stays held instead of chattering
+  between press and release, so it cannot become a burst of steps.
+- **One press, then repeat.** Entering a direction is one press; holding it repeats on the D-pad's
+  own clock (`320 ms`, then the accelerated steps), and sweeping from one direction to another
+  without passing through centre keeps the timer the new direction was just given.
+- **Inert where it is not navigation.** The stick never navigates the controller test (that surface
+  displays it raw), never navigates a closed or closing menu, and is ignored entirely when
+  `cfg.disable_stick_nav` is 1, for a host that binds the stick to something else.
+- The stick adds no new semantic action and no new hit shape: it only ever produces those four
+  bits, so a host that also quantizes the stick itself neither gains nor loses anything.
 
 ### Per widget
 

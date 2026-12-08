@@ -576,6 +576,7 @@ static void open_internal(velum_context_t *c, int32_t start_page, int64_t now_ns
     velum_spring_snap(&c->rail_anim, 0.0f);
     c->info.from_row = 0;
     c->prev_btn = 0;
+    c->stick_dir = 0;
     c->repeat_count = 0;
     c->next_repeat_ns = 0;
     c->close_wait_ns = 0;
@@ -677,6 +678,7 @@ void velum_request_close(velum_context_t *c, int64_t now_ns) {
     velum_info_free(c);
     velum_info_reset(c);
     /* A pad held during the close must not look held on the next open. */
+    c->stick_dir = 0;
     memset(&c->padtest.live, 0, sizeof c->padtest.live);
     c->padtest.live.struct_size = (uint32_t)sizeof c->padtest.live;
     velum_press_clear(c);
@@ -738,6 +740,40 @@ int32_t velum_want_frame(velum_context_t *c, int64_t now_ns) {
  * Time step
  * ------------------------------------------------------------------------------------------- */
 
+/* The left stick's two thresholds. A direction is entered past `enter` and only left below
+ * `leave`, so a stick resting near the edge does not chatter between "moved" and "released". Both
+ * sit well outside a worn stick's centre drift and inside a deliberate push. */
+#define VELUM_STICK_ENTER 0.55f
+#define VELUM_STICK_LEAVE 0.35f
+
+/* Folds the left stick into one nav bit, with hysteresis and a dominant axis. `prev` is what the
+ * stick was already standing in, so the raw axis is read against two different thresholds
+ * depending on whether a direction is currently held. The dominant axis wins outright, which is
+ * what makes a diagonally pushed stick feel like the direction the player meant rather than
+ * whichever axis happened to cross first. y is down positive, matching velum_gamepad_t. */
+static uint32_t velum_stick_to_nav(uint32_t prev, float lx, float ly) {
+    float ax = lx < 0.0f ? -lx : lx;
+    float ay = ly < 0.0f ? -ly : ly;
+
+    if (ax >= ay) {
+        if (ax >= VELUM_STICK_ENTER) return lx < 0.0f ? VELUM_BTN_LEFT : VELUM_BTN_RIGHT;
+    } else if (ay >= VELUM_STICK_ENTER) {
+        return ly < 0.0f ? VELUM_BTN_UP : VELUM_BTN_DOWN;
+    }
+
+    /* Below the enter threshold the held direction survives on its own axis, until it falls past
+     * the release threshold. This is what stops a stick that is still being pushed from releasing
+     * on every small wobble. */
+    switch (prev) {
+    case VELUM_BTN_LEFT:  if (lx <= -VELUM_STICK_LEAVE) return prev; break;
+    case VELUM_BTN_RIGHT: if (lx >=  VELUM_STICK_LEAVE) return prev; break;
+    case VELUM_BTN_UP:    if (ly <= -VELUM_STICK_LEAVE) return prev; break;
+    case VELUM_BTN_DOWN:  if (ly >=  VELUM_STICK_LEAVE) return prev; break;
+    default: break;
+    }
+    return 0;
+}
+
 void velum_advance(velum_context_t *c, int64_t now_ns) {
     if (!c) return;
 
@@ -767,13 +803,27 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
 
     int32_t pad_changed = 0;
     if (have_pad) {
-        uint32_t btn = pad.buttons;
+        /* The left stick becomes direction bits before anything reads them, so navigation,
+         * repeat and the truth table are all one path: a stick held right repeats exactly like a
+         * held D-pad, and a host that also sets DIR_RIGHT gains nothing and loses nothing. The
+         * stick is deliberately inert on the controller test (that surface displays it raw) and
+         * on a closed or closing menu, where there is nothing to navigate. */
+        if ((c->state == VELUM_STATE_OPEN || c->state == VELUM_STATE_OPENING) &&
+            c->overlay != VELUM_OVERLAY_PADTEST && !c->cfg.disable_stick_nav)
+            c->stick_dir = velum_stick_to_nav(c->stick_dir, pad.lx, pad.ly);
+        else
+            c->stick_dir = 0;
+
+        uint32_t btn = pad.buttons | c->stick_dir;
         uint32_t pressed = btn & ~c->prev_btn;
         uint32_t released = c->prev_btn & ~btn;
         if (pressed) { velum_input_handle_gamepad(c, btn, pressed, now_ns); c->repeat_count = 0; c->next_repeat_ns = now_ns + 320000000ll; }
         if (released) {
+            /* A direction only disarms the repeat clock once no direction is held at all: a
+             * stick swept from Down to Up releases Down and presses Up in the same frame, and
+             * that new direction must keep the timer it was just given. */
             uint32_t nav = VELUM_BTN_UP | VELUM_BTN_DOWN | VELUM_BTN_LEFT | VELUM_BTN_RIGHT;
-            if (released & nav) { c->repeat_count = 0; c->next_repeat_ns = 0; }
+            if ((released & nav) && !(btn & nav)) { c->repeat_count = 0; c->next_repeat_ns = 0; }
         }
         c->prev_btn = btn;
 

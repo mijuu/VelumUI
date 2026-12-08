@@ -119,6 +119,7 @@ cfg.be.mtl.device = (__bridge void *)device;   /* id<MTLDevice> */
 | `be.mtl.*` / `be.vk.*` | Backend handles; see the two snippets above |
 | `font_path` | Optional first face of the glyph chain; copied |
 | `on_log` | Optional diagnostics sink; `NULL` keeps warnings silent |
+| `disable_stick_nav` | `0` (default) folds the left stick into the direction bits; `1` leaves the stick to the host |
 
 The custom theme is copied, and so is `font_path`, `locale` and every string in `*cfg.strings`.
 The context owns all of them, so the descriptor and the strings it points at may be freed or
@@ -400,8 +401,9 @@ g_api->submit_gamepad(ui, &pad, now);
 
 Map the physical controller **by family layout** to these bits: whichever face button sits in the
 confirm position becomes `VELUM_BTN_A`. `set_gamepad_type` changes only the hint labels, never the
-semantics. Sticks are not navigation; if you want stick-driven menus, fold the stick into the
-dpad bits in the host.
+semantics. The left stick is navigation too: the library folds it into the same four direction
+bits with its own deadzone and hysteresis (§DESIGN_SPEC §8), so a host needs no quantizer of its
+own. A host that binds the stick to something else sets `cfg.disable_stick_nav = 1`.
 
 Pointer and touch events are submitted one at a time:
 

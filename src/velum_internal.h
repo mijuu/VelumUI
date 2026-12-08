@@ -553,7 +553,9 @@ struct velum_context_t {
     velum_spring_t *item_springs;
 
     uint32_t prev_btn;
-    int32_t stick_dy;
+    /* The direction a held left stick is currently standing in: one of the four nav bits, or 0.
+     * Separate from `prev_btn` because the stick has its own release threshold (§8). */
+    uint32_t stick_dir;
     int32_t repeat_count;
     int64_t next_repeat_ns;
     int64_t close_wait_ns;

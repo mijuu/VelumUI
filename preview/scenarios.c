@@ -202,7 +202,7 @@ static void build_cheat_pages(void) {
     {
         int *n = &velum_scenario_cheat_count;
         velum_item_t *it = add_static(velum_scenario_cheat_items, n, "c_file",
-                                      velum_scenario_zh ? "海拉鲁_v1.2.1.txt" : "Hyrule_v1.2.1.txt",
+                                      velum_scenario_zh ? "苍岚_v1.2.1.txt" : "Aetherfall_v1.2.1.txt",
                                       NULL, VELUM_STATIC_SUMMARY);
         it->right_badge = velum_scenario_str(S("0 / 6 active", "已启用 0 / 6"));
 
@@ -541,7 +541,8 @@ void velum_scenario_build(void) {
 
     memset(&velum_scenario_schema, 0, sizeof velum_scenario_schema);
     velum_scenario_schema.struct_size = (uint32_t)sizeof velum_scenario_schema;
-    velum_scenario_schema.game_title = velum_scenario_zh ? "塞尔达传说 王国之泪" : "Tears of the Kingdom";
+    /* A fictional title: the checked-in snapshots must not carry a real game's trademark. */
+    velum_scenario_schema.game_title = velum_scenario_zh ? "苍岚纪行" : "Aetherfall";
     velum_scenario_schema.subtitle = velum_scenario_zh ? "1080p · 60 fps · 构建 2026.12" : "1080p · 60 fps · build 2026.12";
     velum_scenario_schema.pages = g_pages;
     velum_scenario_schema.page_count = (uint32_t)pages;

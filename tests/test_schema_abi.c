@@ -4,7 +4,14 @@
 
 #include "test_harness.h"
 
+#if !defined(_WIN32)
 #include <dlfcn.h>
+#else
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 #include <stdlib.h>
 #include <string.h>
 
@@ -14,6 +21,887 @@
  * and produces exactly the descriptors the hand-written path would. The loader half is opt-in. */
 #define VELUM_ENABLE_LOADER
 #include "../include/velum_helpers.h"
+
+/* ------------------------------------------------------------------------------------------- */
+/* The v1 layout lock: every public struct's field offsets and widths, checked by the compiler.
+ *
+ * "v1 is frozen and append-only" was a promise in prose until this block existed. A field
+ * inserted in the middle, removed, reordered, or widened would pass every other test in this
+ * file -- the library and the test would simply agree on the new, wrong layout -- while a host
+ * built against the released header read every later field at the wrong offset. That is a
+ * corrupted menu on someone else's machine, so it is a compile error here instead.
+ *
+ * Everything public is fixed-width (uint32_t/int32_t/float/enum) or a pointer, so the 64-bit
+ * table below holds for macOS, Linux, Android and Windows x64 alike. The sizes are asserted as
+ * a lower bound, not an equality: appending a field at the end is allowed and expected, and it
+ * bumps no number in this block. Adding one is a deliberate act: add its offset assert here.
+ * ------------------------------------------------------------------------------------------- */
+
+/* An enum is how a host passes a mode; if an implementation made it 2 bytes, every
+ * neighbouring field would move. int-sized is part of the ABI. */
+_Static_assert(sizeof(velum_backend_t) == 4, "velum_backend_t must stay int-sized");
+_Static_assert(sizeof(velum_theme_preset_t) == 4, "velum_theme_preset_t must stay int-sized");
+_Static_assert(sizeof(velum_layout_preset_t) == 4, "velum_layout_preset_t must stay int-sized");
+_Static_assert(sizeof(velum_font_style_t) == 4, "velum_font_style_t must stay int-sized");
+_Static_assert(sizeof(velum_theme_flag_t) == 4, "velum_theme_flag_t must stay int-sized");
+_Static_assert(sizeof(velum_item_kind_t) == 4, "velum_item_kind_t must stay int-sized");
+_Static_assert(sizeof(velum_static_style_t) == 4, "velum_static_style_t must stay int-sized");
+_Static_assert(sizeof(velum_apply_mode_t) == 4, "velum_apply_mode_t must stay int-sized");
+_Static_assert(sizeof(velum_rail_icon_t) == 4, "velum_rail_icon_t must stay int-sized");
+_Static_assert(sizeof(velum_gamepad_type_t) == 4, "velum_gamepad_type_t must stay int-sized");
+_Static_assert(sizeof(velum_pointer_kind_t) == 4, "velum_pointer_kind_t must stay int-sized");
+_Static_assert(sizeof(velum_sfx_t) == 4, "velum_sfx_t must stay int-sized");
+_Static_assert(sizeof(velum_log_level_t) == 4, "velum_log_level_t must stay int-sized");
+_Static_assert(sizeof(velum_lifecycle_t) == 4, "velum_lifecycle_t must stay int-sized");
+_Static_assert(sizeof(velum_toast_icon_t) == 4, "velum_toast_icon_t must stay int-sized");
+_Static_assert(sizeof(velum_toast_anchor_t) == 4, "velum_toast_anchor_t must stay int-sized");
+
+#if UINTPTR_MAX == UINT64_MAX
+
+/* Exactly what a 64-bit host compiles against. */
+
+_Static_assert(offsetof(velum_color_t, r) == 0, "velum_color_t.r moved");
+_Static_assert(sizeof(((const velum_color_t *)0)->r) == 4, "velum_color_t.r changed width");
+_Static_assert(offsetof(velum_color_t, g) == 4, "velum_color_t.g moved");
+_Static_assert(sizeof(((const velum_color_t *)0)->g) == 4, "velum_color_t.g changed width");
+_Static_assert(offsetof(velum_color_t, b) == 8, "velum_color_t.b moved");
+_Static_assert(sizeof(((const velum_color_t *)0)->b) == 4, "velum_color_t.b changed width");
+_Static_assert(offsetof(velum_color_t, a) == 12, "velum_color_t.a moved");
+_Static_assert(sizeof(((const velum_color_t *)0)->a) == 4, "velum_color_t.a changed width");
+
+_Static_assert(offsetof(velum_value_t, i) == 0, "velum_value_t.i moved");
+_Static_assert(sizeof(((const velum_value_t *)0)->i) == 4, "velum_value_t.i changed width");
+_Static_assert(offsetof(velum_value_t, f) == 4, "velum_value_t.f moved");
+_Static_assert(sizeof(((const velum_value_t *)0)->f) == 4, "velum_value_t.f changed width");
+
+_Static_assert(offsetof(velum_action_btn_t, struct_size) == 0, "velum_action_btn_t.struct_size moved");
+_Static_assert(sizeof(((const velum_action_btn_t *)0)->struct_size) == 4, "velum_action_btn_t.struct_size changed width");
+_Static_assert(offsetof(velum_action_btn_t, id) == 8, "velum_action_btn_t.id moved");
+_Static_assert(sizeof(((const velum_action_btn_t *)0)->id) == 8, "velum_action_btn_t.id changed width");
+_Static_assert(offsetof(velum_action_btn_t, label) == 16, "velum_action_btn_t.label moved");
+_Static_assert(sizeof(((const velum_action_btn_t *)0)->label) == 8, "velum_action_btn_t.label changed width");
+_Static_assert(offsetof(velum_action_btn_t, disabled) == 24, "velum_action_btn_t.disabled moved");
+_Static_assert(sizeof(((const velum_action_btn_t *)0)->disabled) == 4, "velum_action_btn_t.disabled changed width");
+_Static_assert(offsetof(velum_action_btn_t, destructive) == 28, "velum_action_btn_t.destructive moved");
+_Static_assert(sizeof(((const velum_action_btn_t *)0)->destructive) == 4, "velum_action_btn_t.destructive changed width");
+_Static_assert(offsetof(velum_action_btn_t, confirm_title) == 32, "velum_action_btn_t.confirm_title moved");
+_Static_assert(sizeof(((const velum_action_btn_t *)0)->confirm_title) == 8, "velum_action_btn_t.confirm_title changed width");
+_Static_assert(offsetof(velum_action_btn_t, confirm_body) == 40, "velum_action_btn_t.confirm_body moved");
+_Static_assert(sizeof(((const velum_action_btn_t *)0)->confirm_body) == 8, "velum_action_btn_t.confirm_body changed width");
+
+_Static_assert(offsetof(velum_item_t, struct_size) == 0, "velum_item_t.struct_size moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->struct_size) == 4, "velum_item_t.struct_size changed width");
+_Static_assert(offsetof(velum_item_t, id) == 8, "velum_item_t.id moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->id) == 8, "velum_item_t.id changed width");
+_Static_assert(offsetof(velum_item_t, label) == 16, "velum_item_t.label moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->label) == 8, "velum_item_t.label changed width");
+_Static_assert(offsetof(velum_item_t, subtitle) == 24, "velum_item_t.subtitle moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->subtitle) == 8, "velum_item_t.subtitle changed width");
+_Static_assert(offsetof(velum_item_t, right_badge) == 32, "velum_item_t.right_badge moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->right_badge) == 8, "velum_item_t.right_badge changed width");
+_Static_assert(offsetof(velum_item_t, kind) == 40, "velum_item_t.kind moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->kind) == 4, "velum_item_t.kind changed width");
+_Static_assert(offsetof(velum_item_t, apply_mode) == 44, "velum_item_t.apply_mode moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->apply_mode) == 4, "velum_item_t.apply_mode changed width");
+_Static_assert(offsetof(velum_item_t, disabled) == 48, "velum_item_t.disabled moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->disabled) == 4, "velum_item_t.disabled changed width");
+_Static_assert(offsetof(velum_item_t, is_static) == 52, "velum_item_t.is_static moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->is_static) == 4, "velum_item_t.is_static changed width");
+_Static_assert(offsetof(velum_item_t, value) == 56, "velum_item_t.value moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->value) == 8, "velum_item_t.value changed width");
+_Static_assert(offsetof(velum_item_t, default_value) == 64, "velum_item_t.default_value moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->default_value) == 8, "velum_item_t.default_value changed width");
+_Static_assert(offsetof(velum_item_t, has_default) == 72, "velum_item_t.has_default moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->has_default) == 4, "velum_item_t.has_default changed width");
+_Static_assert(offsetof(velum_item_t, min_f) == 76, "velum_item_t.min_f moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->min_f) == 4, "velum_item_t.min_f changed width");
+_Static_assert(offsetof(velum_item_t, max_f) == 80, "velum_item_t.max_f moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->max_f) == 4, "velum_item_t.max_f changed width");
+_Static_assert(offsetof(velum_item_t, step_f) == 84, "velum_item_t.step_f moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->step_f) == 4, "velum_item_t.step_f changed width");
+_Static_assert(offsetof(velum_item_t, options) == 88, "velum_item_t.options moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->options) == 8, "velum_item_t.options changed width");
+_Static_assert(offsetof(velum_item_t, option_count) == 96, "velum_item_t.option_count moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->option_count) == 4, "velum_item_t.option_count changed width");
+_Static_assert(offsetof(velum_item_t, page_size) == 100, "velum_item_t.page_size moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->page_size) == 4, "velum_item_t.page_size changed width");
+_Static_assert(offsetof(velum_item_t, visible_if_id) == 104, "velum_item_t.visible_if_id moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->visible_if_id) == 8, "velum_item_t.visible_if_id changed width");
+_Static_assert(offsetof(velum_item_t, visible_if_int) == 112, "velum_item_t.visible_if_int moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->visible_if_int) == 4, "velum_item_t.visible_if_int changed width");
+_Static_assert(offsetof(velum_item_t, confirm_title) == 120, "velum_item_t.confirm_title moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->confirm_title) == 8, "velum_item_t.confirm_title changed width");
+_Static_assert(offsetof(velum_item_t, confirm_body) == 128, "velum_item_t.confirm_body moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->confirm_body) == 8, "velum_item_t.confirm_body changed width");
+_Static_assert(offsetof(velum_item_t, confirm_destructive) == 136, "velum_item_t.confirm_destructive moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->confirm_destructive) == 4, "velum_item_t.confirm_destructive changed width");
+_Static_assert(offsetof(velum_item_t, static_style) == 140, "velum_item_t.static_style moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->static_style) == 4, "velum_item_t.static_style changed width");
+_Static_assert(offsetof(velum_item_t, detail_text) == 144, "velum_item_t.detail_text moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->detail_text) == 8, "velum_item_t.detail_text changed width");
+_Static_assert(offsetof(velum_item_t, actions) == 152, "velum_item_t.actions moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->actions) == 8, "velum_item_t.actions changed width");
+_Static_assert(offsetof(velum_item_t, action_count) == 160, "velum_item_t.action_count moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->action_count) == 4, "velum_item_t.action_count changed width");
+_Static_assert(offsetof(velum_item_t, value_format) == 168, "velum_item_t.value_format moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->value_format) == 8, "velum_item_t.value_format changed width");
+
+_Static_assert(offsetof(velum_page_t, struct_size) == 0, "velum_page_t.struct_size moved");
+_Static_assert(sizeof(((const velum_page_t *)0)->struct_size) == 4, "velum_page_t.struct_size changed width");
+_Static_assert(offsetof(velum_page_t, id) == 8, "velum_page_t.id moved");
+_Static_assert(sizeof(((const velum_page_t *)0)->id) == 8, "velum_page_t.id changed width");
+_Static_assert(offsetof(velum_page_t, title) == 16, "velum_page_t.title moved");
+_Static_assert(sizeof(((const velum_page_t *)0)->title) == 8, "velum_page_t.title changed width");
+_Static_assert(offsetof(velum_page_t, glyph) == 24, "velum_page_t.glyph moved");
+_Static_assert(sizeof(((const velum_page_t *)0)->glyph) == 8, "velum_page_t.glyph changed width");
+_Static_assert(offsetof(velum_page_t, items) == 32, "velum_page_t.items moved");
+_Static_assert(sizeof(((const velum_page_t *)0)->items) == 8, "velum_page_t.items changed width");
+_Static_assert(offsetof(velum_page_t, item_count) == 40, "velum_page_t.item_count moved");
+_Static_assert(sizeof(((const velum_page_t *)0)->item_count) == 4, "velum_page_t.item_count changed width");
+
+_Static_assert(offsetof(velum_schema_t, struct_size) == 0, "velum_schema_t.struct_size moved");
+_Static_assert(sizeof(((const velum_schema_t *)0)->struct_size) == 4, "velum_schema_t.struct_size changed width");
+_Static_assert(offsetof(velum_schema_t, game_title) == 8, "velum_schema_t.game_title moved");
+_Static_assert(sizeof(((const velum_schema_t *)0)->game_title) == 8, "velum_schema_t.game_title changed width");
+_Static_assert(offsetof(velum_schema_t, subtitle) == 16, "velum_schema_t.subtitle moved");
+_Static_assert(sizeof(((const velum_schema_t *)0)->subtitle) == 8, "velum_schema_t.subtitle changed width");
+_Static_assert(offsetof(velum_schema_t, pages) == 24, "velum_schema_t.pages moved");
+_Static_assert(sizeof(((const velum_schema_t *)0)->pages) == 8, "velum_schema_t.pages changed width");
+_Static_assert(offsetof(velum_schema_t, page_count) == 32, "velum_schema_t.page_count moved");
+_Static_assert(sizeof(((const velum_schema_t *)0)->page_count) == 4, "velum_schema_t.page_count changed width");
+
+_Static_assert(offsetof(velum_rail_action_t, struct_size) == 0, "velum_rail_action_t.struct_size moved");
+_Static_assert(sizeof(((const velum_rail_action_t *)0)->struct_size) == 4, "velum_rail_action_t.struct_size changed width");
+_Static_assert(offsetof(velum_rail_action_t, id) == 8, "velum_rail_action_t.id moved");
+_Static_assert(sizeof(((const velum_rail_action_t *)0)->id) == 8, "velum_rail_action_t.id changed width");
+_Static_assert(offsetof(velum_rail_action_t, label) == 16, "velum_rail_action_t.label moved");
+_Static_assert(sizeof(((const velum_rail_action_t *)0)->label) == 8, "velum_rail_action_t.label changed width");
+_Static_assert(offsetof(velum_rail_action_t, confirm_title) == 24, "velum_rail_action_t.confirm_title moved");
+_Static_assert(sizeof(((const velum_rail_action_t *)0)->confirm_title) == 8, "velum_rail_action_t.confirm_title changed width");
+_Static_assert(offsetof(velum_rail_action_t, confirm_body) == 32, "velum_rail_action_t.confirm_body moved");
+_Static_assert(sizeof(((const velum_rail_action_t *)0)->confirm_body) == 8, "velum_rail_action_t.confirm_body changed width");
+_Static_assert(offsetof(velum_rail_action_t, destructive) == 40, "velum_rail_action_t.destructive moved");
+_Static_assert(sizeof(((const velum_rail_action_t *)0)->destructive) == 4, "velum_rail_action_t.destructive changed width");
+_Static_assert(offsetof(velum_rail_action_t, icon) == 44, "velum_rail_action_t.icon moved");
+_Static_assert(sizeof(((const velum_rail_action_t *)0)->icon) == 4, "velum_rail_action_t.icon changed width");
+
+_Static_assert(offsetof(velum_gamepad_t, struct_size) == 0, "velum_gamepad_t.struct_size moved");
+_Static_assert(sizeof(((const velum_gamepad_t *)0)->struct_size) == 4, "velum_gamepad_t.struct_size changed width");
+_Static_assert(offsetof(velum_gamepad_t, buttons) == 4, "velum_gamepad_t.buttons moved");
+_Static_assert(sizeof(((const velum_gamepad_t *)0)->buttons) == 4, "velum_gamepad_t.buttons changed width");
+_Static_assert(offsetof(velum_gamepad_t, lx) == 8, "velum_gamepad_t.lx moved");
+_Static_assert(sizeof(((const velum_gamepad_t *)0)->lx) == 4, "velum_gamepad_t.lx changed width");
+_Static_assert(offsetof(velum_gamepad_t, ly) == 12, "velum_gamepad_t.ly moved");
+_Static_assert(sizeof(((const velum_gamepad_t *)0)->ly) == 4, "velum_gamepad_t.ly changed width");
+_Static_assert(offsetof(velum_gamepad_t, rx) == 16, "velum_gamepad_t.rx moved");
+_Static_assert(sizeof(((const velum_gamepad_t *)0)->rx) == 4, "velum_gamepad_t.rx changed width");
+_Static_assert(offsetof(velum_gamepad_t, ry) == 20, "velum_gamepad_t.ry moved");
+_Static_assert(sizeof(((const velum_gamepad_t *)0)->ry) == 4, "velum_gamepad_t.ry changed width");
+_Static_assert(offsetof(velum_gamepad_t, lt) == 24, "velum_gamepad_t.lt moved");
+_Static_assert(sizeof(((const velum_gamepad_t *)0)->lt) == 4, "velum_gamepad_t.lt changed width");
+_Static_assert(offsetof(velum_gamepad_t, rt) == 28, "velum_gamepad_t.rt moved");
+_Static_assert(sizeof(((const velum_gamepad_t *)0)->rt) == 4, "velum_gamepad_t.rt changed width");
+
+_Static_assert(offsetof(velum_pointer_t, struct_size) == 0, "velum_pointer_t.struct_size moved");
+_Static_assert(sizeof(((const velum_pointer_t *)0)->struct_size) == 4, "velum_pointer_t.struct_size changed width");
+_Static_assert(offsetof(velum_pointer_t, kind) == 4, "velum_pointer_t.kind moved");
+_Static_assert(sizeof(((const velum_pointer_t *)0)->kind) == 4, "velum_pointer_t.kind changed width");
+_Static_assert(offsetof(velum_pointer_t, x) == 8, "velum_pointer_t.x moved");
+_Static_assert(sizeof(((const velum_pointer_t *)0)->x) == 4, "velum_pointer_t.x changed width");
+_Static_assert(offsetof(velum_pointer_t, y) == 12, "velum_pointer_t.y moved");
+_Static_assert(sizeof(((const velum_pointer_t *)0)->y) == 4, "velum_pointer_t.y changed width");
+_Static_assert(offsetof(velum_pointer_t, scroll_dy) == 16, "velum_pointer_t.scroll_dy moved");
+_Static_assert(sizeof(((const velum_pointer_t *)0)->scroll_dy) == 4, "velum_pointer_t.scroll_dy changed width");
+
+_Static_assert(offsetof(velum_theme_t, struct_size) == 0, "velum_theme_t.struct_size moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->struct_size) == 4, "velum_theme_t.struct_size changed width");
+_Static_assert(offsetof(velum_theme_t, bg_dim) == 4, "velum_theme_t.bg_dim moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->bg_dim) == 16, "velum_theme_t.bg_dim changed width");
+_Static_assert(offsetof(velum_theme_t, bg_vignette) == 20, "velum_theme_t.bg_vignette moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->bg_vignette) == 16, "velum_theme_t.bg_vignette changed width");
+_Static_assert(offsetof(velum_theme_t, surface) == 36, "velum_theme_t.surface moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->surface) == 16, "velum_theme_t.surface changed width");
+_Static_assert(offsetof(velum_theme_t, surface_raised) == 52, "velum_theme_t.surface_raised moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->surface_raised) == 16, "velum_theme_t.surface_raised changed width");
+_Static_assert(offsetof(velum_theme_t, surface_sunken) == 68, "velum_theme_t.surface_sunken moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->surface_sunken) == 16, "velum_theme_t.surface_sunken changed width");
+_Static_assert(offsetof(velum_theme_t, hairline) == 84, "velum_theme_t.hairline moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->hairline) == 16, "velum_theme_t.hairline changed width");
+_Static_assert(offsetof(velum_theme_t, hairline_strong) == 100, "velum_theme_t.hairline_strong moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->hairline_strong) == 16, "velum_theme_t.hairline_strong changed width");
+_Static_assert(offsetof(velum_theme_t, text_primary) == 116, "velum_theme_t.text_primary moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->text_primary) == 16, "velum_theme_t.text_primary changed width");
+_Static_assert(offsetof(velum_theme_t, text_secondary) == 132, "velum_theme_t.text_secondary moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->text_secondary) == 16, "velum_theme_t.text_secondary changed width");
+_Static_assert(offsetof(velum_theme_t, text_disabled) == 148, "velum_theme_t.text_disabled moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->text_disabled) == 16, "velum_theme_t.text_disabled changed width");
+_Static_assert(offsetof(velum_theme_t, accent) == 164, "velum_theme_t.accent moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->accent) == 16, "velum_theme_t.accent changed width");
+_Static_assert(offsetof(velum_theme_t, accent_soft) == 180, "velum_theme_t.accent_soft moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->accent_soft) == 16, "velum_theme_t.accent_soft changed width");
+_Static_assert(offsetof(velum_theme_t, warn) == 196, "velum_theme_t.warn moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->warn) == 16, "velum_theme_t.warn changed width");
+_Static_assert(offsetof(velum_theme_t, danger) == 212, "velum_theme_t.danger moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->danger) == 16, "velum_theme_t.danger changed width");
+_Static_assert(offsetof(velum_theme_t, toast_bg) == 228, "velum_theme_t.toast_bg moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->toast_bg) == 16, "velum_theme_t.toast_bg changed width");
+_Static_assert(offsetof(velum_theme_t, type_title) == 244, "velum_theme_t.type_title moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->type_title) == 4, "velum_theme_t.type_title changed width");
+_Static_assert(offsetof(velum_theme_t, type_body) == 248, "velum_theme_t.type_body moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->type_body) == 4, "velum_theme_t.type_body changed width");
+_Static_assert(offsetof(velum_theme_t, type_caption) == 252, "velum_theme_t.type_caption moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->type_caption) == 4, "velum_theme_t.type_caption changed width");
+_Static_assert(offsetof(velum_theme_t, line_title) == 256, "velum_theme_t.line_title moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->line_title) == 4, "velum_theme_t.line_title changed width");
+_Static_assert(offsetof(velum_theme_t, line_caption) == 260, "velum_theme_t.line_caption moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->line_caption) == 4, "velum_theme_t.line_caption changed width");
+_Static_assert(offsetof(velum_theme_t, radius_panel) == 264, "velum_theme_t.radius_panel moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->radius_panel) == 4, "velum_theme_t.radius_panel changed width");
+_Static_assert(offsetof(velum_theme_t, radius_row) == 268, "velum_theme_t.radius_row moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->radius_row) == 4, "velum_theme_t.radius_row changed width");
+_Static_assert(offsetof(velum_theme_t, radius_modal) == 272, "velum_theme_t.radius_modal moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->radius_modal) == 4, "velum_theme_t.radius_modal changed width");
+_Static_assert(offsetof(velum_theme_t, shadow_blur) == 276, "velum_theme_t.shadow_blur moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->shadow_blur) == 4, "velum_theme_t.shadow_blur changed width");
+_Static_assert(offsetof(velum_theme_t, shadow_offset_y) == 280, "velum_theme_t.shadow_offset_y moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->shadow_offset_y) == 4, "velum_theme_t.shadow_offset_y changed width");
+_Static_assert(offsetof(velum_theme_t, shadow_alpha) == 284, "velum_theme_t.shadow_alpha moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->shadow_alpha) == 4, "velum_theme_t.shadow_alpha changed width");
+_Static_assert(offsetof(velum_theme_t, glow_width) == 288, "velum_theme_t.glow_width moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->glow_width) == 4, "velum_theme_t.glow_width changed width");
+_Static_assert(offsetof(velum_theme_t, pad_x) == 292, "velum_theme_t.pad_x moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->pad_x) == 4, "velum_theme_t.pad_x changed width");
+_Static_assert(offsetof(velum_theme_t, pad_y) == 296, "velum_theme_t.pad_y moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->pad_y) == 4, "velum_theme_t.pad_y changed width");
+_Static_assert(offsetof(velum_theme_t, row_height) == 300, "velum_theme_t.row_height moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->row_height) == 4, "velum_theme_t.row_height changed width");
+_Static_assert(offsetof(velum_theme_t, row_gap) == 304, "velum_theme_t.row_gap moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->row_gap) == 4, "velum_theme_t.row_gap changed width");
+_Static_assert(offsetof(velum_theme_t, rail_width) == 308, "velum_theme_t.rail_width moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->rail_width) == 4, "velum_theme_t.rail_width changed width");
+_Static_assert(offsetof(velum_theme_t, max_card_w) == 312, "velum_theme_t.max_card_w moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->max_card_w) == 4, "velum_theme_t.max_card_w changed width");
+_Static_assert(offsetof(velum_theme_t, max_card_h) == 316, "velum_theme_t.max_card_h moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->max_card_h) == 4, "velum_theme_t.max_card_h changed width");
+_Static_assert(offsetof(velum_theme_t, drawer_w) == 320, "velum_theme_t.drawer_w moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->drawer_w) == 4, "velum_theme_t.drawer_w changed width");
+_Static_assert(offsetof(velum_theme_t, drawer_max_h) == 324, "velum_theme_t.drawer_max_h moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->drawer_max_h) == 4, "velum_theme_t.drawer_max_h changed width");
+_Static_assert(offsetof(velum_theme_t, rail_row_h) == 328, "velum_theme_t.rail_row_h moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->rail_row_h) == 4, "velum_theme_t.rail_row_h changed width");
+_Static_assert(offsetof(velum_theme_t, card_side_w) == 332, "velum_theme_t.card_side_w moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->card_side_w) == 4, "velum_theme_t.card_side_w changed width");
+_Static_assert(offsetof(velum_theme_t, card_side_row_h) == 336, "velum_theme_t.card_side_row_h moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->card_side_row_h) == 4, "velum_theme_t.card_side_row_h changed width");
+_Static_assert(offsetof(velum_theme_t, switch_h) == 340, "velum_theme_t.switch_h moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->switch_h) == 4, "velum_theme_t.switch_h changed width");
+_Static_assert(offsetof(velum_theme_t, switch_aspect) == 344, "velum_theme_t.switch_aspect moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->switch_aspect) == 4, "velum_theme_t.switch_aspect changed width");
+_Static_assert(offsetof(velum_theme_t, segmented_h) == 348, "velum_theme_t.segmented_h moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->segmented_h) == 4, "velum_theme_t.segmented_h changed width");
+_Static_assert(offsetof(velum_theme_t, slider_value_w) == 352, "velum_theme_t.slider_value_w moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->slider_value_w) == 4, "velum_theme_t.slider_value_w changed width");
+_Static_assert(offsetof(velum_theme_t, slider_track_h) == 356, "velum_theme_t.slider_track_h moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->slider_track_h) == 4, "velum_theme_t.slider_track_h changed width");
+_Static_assert(offsetof(velum_theme_t, slider_knob) == 360, "velum_theme_t.slider_knob moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->slider_knob) == 4, "velum_theme_t.slider_knob changed width");
+_Static_assert(offsetof(velum_theme_t, modal_w) == 364, "velum_theme_t.modal_w moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->modal_w) == 4, "velum_theme_t.modal_w changed width");
+_Static_assert(offsetof(velum_theme_t, modal_h) == 368, "velum_theme_t.modal_h moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->modal_h) == 4, "velum_theme_t.modal_h changed width");
+_Static_assert(offsetof(velum_theme_t, overlay_w) == 372, "velum_theme_t.overlay_w moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->overlay_w) == 4, "velum_theme_t.overlay_w changed width");
+_Static_assert(offsetof(velum_theme_t, overlay_row_h) == 376, "velum_theme_t.overlay_row_h moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->overlay_row_h) == 4, "velum_theme_t.overlay_row_h changed width");
+_Static_assert(offsetof(velum_theme_t, button_h) == 380, "velum_theme_t.button_h moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->button_h) == 4, "velum_theme_t.button_h changed width");
+_Static_assert(offsetof(velum_theme_t, button_gap) == 384, "velum_theme_t.button_gap moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->button_gap) == 4, "velum_theme_t.button_gap changed width");
+_Static_assert(offsetof(velum_theme_t, focus_pad_x) == 388, "velum_theme_t.focus_pad_x moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->focus_pad_x) == 4, "velum_theme_t.focus_pad_x changed width");
+_Static_assert(offsetof(velum_theme_t, focus_pad_y) == 392, "velum_theme_t.focus_pad_y moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->focus_pad_y) == 4, "velum_theme_t.focus_pad_y changed width");
+_Static_assert(offsetof(velum_theme_t, badge_pad_x) == 396, "velum_theme_t.badge_pad_x moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->badge_pad_x) == 4, "velum_theme_t.badge_pad_x changed width");
+_Static_assert(offsetof(velum_theme_t, omega_panel) == 400, "velum_theme_t.omega_panel moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->omega_panel) == 4, "velum_theme_t.omega_panel changed width");
+_Static_assert(offsetof(velum_theme_t, zeta_panel) == 404, "velum_theme_t.zeta_panel moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->zeta_panel) == 4, "velum_theme_t.zeta_panel changed width");
+_Static_assert(offsetof(velum_theme_t, omega_focus) == 408, "velum_theme_t.omega_focus moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->omega_focus) == 4, "velum_theme_t.omega_focus changed width");
+_Static_assert(offsetof(velum_theme_t, zeta_focus) == 412, "velum_theme_t.zeta_focus moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->zeta_focus) == 4, "velum_theme_t.zeta_focus changed width");
+_Static_assert(offsetof(velum_theme_t, omega_scroll) == 416, "velum_theme_t.omega_scroll moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->omega_scroll) == 4, "velum_theme_t.omega_scroll changed width");
+_Static_assert(offsetof(velum_theme_t, zeta_scroll) == 420, "velum_theme_t.zeta_scroll moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->zeta_scroll) == 4, "velum_theme_t.zeta_scroll changed width");
+_Static_assert(offsetof(velum_theme_t, omega_widget) == 424, "velum_theme_t.omega_widget moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->omega_widget) == 4, "velum_theme_t.omega_widget changed width");
+_Static_assert(offsetof(velum_theme_t, zeta_widget) == 428, "velum_theme_t.zeta_widget moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->zeta_widget) == 4, "velum_theme_t.zeta_widget changed width");
+_Static_assert(offsetof(velum_theme_t, ticker_delay) == 432, "velum_theme_t.ticker_delay moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->ticker_delay) == 4, "velum_theme_t.ticker_delay changed width");
+_Static_assert(offsetof(velum_theme_t, ticker_speed) == 436, "velum_theme_t.ticker_speed moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->ticker_speed) == 4, "velum_theme_t.ticker_speed changed width");
+_Static_assert(offsetof(velum_theme_t, ticker_gap) == 440, "velum_theme_t.ticker_gap moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->ticker_gap) == 4, "velum_theme_t.ticker_gap changed width");
+_Static_assert(offsetof(velum_theme_t, scroll_over) == 444, "velum_theme_t.scroll_over moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->scroll_over) == 4, "velum_theme_t.scroll_over changed width");
+_Static_assert(offsetof(velum_theme_t, scroll_resist) == 448, "velum_theme_t.scroll_resist moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->scroll_resist) == 4, "velum_theme_t.scroll_resist changed width");
+_Static_assert(offsetof(velum_theme_t, scroll_over_delay) == 452, "velum_theme_t.scroll_over_delay moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->scroll_over_delay) == 4, "velum_theme_t.scroll_over_delay changed width");
+_Static_assert(offsetof(velum_theme_t, omega_scroll_band) == 456, "velum_theme_t.omega_scroll_band moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->omega_scroll_band) == 4, "velum_theme_t.omega_scroll_band changed width");
+_Static_assert(offsetof(velum_theme_t, zeta_scroll_band) == 460, "velum_theme_t.zeta_scroll_band moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->zeta_scroll_band) == 4, "velum_theme_t.zeta_scroll_band changed width");
+_Static_assert(offsetof(velum_theme_t, omega_toast) == 464, "velum_theme_t.omega_toast moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->omega_toast) == 4, "velum_theme_t.omega_toast changed width");
+_Static_assert(offsetof(velum_theme_t, zeta_toast) == 468, "velum_theme_t.zeta_toast moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->zeta_toast) == 4, "velum_theme_t.zeta_toast changed width");
+_Static_assert(offsetof(velum_theme_t, omega_modal) == 472, "velum_theme_t.omega_modal moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->omega_modal) == 4, "velum_theme_t.omega_modal changed width");
+_Static_assert(offsetof(velum_theme_t, zeta_modal) == 476, "velum_theme_t.zeta_modal moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->zeta_modal) == 4, "velum_theme_t.zeta_modal changed width");
+_Static_assert(offsetof(velum_theme_t, padtest_w) == 480, "velum_theme_t.padtest_w moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->padtest_w) == 4, "velum_theme_t.padtest_w changed width");
+_Static_assert(offsetof(velum_theme_t, padtest_h) == 484, "velum_theme_t.padtest_h moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->padtest_h) == 4, "velum_theme_t.padtest_h changed width");
+_Static_assert(offsetof(velum_theme_t, padtest_exit_hold) == 488, "velum_theme_t.padtest_exit_hold moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->padtest_exit_hold) == 4, "velum_theme_t.padtest_exit_hold changed width");
+_Static_assert(offsetof(velum_theme_t, info_modal_w) == 492, "velum_theme_t.info_modal_w moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->info_modal_w) == 4, "velum_theme_t.info_modal_w changed width");
+_Static_assert(offsetof(velum_theme_t, info_modal_max_h) == 496, "velum_theme_t.info_modal_max_h moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->info_modal_max_h) == 4, "velum_theme_t.info_modal_max_h changed width");
+_Static_assert(offsetof(velum_theme_t, section_h) == 500, "velum_theme_t.section_h moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->section_h) == 4, "velum_theme_t.section_h changed width");
+_Static_assert(offsetof(velum_theme_t, surface_bottom) == 504, "velum_theme_t.surface_bottom moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->surface_bottom) == 16, "velum_theme_t.surface_bottom changed width");
+_Static_assert(offsetof(velum_theme_t, text_on_accent) == 520, "velum_theme_t.text_on_accent moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->text_on_accent) == 16, "velum_theme_t.text_on_accent changed width");
+_Static_assert(offsetof(velum_theme_t, control_thumb) == 536, "velum_theme_t.control_thumb moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->control_thumb) == 16, "velum_theme_t.control_thumb changed width");
+_Static_assert(offsetof(velum_theme_t, panel_grain) == 552, "velum_theme_t.panel_grain moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->panel_grain) == 4, "velum_theme_t.panel_grain changed width");
+_Static_assert(offsetof(velum_theme_t, panel_vignette) == 556, "velum_theme_t.panel_vignette moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->panel_vignette) == 4, "velum_theme_t.panel_vignette changed width");
+_Static_assert(offsetof(velum_theme_t, panel_inner_border) == 560, "velum_theme_t.panel_inner_border moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->panel_inner_border) == 4, "velum_theme_t.panel_inner_border changed width");
+_Static_assert(offsetof(velum_theme_t, font_style) == 564, "velum_theme_t.font_style moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->font_style) == 4, "velum_theme_t.font_style changed width");
+_Static_assert(offsetof(velum_theme_t, flags) == 568, "velum_theme_t.flags moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->flags) == 4, "velum_theme_t.flags changed width");
+_Static_assert(offsetof(velum_theme_t, backdrop_blur) == 572, "velum_theme_t.backdrop_blur moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->backdrop_blur) == 4, "velum_theme_t.backdrop_blur changed width");
+_Static_assert(offsetof(velum_theme_t, rail_dim) == 576, "velum_theme_t.rail_dim moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->rail_dim) == 4, "velum_theme_t.rail_dim changed width");
+_Static_assert(offsetof(velum_theme_t, rail_tab_dim) == 580, "velum_theme_t.rail_tab_dim moved");
+_Static_assert(sizeof(((const velum_theme_t *)0)->rail_tab_dim) == 4, "velum_theme_t.rail_tab_dim changed width");
+
+_Static_assert(offsetof(velum_strings_t, struct_size) == 0, "velum_strings_t.struct_size moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->struct_size) == 4, "velum_strings_t.struct_size changed width");
+_Static_assert(offsetof(velum_strings_t, hint_select) == 8, "velum_strings_t.hint_select moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->hint_select) == 8, "velum_strings_t.hint_select changed width");
+_Static_assert(offsetof(velum_strings_t, hint_back) == 16, "velum_strings_t.hint_back moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->hint_back) == 8, "velum_strings_t.hint_back changed width");
+_Static_assert(offsetof(velum_strings_t, hint_reset) == 24, "velum_strings_t.hint_reset moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->hint_reset) == 8, "velum_strings_t.hint_reset changed width");
+_Static_assert(offsetof(velum_strings_t, hint_category) == 32, "velum_strings_t.hint_category moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->hint_category) == 8, "velum_strings_t.hint_category changed width");
+_Static_assert(offsetof(velum_strings_t, cancel) == 40, "velum_strings_t.cancel moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->cancel) == 8, "velum_strings_t.cancel changed width");
+_Static_assert(offsetof(velum_strings_t, confirm) == 48, "velum_strings_t.confirm moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->confirm) == 8, "velum_strings_t.confirm changed width");
+_Static_assert(offsetof(velum_strings_t, restart_badge) == 56, "velum_strings_t.restart_badge moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->restart_badge) == 8, "velum_strings_t.restart_badge changed width");
+_Static_assert(offsetof(velum_strings_t, settings_title) == 64, "velum_strings_t.settings_title moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->settings_title) == 8, "velum_strings_t.settings_title changed width");
+_Static_assert(offsetof(velum_strings_t, confirm_title) == 72, "velum_strings_t.confirm_title moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->confirm_title) == 8, "velum_strings_t.confirm_title changed width");
+_Static_assert(offsetof(velum_strings_t, reset_to_default) == 80, "velum_strings_t.reset_to_default moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->reset_to_default) == 8, "velum_strings_t.reset_to_default changed width");
+_Static_assert(offsetof(velum_strings_t, page_counter_format) == 88, "velum_strings_t.page_counter_format moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->page_counter_format) == 8, "velum_strings_t.page_counter_format changed width");
+_Static_assert(offsetof(velum_strings_t, hint_page) == 96, "velum_strings_t.hint_page moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->hint_page) == 8, "velum_strings_t.hint_page changed width");
+_Static_assert(offsetof(velum_strings_t, padtest_title) == 104, "velum_strings_t.padtest_title moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->padtest_title) == 8, "velum_strings_t.padtest_title changed width");
+_Static_assert(offsetof(velum_strings_t, padtest_close) == 112, "velum_strings_t.padtest_close moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->padtest_close) == 8, "velum_strings_t.padtest_close changed width");
+_Static_assert(offsetof(velum_strings_t, padtest_hold_exit) == 120, "velum_strings_t.padtest_hold_exit moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->padtest_hold_exit) == 8, "velum_strings_t.padtest_hold_exit changed width");
+_Static_assert(offsetof(velum_strings_t, padtest_hint) == 128, "velum_strings_t.padtest_hint moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->padtest_hint) == 8, "velum_strings_t.padtest_hint changed width");
+_Static_assert(offsetof(velum_strings_t, hint_detail) == 136, "velum_strings_t.hint_detail moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->hint_detail) == 8, "velum_strings_t.hint_detail changed width");
+_Static_assert(offsetof(velum_strings_t, hint_section) == 144, "velum_strings_t.hint_section moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->hint_section) == 8, "velum_strings_t.hint_section changed width");
+_Static_assert(offsetof(velum_strings_t, info_close) == 152, "velum_strings_t.info_close moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->info_close) == 8, "velum_strings_t.info_close changed width");
+_Static_assert(offsetof(velum_strings_t, info_scroll_hint) == 160, "velum_strings_t.info_scroll_hint moved");
+_Static_assert(sizeof(((const velum_strings_t *)0)->info_scroll_hint) == 8, "velum_strings_t.info_scroll_hint changed width");
+
+_Static_assert(offsetof(velum_config_t, struct_size) == 0, "velum_config_t.struct_size moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->struct_size) == 4, "velum_config_t.struct_size changed width");
+_Static_assert(offsetof(velum_config_t, backend) == 4, "velum_config_t.backend moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->backend) == 4, "velum_config_t.backend changed width");
+_Static_assert(offsetof(velum_config_t, layout_preset) == 8, "velum_config_t.layout_preset moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->layout_preset) == 4, "velum_config_t.layout_preset changed width");
+_Static_assert(offsetof(velum_config_t, theme_preset) == 12, "velum_config_t.theme_preset moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->theme_preset) == 4, "velum_config_t.theme_preset changed width");
+_Static_assert(offsetof(velum_config_t, custom_theme) == 16, "velum_config_t.custom_theme moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->custom_theme) == 8, "velum_config_t.custom_theme changed width");
+_Static_assert(offsetof(velum_config_t, user_scale) == 24, "velum_config_t.user_scale moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->user_scale) == 4, "velum_config_t.user_scale changed width");
+_Static_assert(offsetof(velum_config_t, locale) == 32, "velum_config_t.locale moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->locale) == 8, "velum_config_t.locale changed width");
+_Static_assert(offsetof(velum_config_t, strings) == 40, "velum_config_t.strings moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->strings) == 8, "velum_config_t.strings changed width");
+_Static_assert(offsetof(velum_config_t, on_action) == 48, "velum_config_t.on_action moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->on_action) == 8, "velum_config_t.on_action changed width");
+_Static_assert(offsetof(velum_config_t, on_sfx) == 56, "velum_config_t.on_sfx moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->on_sfx) == 8, "velum_config_t.on_sfx changed width");
+_Static_assert(offsetof(velum_config_t, on_closed) == 64, "velum_config_t.on_closed moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->on_closed) == 8, "velum_config_t.on_closed changed width");
+_Static_assert(offsetof(velum_config_t, on_change) == 72, "velum_config_t.on_change moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->on_change) == 8, "velum_config_t.on_change changed width");
+_Static_assert(offsetof(velum_config_t, user) == 80, "velum_config_t.user moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->user) == 8, "velum_config_t.user changed width");
+_Static_assert(offsetof(velum_config_t, be) == 88, "velum_config_t.be moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->be) == 64, "velum_config_t.be changed width");
+_Static_assert(offsetof(velum_config_t, font_path) == 152, "velum_config_t.font_path moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->font_path) == 8, "velum_config_t.font_path changed width");
+_Static_assert(offsetof(velum_config_t, on_log) == 160, "velum_config_t.on_log moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->on_log) == 8, "velum_config_t.on_log changed width");
+_Static_assert(offsetof(velum_config_t, on_open) == 168, "velum_config_t.on_open moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->on_open) == 8, "velum_config_t.on_open changed width");
+_Static_assert(offsetof(velum_config_t, disable_stick_nav) == 176, "velum_config_t.disable_stick_nav moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->disable_stick_nav) == 4, "velum_config_t.disable_stick_nav changed width");
+
+_Static_assert(offsetof(velum_frame_t, struct_size) == 0, "velum_frame_t.struct_size moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->struct_size) == 4, "velum_frame_t.struct_size changed width");
+_Static_assert(offsetof(velum_frame_t, width) == 4, "velum_frame_t.width moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->width) == 4, "velum_frame_t.width changed width");
+_Static_assert(offsetof(velum_frame_t, height) == 8, "velum_frame_t.height moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->height) == 4, "velum_frame_t.height changed width");
+_Static_assert(offsetof(velum_frame_t, dpi) == 12, "velum_frame_t.dpi moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->dpi) == 4, "velum_frame_t.dpi changed width");
+_Static_assert(offsetof(velum_frame_t, safe_insets) == 16, "velum_frame_t.safe_insets moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->safe_insets) == 16, "velum_frame_t.safe_insets changed width");
+_Static_assert(offsetof(velum_frame_t, pre_transform_deg) == 32, "velum_frame_t.pre_transform_deg moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->pre_transform_deg) == 4, "velum_frame_t.pre_transform_deg changed width");
+_Static_assert(offsetof(velum_frame_t, target_is_srgb) == 36, "velum_frame_t.target_is_srgb moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->target_is_srgb) == 4, "velum_frame_t.target_is_srgb changed width");
+_Static_assert(offsetof(velum_frame_t, backdrop_uv_rect) == 40, "velum_frame_t.backdrop_uv_rect moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->backdrop_uv_rect) == 16, "velum_frame_t.backdrop_uv_rect changed width");
+_Static_assert(offsetof(velum_frame_t, backdrop_revision) == 56, "velum_frame_t.backdrop_revision moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->backdrop_revision) == 4, "velum_frame_t.backdrop_revision changed width");
+_Static_assert(offsetof(velum_frame_t, be) == 64, "velum_frame_t.be moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->be) == 56, "velum_frame_t.be changed width");
+
+_Static_assert(offsetof(velum_api_t, struct_size) == 0, "velum_api_t.struct_size moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->struct_size) == 4, "velum_api_t.struct_size changed width");
+_Static_assert(offsetof(velum_api_t, api_version) == 4, "velum_api_t.api_version moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->api_version) == 4, "velum_api_t.api_version changed width");
+_Static_assert(offsetof(velum_api_t, create) == 8, "velum_api_t.create moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->create) == 8, "velum_api_t.create changed width");
+_Static_assert(offsetof(velum_api_t, destroy) == 16, "velum_api_t.destroy moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->destroy) == 8, "velum_api_t.destroy changed width");
+_Static_assert(offsetof(velum_api_t, set_schema) == 24, "velum_api_t.set_schema moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_schema) == 8, "velum_api_t.set_schema changed width");
+_Static_assert(offsetof(velum_api_t, submit_gamepad) == 32, "velum_api_t.submit_gamepad moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->submit_gamepad) == 8, "velum_api_t.submit_gamepad changed width");
+_Static_assert(offsetof(velum_api_t, submit_pointer) == 40, "velum_api_t.submit_pointer moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->submit_pointer) == 8, "velum_api_t.submit_pointer changed width");
+_Static_assert(offsetof(velum_api_t, open) == 48, "velum_api_t.open moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->open) == 8, "velum_api_t.open changed width");
+_Static_assert(offsetof(velum_api_t, request_close) == 56, "velum_api_t.request_close moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->request_close) == 8, "velum_api_t.request_close changed width");
+_Static_assert(offsetof(velum_api_t, lifecycle) == 64, "velum_api_t.lifecycle moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->lifecycle) == 8, "velum_api_t.lifecycle changed width");
+_Static_assert(offsetof(velum_api_t, is_capturing_input) == 72, "velum_api_t.is_capturing_input moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->is_capturing_input) == 8, "velum_api_t.is_capturing_input changed width");
+_Static_assert(offsetof(velum_api_t, want_frame) == 80, "velum_api_t.want_frame moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->want_frame) == 8, "velum_api_t.want_frame changed width");
+_Static_assert(offsetof(velum_api_t, render) == 88, "velum_api_t.render moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->render) == 8, "velum_api_t.render changed width");
+_Static_assert(offsetof(velum_api_t, set_value) == 96, "velum_api_t.set_value moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_value) == 8, "velum_api_t.set_value changed width");
+_Static_assert(offsetof(velum_api_t, get_value) == 104, "velum_api_t.get_value moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->get_value) == 8, "velum_api_t.get_value changed width");
+_Static_assert(offsetof(velum_api_t, is_modified) == 112, "velum_api_t.is_modified moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->is_modified) == 8, "velum_api_t.is_modified changed width");
+_Static_assert(offsetof(velum_api_t, needs_restart) == 120, "velum_api_t.needs_restart moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->needs_restart) == 8, "velum_api_t.needs_restart changed width");
+_Static_assert(offsetof(velum_api_t, post_toast) == 128, "velum_api_t.post_toast moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->post_toast) == 8, "velum_api_t.post_toast changed width");
+_Static_assert(offsetof(velum_api_t, set_theme) == 136, "velum_api_t.set_theme moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_theme) == 8, "velum_api_t.set_theme changed width");
+_Static_assert(offsetof(velum_api_t, theme_preset) == 144, "velum_api_t.theme_preset moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->theme_preset) == 8, "velum_api_t.theme_preset changed width");
+_Static_assert(offsetof(velum_api_t, set_gamepad_type) == 152, "velum_api_t.set_gamepad_type moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_gamepad_type) == 8, "velum_api_t.set_gamepad_type changed width");
+_Static_assert(offsetof(velum_api_t, set_strings) == 160, "velum_api_t.set_strings moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_strings) == 8, "velum_api_t.set_strings changed width");
+_Static_assert(offsetof(velum_api_t, open_gamepad_test) == 168, "velum_api_t.open_gamepad_test moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->open_gamepad_test) == 8, "velum_api_t.open_gamepad_test changed width");
+_Static_assert(offsetof(velum_api_t, set_gamepad_name) == 176, "velum_api_t.set_gamepad_name moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_gamepad_name) == 8, "velum_api_t.set_gamepad_name changed width");
+_Static_assert(offsetof(velum_api_t, set_on_change) == 184, "velum_api_t.set_on_change moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_on_change) == 8, "velum_api_t.set_on_change changed width");
+_Static_assert(offsetof(velum_api_t, set_page) == 192, "velum_api_t.set_page moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_page) == 8, "velum_api_t.set_page changed width");
+_Static_assert(offsetof(velum_api_t, set_item_state) == 200, "velum_api_t.set_item_state moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_item_state) == 8, "velum_api_t.set_item_state changed width");
+_Static_assert(offsetof(velum_api_t, open_info_modal) == 208, "velum_api_t.open_info_modal moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->open_info_modal) == 8, "velum_api_t.open_info_modal changed width");
+_Static_assert(offsetof(velum_api_t, post_toast_ex) == 216, "velum_api_t.post_toast_ex moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->post_toast_ex) == 8, "velum_api_t.post_toast_ex changed width");
+_Static_assert(offsetof(velum_api_t, set_toast_anchor) == 224, "velum_api_t.set_toast_anchor moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_toast_anchor) == 8, "velum_api_t.set_toast_anchor changed width");
+_Static_assert(offsetof(velum_api_t, set_rail_action) == 232, "velum_api_t.set_rail_action moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_rail_action) == 8, "velum_api_t.set_rail_action changed width");
+_Static_assert(offsetof(velum_api_t, set_layout_preset) == 240, "velum_api_t.set_layout_preset moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_layout_preset) == 8, "velum_api_t.set_layout_preset changed width");
+_Static_assert(offsetof(velum_api_t, set_user_scale) == 248, "velum_api_t.set_user_scale moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_user_scale) == 8, "velum_api_t.set_user_scale changed width");
+_Static_assert(offsetof(velum_api_t, set_locale) == 256, "velum_api_t.set_locale moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_locale) == 8, "velum_api_t.set_locale changed width");
+_Static_assert(offsetof(velum_api_t, open_page) == 264, "velum_api_t.open_page moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->open_page) == 8, "velum_api_t.open_page changed width");
+_Static_assert(offsetof(velum_api_t, open_confirm_modal) == 272, "velum_api_t.open_confirm_modal moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->open_confirm_modal) == 8, "velum_api_t.open_confirm_modal changed width");
+_Static_assert(offsetof(velum_api_t, set_item_hidden) == 280, "velum_api_t.set_item_hidden moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_item_hidden) == 8, "velum_api_t.set_item_hidden changed width");
+_Static_assert(offsetof(velum_api_t, reset_all_defaults) == 288, "velum_api_t.reset_all_defaults moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->reset_all_defaults) == 8, "velum_api_t.reset_all_defaults changed width");
+_Static_assert(offsetof(velum_api_t, for_each_value) == 296, "velum_api_t.for_each_value moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->for_each_value) == 8, "velum_api_t.for_each_value changed width");
+
+/* The tail may grow by appending; it may not shrink or be packed. */
+_Static_assert(sizeof(velum_color_t) >= 16, "velum_color_t is smaller than the v1 baseline");
+_Static_assert(sizeof(velum_value_t) >= 8, "velum_value_t is smaller than the v1 baseline");
+_Static_assert(sizeof(velum_action_btn_t) >= 48, "velum_action_btn_t is smaller than the v1 baseline");
+_Static_assert(sizeof(velum_item_t) >= 176, "velum_item_t is smaller than the v1 baseline");
+_Static_assert(sizeof(velum_page_t) >= 48, "velum_page_t is smaller than the v1 baseline");
+_Static_assert(sizeof(velum_schema_t) >= 40, "velum_schema_t is smaller than the v1 baseline");
+_Static_assert(sizeof(velum_rail_action_t) >= 48, "velum_rail_action_t is smaller than the v1 baseline");
+_Static_assert(sizeof(velum_gamepad_t) >= 32, "velum_gamepad_t is smaller than the v1 baseline");
+_Static_assert(sizeof(velum_pointer_t) >= 20, "velum_pointer_t is smaller than the v1 baseline");
+_Static_assert(sizeof(velum_theme_t) >= 584, "velum_theme_t is smaller than the v1 baseline");
+_Static_assert(sizeof(velum_strings_t) >= 168, "velum_strings_t is smaller than the v1 baseline");
+_Static_assert(sizeof(velum_config_t) >= 184, "velum_config_t is smaller than the v1 baseline");
+_Static_assert(sizeof(velum_frame_t) >= 120, "velum_frame_t is smaller than the v1 baseline");
+_Static_assert(sizeof(velum_api_t) >= 304, "velum_api_t is smaller than the v1 baseline");
+
+/* The nested backend unions, which `offsetof(velum_config_t, be)` alone would not cover. */
+_Static_assert(offsetof(velum_config_t, be.mtl) == 88, "velum_config_t.be.mtl moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->be.mtl) == 8, "velum_config_t.be.mtl changed width");
+_Static_assert(offsetof(velum_config_t, be.vk) == 88, "velum_config_t.be.vk moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->be.vk) == 64, "velum_config_t.be.vk changed width");
+_Static_assert(offsetof(velum_config_t, be.mtl.device) == 88, "velum_config_t.be.mtl.device moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->be.mtl.device) == 8, "velum_config_t.be.mtl.device changed width");
+_Static_assert(offsetof(velum_config_t, be.vk.instance) == 88, "velum_config_t.be.vk.instance moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->be.vk.instance) == 8, "velum_config_t.be.vk.instance changed width");
+_Static_assert(offsetof(velum_config_t, be.vk.physical_device) == 96, "velum_config_t.be.vk.physical_device moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->be.vk.physical_device) == 8, "velum_config_t.be.vk.physical_device changed width");
+_Static_assert(offsetof(velum_config_t, be.vk.device) == 104, "velum_config_t.be.vk.device moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->be.vk.device) == 8, "velum_config_t.be.vk.device changed width");
+_Static_assert(offsetof(velum_config_t, be.vk.queue) == 112, "velum_config_t.be.vk.queue moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->be.vk.queue) == 8, "velum_config_t.be.vk.queue changed width");
+_Static_assert(offsetof(velum_config_t, be.vk.queue_family) == 120, "velum_config_t.be.vk.queue_family moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->be.vk.queue_family) == 4, "velum_config_t.be.vk.queue_family changed width");
+_Static_assert(offsetof(velum_config_t, be.vk.get_instance_proc_addr) == 128, "velum_config_t.be.vk.get_instance_proc_addr moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->be.vk.get_instance_proc_addr) == 8, "velum_config_t.be.vk.get_instance_proc_addr changed width");
+_Static_assert(offsetof(velum_config_t, be.vk.get_device_proc_addr) == 136, "velum_config_t.be.vk.get_device_proc_addr moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->be.vk.get_device_proc_addr) == 8, "velum_config_t.be.vk.get_device_proc_addr changed width");
+_Static_assert(offsetof(velum_config_t, be.vk.has_dynamic_rendering) == 144, "velum_config_t.be.vk.has_dynamic_rendering moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->be.vk.has_dynamic_rendering) == 4, "velum_config_t.be.vk.has_dynamic_rendering changed width");
+_Static_assert(offsetof(velum_frame_t, be.mtl) == 64, "velum_frame_t.be.mtl moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->be.mtl) == 24, "velum_frame_t.be.mtl changed width");
+_Static_assert(offsetof(velum_frame_t, be.vk) == 64, "velum_frame_t.be.vk moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->be.vk) == 56, "velum_frame_t.be.vk changed width");
+_Static_assert(offsetof(velum_frame_t, be.mtl.cmd_buffer) == 64, "velum_frame_t.be.mtl.cmd_buffer moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->be.mtl.cmd_buffer) == 8, "velum_frame_t.be.mtl.cmd_buffer changed width");
+_Static_assert(offsetof(velum_frame_t, be.mtl.target_texture) == 72, "velum_frame_t.be.mtl.target_texture moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->be.mtl.target_texture) == 8, "velum_frame_t.be.mtl.target_texture changed width");
+_Static_assert(offsetof(velum_frame_t, be.mtl.backdrop_texture) == 80, "velum_frame_t.be.mtl.backdrop_texture moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->be.mtl.backdrop_texture) == 8, "velum_frame_t.be.mtl.backdrop_texture changed width");
+_Static_assert(offsetof(velum_frame_t, be.vk.cmd_buffer) == 64, "velum_frame_t.be.vk.cmd_buffer moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->be.vk.cmd_buffer) == 8, "velum_frame_t.be.vk.cmd_buffer changed width");
+_Static_assert(offsetof(velum_frame_t, be.vk.target_image) == 72, "velum_frame_t.be.vk.target_image moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->be.vk.target_image) == 8, "velum_frame_t.be.vk.target_image changed width");
+_Static_assert(offsetof(velum_frame_t, be.vk.target_view) == 80, "velum_frame_t.be.vk.target_view moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->be.vk.target_view) == 8, "velum_frame_t.be.vk.target_view changed width");
+_Static_assert(offsetof(velum_frame_t, be.vk.target_format) == 88, "velum_frame_t.be.vk.target_format moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->be.vk.target_format) == 4, "velum_frame_t.be.vk.target_format changed width");
+_Static_assert(offsetof(velum_frame_t, be.vk.target_current_layout) == 92, "velum_frame_t.be.vk.target_current_layout moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->be.vk.target_current_layout) == 4, "velum_frame_t.be.vk.target_current_layout changed width");
+_Static_assert(offsetof(velum_frame_t, be.vk.target_final_layout) == 96, "velum_frame_t.be.vk.target_final_layout moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->be.vk.target_final_layout) == 4, "velum_frame_t.be.vk.target_final_layout changed width");
+_Static_assert(offsetof(velum_frame_t, be.vk.backdrop_image) == 104, "velum_frame_t.be.vk.backdrop_image moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->be.vk.backdrop_image) == 8, "velum_frame_t.be.vk.backdrop_image changed width");
+_Static_assert(offsetof(velum_frame_t, be.vk.backdrop_view) == 112, "velum_frame_t.be.vk.backdrop_view moved");
+_Static_assert(sizeof(((const velum_frame_t *)0)->be.vk.backdrop_view) == 8, "velum_frame_t.be.vk.backdrop_view changed width");
+
+#else
+
+/* A 32-bit target (an armeabi-v7a APK is the realistic one) cannot share the table above:
+ * pointers are 4 bytes there. The guarantee that survives is ordering -- the fields are still
+ * the same fields in the same sequence -- plus the fixed-width layout at the head of each
+ * struct, which is where the fixed-size members live. */
+_Static_assert(offsetof(velum_color_t, r) < offsetof(velum_color_t, g), "velum_color_t: r must precede g");
+_Static_assert(offsetof(velum_color_t, g) < offsetof(velum_color_t, b), "velum_color_t: g must precede b");
+_Static_assert(offsetof(velum_color_t, b) < offsetof(velum_color_t, a), "velum_color_t: b must precede a");
+_Static_assert(offsetof(velum_value_t, i) < offsetof(velum_value_t, f), "velum_value_t: i must precede f");
+_Static_assert(offsetof(velum_action_btn_t, struct_size) == 0, "velum_action_btn_t.struct_size must stay first");
+_Static_assert(offsetof(velum_action_btn_t, struct_size) < offsetof(velum_action_btn_t, id), "velum_action_btn_t: struct_size must precede id");
+_Static_assert(offsetof(velum_action_btn_t, id) < offsetof(velum_action_btn_t, label), "velum_action_btn_t: id must precede label");
+_Static_assert(offsetof(velum_action_btn_t, label) < offsetof(velum_action_btn_t, disabled), "velum_action_btn_t: label must precede disabled");
+_Static_assert(offsetof(velum_action_btn_t, disabled) < offsetof(velum_action_btn_t, destructive), "velum_action_btn_t: disabled must precede destructive");
+_Static_assert(offsetof(velum_action_btn_t, destructive) < offsetof(velum_action_btn_t, confirm_title), "velum_action_btn_t: destructive must precede confirm_title");
+_Static_assert(offsetof(velum_action_btn_t, confirm_title) < offsetof(velum_action_btn_t, confirm_body), "velum_action_btn_t: confirm_title must precede confirm_body");
+_Static_assert(offsetof(velum_item_t, struct_size) == 0, "velum_item_t.struct_size must stay first");
+_Static_assert(offsetof(velum_item_t, struct_size) < offsetof(velum_item_t, id), "velum_item_t: struct_size must precede id");
+_Static_assert(offsetof(velum_item_t, id) < offsetof(velum_item_t, label), "velum_item_t: id must precede label");
+_Static_assert(offsetof(velum_item_t, label) < offsetof(velum_item_t, subtitle), "velum_item_t: label must precede subtitle");
+_Static_assert(offsetof(velum_item_t, subtitle) < offsetof(velum_item_t, right_badge), "velum_item_t: subtitle must precede right_badge");
+_Static_assert(offsetof(velum_item_t, right_badge) < offsetof(velum_item_t, kind), "velum_item_t: right_badge must precede kind");
+_Static_assert(offsetof(velum_item_t, kind) < offsetof(velum_item_t, apply_mode), "velum_item_t: kind must precede apply_mode");
+_Static_assert(offsetof(velum_item_t, apply_mode) < offsetof(velum_item_t, disabled), "velum_item_t: apply_mode must precede disabled");
+_Static_assert(offsetof(velum_item_t, disabled) < offsetof(velum_item_t, is_static), "velum_item_t: disabled must precede is_static");
+_Static_assert(offsetof(velum_item_t, is_static) < offsetof(velum_item_t, value), "velum_item_t: is_static must precede value");
+_Static_assert(offsetof(velum_item_t, value) < offsetof(velum_item_t, default_value), "velum_item_t: value must precede default_value");
+_Static_assert(offsetof(velum_item_t, default_value) < offsetof(velum_item_t, has_default), "velum_item_t: default_value must precede has_default");
+_Static_assert(offsetof(velum_item_t, has_default) < offsetof(velum_item_t, min_f), "velum_item_t: has_default must precede min_f");
+_Static_assert(offsetof(velum_item_t, min_f) < offsetof(velum_item_t, max_f), "velum_item_t: min_f must precede max_f");
+_Static_assert(offsetof(velum_item_t, max_f) < offsetof(velum_item_t, step_f), "velum_item_t: max_f must precede step_f");
+_Static_assert(offsetof(velum_item_t, step_f) < offsetof(velum_item_t, options), "velum_item_t: step_f must precede options");
+_Static_assert(offsetof(velum_item_t, options) < offsetof(velum_item_t, option_count), "velum_item_t: options must precede option_count");
+_Static_assert(offsetof(velum_item_t, option_count) < offsetof(velum_item_t, page_size), "velum_item_t: option_count must precede page_size");
+_Static_assert(offsetof(velum_item_t, page_size) < offsetof(velum_item_t, visible_if_id), "velum_item_t: page_size must precede visible_if_id");
+_Static_assert(offsetof(velum_item_t, visible_if_id) < offsetof(velum_item_t, visible_if_int), "velum_item_t: visible_if_id must precede visible_if_int");
+_Static_assert(offsetof(velum_item_t, visible_if_int) < offsetof(velum_item_t, confirm_title), "velum_item_t: visible_if_int must precede confirm_title");
+_Static_assert(offsetof(velum_item_t, confirm_title) < offsetof(velum_item_t, confirm_body), "velum_item_t: confirm_title must precede confirm_body");
+_Static_assert(offsetof(velum_item_t, confirm_body) < offsetof(velum_item_t, confirm_destructive), "velum_item_t: confirm_body must precede confirm_destructive");
+_Static_assert(offsetof(velum_item_t, confirm_destructive) < offsetof(velum_item_t, static_style), "velum_item_t: confirm_destructive must precede static_style");
+_Static_assert(offsetof(velum_item_t, static_style) < offsetof(velum_item_t, detail_text), "velum_item_t: static_style must precede detail_text");
+_Static_assert(offsetof(velum_item_t, detail_text) < offsetof(velum_item_t, actions), "velum_item_t: detail_text must precede actions");
+_Static_assert(offsetof(velum_item_t, actions) < offsetof(velum_item_t, action_count), "velum_item_t: actions must precede action_count");
+_Static_assert(offsetof(velum_item_t, action_count) < offsetof(velum_item_t, value_format), "velum_item_t: action_count must precede value_format");
+_Static_assert(offsetof(velum_page_t, struct_size) == 0, "velum_page_t.struct_size must stay first");
+_Static_assert(offsetof(velum_page_t, struct_size) < offsetof(velum_page_t, id), "velum_page_t: struct_size must precede id");
+_Static_assert(offsetof(velum_page_t, id) < offsetof(velum_page_t, title), "velum_page_t: id must precede title");
+_Static_assert(offsetof(velum_page_t, title) < offsetof(velum_page_t, glyph), "velum_page_t: title must precede glyph");
+_Static_assert(offsetof(velum_page_t, glyph) < offsetof(velum_page_t, items), "velum_page_t: glyph must precede items");
+_Static_assert(offsetof(velum_page_t, items) < offsetof(velum_page_t, item_count), "velum_page_t: items must precede item_count");
+_Static_assert(offsetof(velum_schema_t, struct_size) == 0, "velum_schema_t.struct_size must stay first");
+_Static_assert(offsetof(velum_schema_t, struct_size) < offsetof(velum_schema_t, game_title), "velum_schema_t: struct_size must precede game_title");
+_Static_assert(offsetof(velum_schema_t, game_title) < offsetof(velum_schema_t, subtitle), "velum_schema_t: game_title must precede subtitle");
+_Static_assert(offsetof(velum_schema_t, subtitle) < offsetof(velum_schema_t, pages), "velum_schema_t: subtitle must precede pages");
+_Static_assert(offsetof(velum_schema_t, pages) < offsetof(velum_schema_t, page_count), "velum_schema_t: pages must precede page_count");
+_Static_assert(offsetof(velum_rail_action_t, struct_size) == 0, "velum_rail_action_t.struct_size must stay first");
+_Static_assert(offsetof(velum_rail_action_t, struct_size) < offsetof(velum_rail_action_t, id), "velum_rail_action_t: struct_size must precede id");
+_Static_assert(offsetof(velum_rail_action_t, id) < offsetof(velum_rail_action_t, label), "velum_rail_action_t: id must precede label");
+_Static_assert(offsetof(velum_rail_action_t, label) < offsetof(velum_rail_action_t, confirm_title), "velum_rail_action_t: label must precede confirm_title");
+_Static_assert(offsetof(velum_rail_action_t, confirm_title) < offsetof(velum_rail_action_t, confirm_body), "velum_rail_action_t: confirm_title must precede confirm_body");
+_Static_assert(offsetof(velum_rail_action_t, confirm_body) < offsetof(velum_rail_action_t, destructive), "velum_rail_action_t: confirm_body must precede destructive");
+_Static_assert(offsetof(velum_rail_action_t, destructive) < offsetof(velum_rail_action_t, icon), "velum_rail_action_t: destructive must precede icon");
+_Static_assert(offsetof(velum_gamepad_t, struct_size) == 0, "velum_gamepad_t.struct_size must stay first");
+_Static_assert(offsetof(velum_gamepad_t, struct_size) < offsetof(velum_gamepad_t, buttons), "velum_gamepad_t: struct_size must precede buttons");
+_Static_assert(offsetof(velum_gamepad_t, buttons) < offsetof(velum_gamepad_t, lx), "velum_gamepad_t: buttons must precede lx");
+_Static_assert(offsetof(velum_gamepad_t, lx) < offsetof(velum_gamepad_t, ly), "velum_gamepad_t: lx must precede ly");
+_Static_assert(offsetof(velum_gamepad_t, ly) < offsetof(velum_gamepad_t, rx), "velum_gamepad_t: ly must precede rx");
+_Static_assert(offsetof(velum_gamepad_t, rx) < offsetof(velum_gamepad_t, ry), "velum_gamepad_t: rx must precede ry");
+_Static_assert(offsetof(velum_gamepad_t, ry) < offsetof(velum_gamepad_t, lt), "velum_gamepad_t: ry must precede lt");
+_Static_assert(offsetof(velum_gamepad_t, lt) < offsetof(velum_gamepad_t, rt), "velum_gamepad_t: lt must precede rt");
+_Static_assert(offsetof(velum_pointer_t, struct_size) == 0, "velum_pointer_t.struct_size must stay first");
+_Static_assert(offsetof(velum_pointer_t, struct_size) < offsetof(velum_pointer_t, kind), "velum_pointer_t: struct_size must precede kind");
+_Static_assert(offsetof(velum_pointer_t, kind) < offsetof(velum_pointer_t, x), "velum_pointer_t: kind must precede x");
+_Static_assert(offsetof(velum_pointer_t, x) < offsetof(velum_pointer_t, y), "velum_pointer_t: x must precede y");
+_Static_assert(offsetof(velum_pointer_t, y) < offsetof(velum_pointer_t, scroll_dy), "velum_pointer_t: y must precede scroll_dy");
+_Static_assert(offsetof(velum_theme_t, struct_size) == 0, "velum_theme_t.struct_size must stay first");
+_Static_assert(offsetof(velum_theme_t, struct_size) < offsetof(velum_theme_t, bg_dim), "velum_theme_t: struct_size must precede bg_dim");
+_Static_assert(offsetof(velum_theme_t, bg_dim) < offsetof(velum_theme_t, bg_vignette), "velum_theme_t: bg_dim must precede bg_vignette");
+_Static_assert(offsetof(velum_theme_t, bg_vignette) < offsetof(velum_theme_t, surface), "velum_theme_t: bg_vignette must precede surface");
+_Static_assert(offsetof(velum_theme_t, surface) < offsetof(velum_theme_t, surface_raised), "velum_theme_t: surface must precede surface_raised");
+_Static_assert(offsetof(velum_theme_t, surface_raised) < offsetof(velum_theme_t, surface_sunken), "velum_theme_t: surface_raised must precede surface_sunken");
+_Static_assert(offsetof(velum_theme_t, surface_sunken) < offsetof(velum_theme_t, hairline), "velum_theme_t: surface_sunken must precede hairline");
+_Static_assert(offsetof(velum_theme_t, hairline) < offsetof(velum_theme_t, hairline_strong), "velum_theme_t: hairline must precede hairline_strong");
+_Static_assert(offsetof(velum_theme_t, hairline_strong) < offsetof(velum_theme_t, text_primary), "velum_theme_t: hairline_strong must precede text_primary");
+_Static_assert(offsetof(velum_theme_t, text_primary) < offsetof(velum_theme_t, text_secondary), "velum_theme_t: text_primary must precede text_secondary");
+_Static_assert(offsetof(velum_theme_t, text_secondary) < offsetof(velum_theme_t, text_disabled), "velum_theme_t: text_secondary must precede text_disabled");
+_Static_assert(offsetof(velum_theme_t, text_disabled) < offsetof(velum_theme_t, accent), "velum_theme_t: text_disabled must precede accent");
+_Static_assert(offsetof(velum_theme_t, accent) < offsetof(velum_theme_t, accent_soft), "velum_theme_t: accent must precede accent_soft");
+_Static_assert(offsetof(velum_theme_t, accent_soft) < offsetof(velum_theme_t, warn), "velum_theme_t: accent_soft must precede warn");
+_Static_assert(offsetof(velum_theme_t, warn) < offsetof(velum_theme_t, danger), "velum_theme_t: warn must precede danger");
+_Static_assert(offsetof(velum_theme_t, danger) < offsetof(velum_theme_t, toast_bg), "velum_theme_t: danger must precede toast_bg");
+_Static_assert(offsetof(velum_theme_t, toast_bg) < offsetof(velum_theme_t, type_title), "velum_theme_t: toast_bg must precede type_title");
+_Static_assert(offsetof(velum_theme_t, type_title) < offsetof(velum_theme_t, type_body), "velum_theme_t: type_title must precede type_body");
+_Static_assert(offsetof(velum_theme_t, type_body) < offsetof(velum_theme_t, type_caption), "velum_theme_t: type_body must precede type_caption");
+_Static_assert(offsetof(velum_theme_t, type_caption) < offsetof(velum_theme_t, line_title), "velum_theme_t: type_caption must precede line_title");
+_Static_assert(offsetof(velum_theme_t, line_title) < offsetof(velum_theme_t, line_caption), "velum_theme_t: line_title must precede line_caption");
+_Static_assert(offsetof(velum_theme_t, line_caption) < offsetof(velum_theme_t, radius_panel), "velum_theme_t: line_caption must precede radius_panel");
+_Static_assert(offsetof(velum_theme_t, radius_panel) < offsetof(velum_theme_t, radius_row), "velum_theme_t: radius_panel must precede radius_row");
+_Static_assert(offsetof(velum_theme_t, radius_row) < offsetof(velum_theme_t, radius_modal), "velum_theme_t: radius_row must precede radius_modal");
+_Static_assert(offsetof(velum_theme_t, radius_modal) < offsetof(velum_theme_t, shadow_blur), "velum_theme_t: radius_modal must precede shadow_blur");
+_Static_assert(offsetof(velum_theme_t, shadow_blur) < offsetof(velum_theme_t, shadow_offset_y), "velum_theme_t: shadow_blur must precede shadow_offset_y");
+_Static_assert(offsetof(velum_theme_t, shadow_offset_y) < offsetof(velum_theme_t, shadow_alpha), "velum_theme_t: shadow_offset_y must precede shadow_alpha");
+_Static_assert(offsetof(velum_theme_t, shadow_alpha) < offsetof(velum_theme_t, glow_width), "velum_theme_t: shadow_alpha must precede glow_width");
+_Static_assert(offsetof(velum_theme_t, glow_width) < offsetof(velum_theme_t, pad_x), "velum_theme_t: glow_width must precede pad_x");
+_Static_assert(offsetof(velum_theme_t, pad_x) < offsetof(velum_theme_t, pad_y), "velum_theme_t: pad_x must precede pad_y");
+_Static_assert(offsetof(velum_theme_t, pad_y) < offsetof(velum_theme_t, row_height), "velum_theme_t: pad_y must precede row_height");
+_Static_assert(offsetof(velum_theme_t, row_height) < offsetof(velum_theme_t, row_gap), "velum_theme_t: row_height must precede row_gap");
+_Static_assert(offsetof(velum_theme_t, row_gap) < offsetof(velum_theme_t, rail_width), "velum_theme_t: row_gap must precede rail_width");
+_Static_assert(offsetof(velum_theme_t, rail_width) < offsetof(velum_theme_t, max_card_w), "velum_theme_t: rail_width must precede max_card_w");
+_Static_assert(offsetof(velum_theme_t, max_card_w) < offsetof(velum_theme_t, max_card_h), "velum_theme_t: max_card_w must precede max_card_h");
+_Static_assert(offsetof(velum_theme_t, max_card_h) < offsetof(velum_theme_t, drawer_w), "velum_theme_t: max_card_h must precede drawer_w");
+_Static_assert(offsetof(velum_theme_t, drawer_w) < offsetof(velum_theme_t, drawer_max_h), "velum_theme_t: drawer_w must precede drawer_max_h");
+_Static_assert(offsetof(velum_theme_t, drawer_max_h) < offsetof(velum_theme_t, rail_row_h), "velum_theme_t: drawer_max_h must precede rail_row_h");
+_Static_assert(offsetof(velum_theme_t, rail_row_h) < offsetof(velum_theme_t, card_side_w), "velum_theme_t: rail_row_h must precede card_side_w");
+_Static_assert(offsetof(velum_theme_t, card_side_w) < offsetof(velum_theme_t, card_side_row_h), "velum_theme_t: card_side_w must precede card_side_row_h");
+_Static_assert(offsetof(velum_theme_t, card_side_row_h) < offsetof(velum_theme_t, switch_h), "velum_theme_t: card_side_row_h must precede switch_h");
+_Static_assert(offsetof(velum_theme_t, switch_h) < offsetof(velum_theme_t, switch_aspect), "velum_theme_t: switch_h must precede switch_aspect");
+_Static_assert(offsetof(velum_theme_t, switch_aspect) < offsetof(velum_theme_t, segmented_h), "velum_theme_t: switch_aspect must precede segmented_h");
+_Static_assert(offsetof(velum_theme_t, segmented_h) < offsetof(velum_theme_t, slider_value_w), "velum_theme_t: segmented_h must precede slider_value_w");
+_Static_assert(offsetof(velum_theme_t, slider_value_w) < offsetof(velum_theme_t, slider_track_h), "velum_theme_t: slider_value_w must precede slider_track_h");
+_Static_assert(offsetof(velum_theme_t, slider_track_h) < offsetof(velum_theme_t, slider_knob), "velum_theme_t: slider_track_h must precede slider_knob");
+_Static_assert(offsetof(velum_theme_t, slider_knob) < offsetof(velum_theme_t, modal_w), "velum_theme_t: slider_knob must precede modal_w");
+_Static_assert(offsetof(velum_theme_t, modal_w) < offsetof(velum_theme_t, modal_h), "velum_theme_t: modal_w must precede modal_h");
+_Static_assert(offsetof(velum_theme_t, modal_h) < offsetof(velum_theme_t, overlay_w), "velum_theme_t: modal_h must precede overlay_w");
+_Static_assert(offsetof(velum_theme_t, overlay_w) < offsetof(velum_theme_t, overlay_row_h), "velum_theme_t: overlay_w must precede overlay_row_h");
+_Static_assert(offsetof(velum_theme_t, overlay_row_h) < offsetof(velum_theme_t, button_h), "velum_theme_t: overlay_row_h must precede button_h");
+_Static_assert(offsetof(velum_theme_t, button_h) < offsetof(velum_theme_t, button_gap), "velum_theme_t: button_h must precede button_gap");
+_Static_assert(offsetof(velum_theme_t, button_gap) < offsetof(velum_theme_t, focus_pad_x), "velum_theme_t: button_gap must precede focus_pad_x");
+_Static_assert(offsetof(velum_theme_t, focus_pad_x) < offsetof(velum_theme_t, focus_pad_y), "velum_theme_t: focus_pad_x must precede focus_pad_y");
+_Static_assert(offsetof(velum_theme_t, focus_pad_y) < offsetof(velum_theme_t, badge_pad_x), "velum_theme_t: focus_pad_y must precede badge_pad_x");
+_Static_assert(offsetof(velum_theme_t, badge_pad_x) < offsetof(velum_theme_t, omega_panel), "velum_theme_t: badge_pad_x must precede omega_panel");
+_Static_assert(offsetof(velum_theme_t, omega_panel) < offsetof(velum_theme_t, zeta_panel), "velum_theme_t: omega_panel must precede zeta_panel");
+_Static_assert(offsetof(velum_theme_t, zeta_panel) < offsetof(velum_theme_t, omega_focus), "velum_theme_t: zeta_panel must precede omega_focus");
+_Static_assert(offsetof(velum_theme_t, omega_focus) < offsetof(velum_theme_t, zeta_focus), "velum_theme_t: omega_focus must precede zeta_focus");
+_Static_assert(offsetof(velum_theme_t, zeta_focus) < offsetof(velum_theme_t, omega_scroll), "velum_theme_t: zeta_focus must precede omega_scroll");
+_Static_assert(offsetof(velum_theme_t, omega_scroll) < offsetof(velum_theme_t, zeta_scroll), "velum_theme_t: omega_scroll must precede zeta_scroll");
+_Static_assert(offsetof(velum_theme_t, zeta_scroll) < offsetof(velum_theme_t, omega_widget), "velum_theme_t: zeta_scroll must precede omega_widget");
+_Static_assert(offsetof(velum_theme_t, omega_widget) < offsetof(velum_theme_t, zeta_widget), "velum_theme_t: omega_widget must precede zeta_widget");
+_Static_assert(offsetof(velum_theme_t, zeta_widget) < offsetof(velum_theme_t, ticker_delay), "velum_theme_t: zeta_widget must precede ticker_delay");
+_Static_assert(offsetof(velum_theme_t, ticker_delay) < offsetof(velum_theme_t, ticker_speed), "velum_theme_t: ticker_delay must precede ticker_speed");
+_Static_assert(offsetof(velum_theme_t, ticker_speed) < offsetof(velum_theme_t, ticker_gap), "velum_theme_t: ticker_speed must precede ticker_gap");
+_Static_assert(offsetof(velum_theme_t, ticker_gap) < offsetof(velum_theme_t, scroll_over), "velum_theme_t: ticker_gap must precede scroll_over");
+_Static_assert(offsetof(velum_theme_t, scroll_over) < offsetof(velum_theme_t, scroll_resist), "velum_theme_t: scroll_over must precede scroll_resist");
+_Static_assert(offsetof(velum_theme_t, scroll_resist) < offsetof(velum_theme_t, scroll_over_delay), "velum_theme_t: scroll_resist must precede scroll_over_delay");
+_Static_assert(offsetof(velum_theme_t, scroll_over_delay) < offsetof(velum_theme_t, omega_scroll_band), "velum_theme_t: scroll_over_delay must precede omega_scroll_band");
+_Static_assert(offsetof(velum_theme_t, omega_scroll_band) < offsetof(velum_theme_t, zeta_scroll_band), "velum_theme_t: omega_scroll_band must precede zeta_scroll_band");
+_Static_assert(offsetof(velum_theme_t, zeta_scroll_band) < offsetof(velum_theme_t, omega_toast), "velum_theme_t: zeta_scroll_band must precede omega_toast");
+_Static_assert(offsetof(velum_theme_t, omega_toast) < offsetof(velum_theme_t, zeta_toast), "velum_theme_t: omega_toast must precede zeta_toast");
+_Static_assert(offsetof(velum_theme_t, zeta_toast) < offsetof(velum_theme_t, omega_modal), "velum_theme_t: zeta_toast must precede omega_modal");
+_Static_assert(offsetof(velum_theme_t, omega_modal) < offsetof(velum_theme_t, zeta_modal), "velum_theme_t: omega_modal must precede zeta_modal");
+_Static_assert(offsetof(velum_theme_t, zeta_modal) < offsetof(velum_theme_t, padtest_w), "velum_theme_t: zeta_modal must precede padtest_w");
+_Static_assert(offsetof(velum_theme_t, padtest_w) < offsetof(velum_theme_t, padtest_h), "velum_theme_t: padtest_w must precede padtest_h");
+_Static_assert(offsetof(velum_theme_t, padtest_h) < offsetof(velum_theme_t, padtest_exit_hold), "velum_theme_t: padtest_h must precede padtest_exit_hold");
+_Static_assert(offsetof(velum_theme_t, padtest_exit_hold) < offsetof(velum_theme_t, info_modal_w), "velum_theme_t: padtest_exit_hold must precede info_modal_w");
+_Static_assert(offsetof(velum_theme_t, info_modal_w) < offsetof(velum_theme_t, info_modal_max_h), "velum_theme_t: info_modal_w must precede info_modal_max_h");
+_Static_assert(offsetof(velum_theme_t, info_modal_max_h) < offsetof(velum_theme_t, section_h), "velum_theme_t: info_modal_max_h must precede section_h");
+_Static_assert(offsetof(velum_theme_t, section_h) < offsetof(velum_theme_t, surface_bottom), "velum_theme_t: section_h must precede surface_bottom");
+_Static_assert(offsetof(velum_theme_t, surface_bottom) < offsetof(velum_theme_t, text_on_accent), "velum_theme_t: surface_bottom must precede text_on_accent");
+_Static_assert(offsetof(velum_theme_t, text_on_accent) < offsetof(velum_theme_t, control_thumb), "velum_theme_t: text_on_accent must precede control_thumb");
+_Static_assert(offsetof(velum_theme_t, control_thumb) < offsetof(velum_theme_t, panel_grain), "velum_theme_t: control_thumb must precede panel_grain");
+_Static_assert(offsetof(velum_theme_t, panel_grain) < offsetof(velum_theme_t, panel_vignette), "velum_theme_t: panel_grain must precede panel_vignette");
+_Static_assert(offsetof(velum_theme_t, panel_vignette) < offsetof(velum_theme_t, panel_inner_border), "velum_theme_t: panel_vignette must precede panel_inner_border");
+_Static_assert(offsetof(velum_theme_t, panel_inner_border) < offsetof(velum_theme_t, font_style), "velum_theme_t: panel_inner_border must precede font_style");
+_Static_assert(offsetof(velum_theme_t, font_style) < offsetof(velum_theme_t, flags), "velum_theme_t: font_style must precede flags");
+_Static_assert(offsetof(velum_theme_t, flags) < offsetof(velum_theme_t, backdrop_blur), "velum_theme_t: flags must precede backdrop_blur");
+_Static_assert(offsetof(velum_theme_t, backdrop_blur) < offsetof(velum_theme_t, rail_dim), "velum_theme_t: backdrop_blur must precede rail_dim");
+_Static_assert(offsetof(velum_theme_t, rail_dim) < offsetof(velum_theme_t, rail_tab_dim), "velum_theme_t: rail_dim must precede rail_tab_dim");
+_Static_assert(offsetof(velum_strings_t, struct_size) == 0, "velum_strings_t.struct_size must stay first");
+_Static_assert(offsetof(velum_strings_t, struct_size) < offsetof(velum_strings_t, hint_select), "velum_strings_t: struct_size must precede hint_select");
+_Static_assert(offsetof(velum_strings_t, hint_select) < offsetof(velum_strings_t, hint_back), "velum_strings_t: hint_select must precede hint_back");
+_Static_assert(offsetof(velum_strings_t, hint_back) < offsetof(velum_strings_t, hint_reset), "velum_strings_t: hint_back must precede hint_reset");
+_Static_assert(offsetof(velum_strings_t, hint_reset) < offsetof(velum_strings_t, hint_category), "velum_strings_t: hint_reset must precede hint_category");
+_Static_assert(offsetof(velum_strings_t, hint_category) < offsetof(velum_strings_t, cancel), "velum_strings_t: hint_category must precede cancel");
+_Static_assert(offsetof(velum_strings_t, cancel) < offsetof(velum_strings_t, confirm), "velum_strings_t: cancel must precede confirm");
+_Static_assert(offsetof(velum_strings_t, confirm) < offsetof(velum_strings_t, restart_badge), "velum_strings_t: confirm must precede restart_badge");
+_Static_assert(offsetof(velum_strings_t, restart_badge) < offsetof(velum_strings_t, settings_title), "velum_strings_t: restart_badge must precede settings_title");
+_Static_assert(offsetof(velum_strings_t, settings_title) < offsetof(velum_strings_t, confirm_title), "velum_strings_t: settings_title must precede confirm_title");
+_Static_assert(offsetof(velum_strings_t, confirm_title) < offsetof(velum_strings_t, reset_to_default), "velum_strings_t: confirm_title must precede reset_to_default");
+_Static_assert(offsetof(velum_strings_t, reset_to_default) < offsetof(velum_strings_t, page_counter_format), "velum_strings_t: reset_to_default must precede page_counter_format");
+_Static_assert(offsetof(velum_strings_t, page_counter_format) < offsetof(velum_strings_t, hint_page), "velum_strings_t: page_counter_format must precede hint_page");
+_Static_assert(offsetof(velum_strings_t, hint_page) < offsetof(velum_strings_t, padtest_title), "velum_strings_t: hint_page must precede padtest_title");
+_Static_assert(offsetof(velum_strings_t, padtest_title) < offsetof(velum_strings_t, padtest_close), "velum_strings_t: padtest_title must precede padtest_close");
+_Static_assert(offsetof(velum_strings_t, padtest_close) < offsetof(velum_strings_t, padtest_hold_exit), "velum_strings_t: padtest_close must precede padtest_hold_exit");
+_Static_assert(offsetof(velum_strings_t, padtest_hold_exit) < offsetof(velum_strings_t, padtest_hint), "velum_strings_t: padtest_hold_exit must precede padtest_hint");
+_Static_assert(offsetof(velum_strings_t, padtest_hint) < offsetof(velum_strings_t, hint_detail), "velum_strings_t: padtest_hint must precede hint_detail");
+_Static_assert(offsetof(velum_strings_t, hint_detail) < offsetof(velum_strings_t, hint_section), "velum_strings_t: hint_detail must precede hint_section");
+_Static_assert(offsetof(velum_strings_t, hint_section) < offsetof(velum_strings_t, info_close), "velum_strings_t: hint_section must precede info_close");
+_Static_assert(offsetof(velum_strings_t, info_close) < offsetof(velum_strings_t, info_scroll_hint), "velum_strings_t: info_close must precede info_scroll_hint");
+_Static_assert(offsetof(velum_config_t, struct_size) == 0, "velum_config_t.struct_size must stay first");
+_Static_assert(offsetof(velum_config_t, struct_size) < offsetof(velum_config_t, backend), "velum_config_t: struct_size must precede backend");
+_Static_assert(offsetof(velum_config_t, backend) < offsetof(velum_config_t, layout_preset), "velum_config_t: backend must precede layout_preset");
+_Static_assert(offsetof(velum_config_t, layout_preset) < offsetof(velum_config_t, theme_preset), "velum_config_t: layout_preset must precede theme_preset");
+_Static_assert(offsetof(velum_config_t, theme_preset) < offsetof(velum_config_t, custom_theme), "velum_config_t: theme_preset must precede custom_theme");
+_Static_assert(offsetof(velum_config_t, custom_theme) < offsetof(velum_config_t, user_scale), "velum_config_t: custom_theme must precede user_scale");
+_Static_assert(offsetof(velum_config_t, user_scale) < offsetof(velum_config_t, locale), "velum_config_t: user_scale must precede locale");
+_Static_assert(offsetof(velum_config_t, locale) < offsetof(velum_config_t, strings), "velum_config_t: locale must precede strings");
+_Static_assert(offsetof(velum_config_t, strings) < offsetof(velum_config_t, on_action), "velum_config_t: strings must precede on_action");
+_Static_assert(offsetof(velum_config_t, on_action) < offsetof(velum_config_t, on_sfx), "velum_config_t: on_action must precede on_sfx");
+_Static_assert(offsetof(velum_config_t, on_sfx) < offsetof(velum_config_t, on_closed), "velum_config_t: on_sfx must precede on_closed");
+_Static_assert(offsetof(velum_config_t, on_closed) < offsetof(velum_config_t, on_change), "velum_config_t: on_closed must precede on_change");
+_Static_assert(offsetof(velum_config_t, on_change) < offsetof(velum_config_t, user), "velum_config_t: on_change must precede user");
+_Static_assert(offsetof(velum_config_t, user) < offsetof(velum_config_t, be), "velum_config_t: user must precede be");
+_Static_assert(offsetof(velum_config_t, be) < offsetof(velum_config_t, font_path), "velum_config_t: be must precede font_path");
+_Static_assert(offsetof(velum_config_t, font_path) < offsetof(velum_config_t, on_log), "velum_config_t: font_path must precede on_log");
+_Static_assert(offsetof(velum_config_t, on_log) < offsetof(velum_config_t, on_open), "velum_config_t: on_log must precede on_open");
+_Static_assert(offsetof(velum_config_t, on_open) < offsetof(velum_config_t, disable_stick_nav), "velum_config_t: on_open must precede disable_stick_nav");
+_Static_assert(offsetof(velum_frame_t, struct_size) == 0, "velum_frame_t.struct_size must stay first");
+_Static_assert(offsetof(velum_frame_t, struct_size) < offsetof(velum_frame_t, width), "velum_frame_t: struct_size must precede width");
+_Static_assert(offsetof(velum_frame_t, width) < offsetof(velum_frame_t, height), "velum_frame_t: width must precede height");
+_Static_assert(offsetof(velum_frame_t, height) < offsetof(velum_frame_t, dpi), "velum_frame_t: height must precede dpi");
+_Static_assert(offsetof(velum_frame_t, dpi) < offsetof(velum_frame_t, safe_insets), "velum_frame_t: dpi must precede safe_insets");
+_Static_assert(offsetof(velum_frame_t, safe_insets) < offsetof(velum_frame_t, pre_transform_deg), "velum_frame_t: safe_insets must precede pre_transform_deg");
+_Static_assert(offsetof(velum_frame_t, pre_transform_deg) < offsetof(velum_frame_t, target_is_srgb), "velum_frame_t: pre_transform_deg must precede target_is_srgb");
+_Static_assert(offsetof(velum_frame_t, target_is_srgb) < offsetof(velum_frame_t, backdrop_uv_rect), "velum_frame_t: target_is_srgb must precede backdrop_uv_rect");
+_Static_assert(offsetof(velum_frame_t, backdrop_uv_rect) < offsetof(velum_frame_t, backdrop_revision), "velum_frame_t: backdrop_uv_rect must precede backdrop_revision");
+_Static_assert(offsetof(velum_frame_t, backdrop_revision) < offsetof(velum_frame_t, be), "velum_frame_t: backdrop_revision must precede be");
+_Static_assert(offsetof(velum_api_t, struct_size) == 0, "velum_api_t.struct_size must stay first");
+_Static_assert(offsetof(velum_api_t, struct_size) < offsetof(velum_api_t, api_version), "velum_api_t: struct_size must precede api_version");
+_Static_assert(offsetof(velum_api_t, api_version) < offsetof(velum_api_t, create), "velum_api_t: api_version must precede create");
+_Static_assert(offsetof(velum_api_t, create) < offsetof(velum_api_t, destroy), "velum_api_t: create must precede destroy");
+_Static_assert(offsetof(velum_api_t, destroy) < offsetof(velum_api_t, set_schema), "velum_api_t: destroy must precede set_schema");
+_Static_assert(offsetof(velum_api_t, set_schema) < offsetof(velum_api_t, submit_gamepad), "velum_api_t: set_schema must precede submit_gamepad");
+_Static_assert(offsetof(velum_api_t, submit_gamepad) < offsetof(velum_api_t, submit_pointer), "velum_api_t: submit_gamepad must precede submit_pointer");
+_Static_assert(offsetof(velum_api_t, submit_pointer) < offsetof(velum_api_t, open), "velum_api_t: submit_pointer must precede open");
+_Static_assert(offsetof(velum_api_t, open) < offsetof(velum_api_t, request_close), "velum_api_t: open must precede request_close");
+_Static_assert(offsetof(velum_api_t, request_close) < offsetof(velum_api_t, lifecycle), "velum_api_t: request_close must precede lifecycle");
+_Static_assert(offsetof(velum_api_t, lifecycle) < offsetof(velum_api_t, is_capturing_input), "velum_api_t: lifecycle must precede is_capturing_input");
+_Static_assert(offsetof(velum_api_t, is_capturing_input) < offsetof(velum_api_t, want_frame), "velum_api_t: is_capturing_input must precede want_frame");
+_Static_assert(offsetof(velum_api_t, want_frame) < offsetof(velum_api_t, render), "velum_api_t: want_frame must precede render");
+_Static_assert(offsetof(velum_api_t, render) < offsetof(velum_api_t, set_value), "velum_api_t: render must precede set_value");
+_Static_assert(offsetof(velum_api_t, set_value) < offsetof(velum_api_t, get_value), "velum_api_t: set_value must precede get_value");
+_Static_assert(offsetof(velum_api_t, get_value) < offsetof(velum_api_t, is_modified), "velum_api_t: get_value must precede is_modified");
+_Static_assert(offsetof(velum_api_t, is_modified) < offsetof(velum_api_t, needs_restart), "velum_api_t: is_modified must precede needs_restart");
+_Static_assert(offsetof(velum_api_t, needs_restart) < offsetof(velum_api_t, post_toast), "velum_api_t: needs_restart must precede post_toast");
+_Static_assert(offsetof(velum_api_t, post_toast) < offsetof(velum_api_t, set_theme), "velum_api_t: post_toast must precede set_theme");
+_Static_assert(offsetof(velum_api_t, set_theme) < offsetof(velum_api_t, theme_preset), "velum_api_t: set_theme must precede theme_preset");
+_Static_assert(offsetof(velum_api_t, theme_preset) < offsetof(velum_api_t, set_gamepad_type), "velum_api_t: theme_preset must precede set_gamepad_type");
+_Static_assert(offsetof(velum_api_t, set_gamepad_type) < offsetof(velum_api_t, set_strings), "velum_api_t: set_gamepad_type must precede set_strings");
+_Static_assert(offsetof(velum_api_t, set_strings) < offsetof(velum_api_t, open_gamepad_test), "velum_api_t: set_strings must precede open_gamepad_test");
+_Static_assert(offsetof(velum_api_t, open_gamepad_test) < offsetof(velum_api_t, set_gamepad_name), "velum_api_t: open_gamepad_test must precede set_gamepad_name");
+_Static_assert(offsetof(velum_api_t, set_gamepad_name) < offsetof(velum_api_t, set_on_change), "velum_api_t: set_gamepad_name must precede set_on_change");
+_Static_assert(offsetof(velum_api_t, set_on_change) < offsetof(velum_api_t, set_page), "velum_api_t: set_on_change must precede set_page");
+_Static_assert(offsetof(velum_api_t, set_page) < offsetof(velum_api_t, set_item_state), "velum_api_t: set_page must precede set_item_state");
+_Static_assert(offsetof(velum_api_t, set_item_state) < offsetof(velum_api_t, open_info_modal), "velum_api_t: set_item_state must precede open_info_modal");
+_Static_assert(offsetof(velum_api_t, open_info_modal) < offsetof(velum_api_t, post_toast_ex), "velum_api_t: open_info_modal must precede post_toast_ex");
+_Static_assert(offsetof(velum_api_t, post_toast_ex) < offsetof(velum_api_t, set_toast_anchor), "velum_api_t: post_toast_ex must precede set_toast_anchor");
+_Static_assert(offsetof(velum_api_t, set_toast_anchor) < offsetof(velum_api_t, set_rail_action), "velum_api_t: set_toast_anchor must precede set_rail_action");
+_Static_assert(offsetof(velum_api_t, set_rail_action) < offsetof(velum_api_t, set_layout_preset), "velum_api_t: set_rail_action must precede set_layout_preset");
+_Static_assert(offsetof(velum_api_t, set_layout_preset) < offsetof(velum_api_t, set_user_scale), "velum_api_t: set_layout_preset must precede set_user_scale");
+_Static_assert(offsetof(velum_api_t, set_user_scale) < offsetof(velum_api_t, set_locale), "velum_api_t: set_user_scale must precede set_locale");
+_Static_assert(offsetof(velum_api_t, set_locale) < offsetof(velum_api_t, open_page), "velum_api_t: set_locale must precede open_page");
+_Static_assert(offsetof(velum_api_t, open_page) < offsetof(velum_api_t, open_confirm_modal), "velum_api_t: open_page must precede open_confirm_modal");
+_Static_assert(offsetof(velum_api_t, open_confirm_modal) < offsetof(velum_api_t, set_item_hidden), "velum_api_t: open_confirm_modal must precede set_item_hidden");
+_Static_assert(offsetof(velum_api_t, set_item_hidden) < offsetof(velum_api_t, reset_all_defaults), "velum_api_t: set_item_hidden must precede reset_all_defaults");
+_Static_assert(offsetof(velum_api_t, reset_all_defaults) < offsetof(velum_api_t, for_each_value), "velum_api_t: reset_all_defaults must precede for_each_value");
+
+#endif
 
 /* ------------------------------------------------------------------------------------------ */
 /* The Vulkan backend must refuse an incomplete host cleanly, not crash on the way out.
@@ -795,16 +1683,32 @@ static void test_vk_attach_guards(void) {
 }
 
 /* The built artifact's name differs by platform; both tests below load the real library, so
- * they share one spelling of it. */
+ * they share one spelling of it. Under MSVC the DLL lives in the build_windows.py output directory,
+ * not in build/ next to the test binary. */
+#ifndef VELUM_TEST_SHLIB
 #if defined(__APPLE__)
 #define VELUM_TEST_SHLIB "build/libvelum.dylib"
 #elif defined(_WIN32)
-#define VELUM_TEST_SHLIB "build/velum.dll"
+#define VELUM_TEST_SHLIB "build/windows/velum.dll"
 #else
 #define VELUM_TEST_SHLIB "build/libvelum.so"
 #endif
+#endif
 
 static void test_dlopen(void) {
+#if defined(_WIN32)
+    HMODULE h = LoadLibraryA(VELUM_TEST_SHLIB);
+    if (!h) {
+        fprintf(stderr, "note: dlopen check skipped (%s, error %lu)\n",
+                VELUM_TEST_SHLIB, (unsigned long)GetLastError());
+        return;
+    }
+    typedef const velum_api_t *(*get_api_fn)(uint32_t);
+    FARPROC raw = GetProcAddress(h, "velum_get_api");
+    CHECK(raw != NULL, "velum_get_api must be exported");
+    get_api_fn get = NULL;
+    if (raw) memcpy(&get, &raw, sizeof get);
+#else
     void *h = dlopen(VELUM_TEST_SHLIB, RTLD_NOW | RTLD_LOCAL);
     if (!h) {
         fprintf(stderr, "note: dlopen check skipped (%s)\n", dlerror());
@@ -813,6 +1717,7 @@ static void test_dlopen(void) {
     typedef const velum_api_t *(*get_api_fn)(uint32_t);
     get_api_fn get = (get_api_fn)dlsym(h, "velum_get_api");
     CHECK(get != NULL, "velum_get_api must be exported");
+#endif
     if (get) {
         const velum_api_t *api = get(VELUM_API_VERSION);
         CHECK(api != NULL, "the exported table must answer the current version");
@@ -829,7 +1734,11 @@ static void test_dlopen(void) {
         }
         CHECK(get(VELUM_API_VERSION + 7) == NULL, "an unknown version must return NULL");
     }
+#if defined(_WIN32)
+    FreeLibrary(h);
+#else
     dlclose(h);
+#endif
 }
 
 /* set_page replaces one page in place: other pages keep their values and restart baselines, the
@@ -2195,6 +3104,309 @@ static void for_each_value_test(void) {
     API()->destroy(c);
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* Re-entering the library from a callback.
+ *
+ * velum.h documents that a callback may call back in: replace the schema, replace a page, patch a
+ * row, post a toast, open a surface, close the menu -- everything except destroy(). Each of those
+ * lands while the library is still iterating over the data it is about to free, so each one is a
+ * plausible use-after-free that a host following the documented contract would hit on its own
+ * machine rather than here. This block is the contract's other half: the paths a host is told it
+ * may take, executed with the sanitizer watching.
+ *
+ * The cases are deliberately separate contexts. Sharing one would make a failure in an early case
+ * look like a failure in a later one. */
+
+static const velum_item_t k_re_items_a[] = {
+    VELUM_SWITCH("a.s", "A switch", 0),
+    VELUM_ROW("a.go", "A row"),
+};
+
+static const velum_page_t k_re_pages_a[] = {
+    VELUM_PAGE("a", "Page A", "A", k_re_items_a, 2),
+};
+
+static const velum_schema_t k_re_schema_a =
+    VELUM_SCHEMA("Reenter", "a", k_re_pages_a, 1);
+
+/* Pushed from on_open: a schema with entirely different ids, so a value written against the new
+ * one can only be found if the replacement really took effect. */
+static const velum_item_t k_re_items_b[] = {
+    VELUM_SWITCH("b.s", "B switch", 0),
+};
+
+static const velum_page_t k_re_pages_b[] = {
+    VELUM_PAGE("b", "Page B", "B", k_re_items_b, 1),
+};
+
+static const velum_schema_t k_re_schema_b =
+    VELUM_SCHEMA("Replaced", "b", k_re_pages_b, 1);
+
+/* Committed with set_page from on_change: same page id, different items, so the old slice is
+ * released while the change that fired the callback is still unwinding. */
+static const velum_item_t k_re_items_p[] = {
+    VELUM_SWITCH("p.s", "P switch", 0),
+    VELUM_ROW("p.r", "P row"),
+};
+
+static const velum_page_t k_re_page_p = VELUM_PAGE("a", "Page A", "A", k_re_items_p, 2);
+
+typedef struct reenter_state_t {
+    velum_context_t *ctx;
+    int open_n, chg_n, act_n, closed_n;
+    int swap_schema_on_open;    /* on_open:      set_schema(B) + set_value + toast */
+    int swap_page_on_change;    /* on_change:    set_page + set_item_hidden + set_item_state + toast */
+    int swap_schema_on_change;  /* on_change:    set_schema(B) + request_close */
+    int info_on_action;         /* on_action:    open_info_modal */
+    int swap_schema_on_action;  /* on_action:    set_schema(B) + request_close */
+    int reopen_on_close;        /* on_closed:    set_schema(B) + open, once */
+    int value_written;
+} reenter_state_t;
+
+static void reenter_open_cb(void *user) {
+    reenter_state_t *st = (reenter_state_t *)user;
+    ++st->open_n;
+    if (!st->swap_schema_on_open || !st->ctx) return;
+    API()->set_schema(st->ctx, &k_re_schema_b);
+    set_i(st->ctx, "b.s", 1);
+    API()->post_toast_ex(st->ctx, "pushed from on_open", VELUM_TOAST_ICON_INFO, 4000);
+    st->value_written = 1;
+}
+
+static void reenter_change_cb(void *user, const char *id, velum_value_t value) {
+    reenter_state_t *st = (reenter_state_t *)user;
+    (void)id;
+    (void)value;
+    ++st->chg_n;
+    if (!st->ctx) return;
+    if (st->swap_page_on_change) {
+        /* The page slice this item lives in is released here, mid-report. */
+        API()->set_page(st->ctx, "a", &k_re_page_p);
+        API()->set_item_hidden(st->ctx, "p.r", 1);
+        API()->set_item_state(st->ctx, "p.s", 1, "patched");
+        API()->post_toast_ex(st->ctx, "patched from on_change", VELUM_TOAST_ICON_SUCCESS, 4000);
+    } else if (st->swap_schema_on_change) {
+        API()->set_schema(st->ctx, &k_re_schema_b);
+        API()->request_close(st->ctx, g_now);
+    }
+}
+
+static void reenter_action_cb(void *user, const char *id) {
+    reenter_state_t *st = (reenter_state_t *)user;
+    (void)id;
+    ++st->act_n;
+    if (!st->ctx) return;
+    if (st->info_on_action) {
+        API()->open_info_modal(st->ctx, "Detail", "A long body the host pushed from on_action.",
+                               g_now);
+    } else if (st->swap_schema_on_action) {
+        API()->set_schema(st->ctx, &k_re_schema_b);
+        API()->request_close(st->ctx, g_now);
+    }
+}
+
+static void reenter_closed_cb(void *user) {
+    reenter_state_t *st = (reenter_state_t *)user;
+    ++st->closed_n;
+    if (!st->reopen_on_close || !st->ctx || st->closed_n > 1) return;
+    API()->set_schema(st->ctx, &k_re_schema_b);
+    API()->open(st->ctx, g_now);
+}
+
+static velum_context_t *reenter_ctx(reenter_state_t *st) {
+    memset(st, 0, sizeof *st);
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+    cfg.on_open = reenter_open_cb;
+    cfg.on_change = reenter_change_cb;
+    cfg.on_action = reenter_action_cb;
+    cfg.on_closed = reenter_closed_cb;
+    cfg.user = st;
+    velum_context_t *c = API()->create(&cfg);
+    if (c) {
+        API()->set_schema(c, &k_re_schema_a);
+        st->ctx = c;
+    }
+    return c;
+}
+
+/* on_open may hand over a whole new schema and write into it. The open setup has already
+ * finished, so nothing the callback does is overwritten. */
+static void reenter_on_open_test(void) {
+    reenter_state_t st;
+    velum_context_t *c = reenter_ctx(&st);
+    CHECK(c != NULL, "create with a re-entrant on_open");
+    if (!c) return;
+    st.swap_schema_on_open = 1;
+
+    API()->open(c, g_now);
+    CHECK(st.open_n == 1, "on_open must fire once, got %d", st.open_n);
+    CHECK(st.value_written == 1, "the callback must have reached its writes");
+
+    velum_value_t v;
+    memset(&v, 0, sizeof v);
+    CHECK(API()->get_value(c, "b.s", &v) && v.i == 1,
+          "the value written into the replaced schema must survive the open");
+    memset(&v, 0, sizeof v);
+    CHECK(API()->get_value(c, "a.s", &v) == 0,
+          "an item from the old schema must be gone, not shadowed");
+    CHECK(c->toast_q.count >= 1, "the toast posted from on_open must be queued, got %u",
+          (unsigned)c->toast_q.count);
+    CHECK(c->page_count == 1 && c->items[0].id && strcmp(c->items[0].id, "b.s") == 0,
+          "the catalog must be the replacement, not a merge");
+
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+    CHECK(c->cmd_n > 0, "the replaced schema must still lay out");
+    render_null(c, 2400, 1080);
+    API()->destroy(c);
+}
+
+/* on_change may replace the page its own item lives in, hide a row, patch another and post a
+ * toast. This is the case with the real hazard: the slice the reporting item points into is
+ * released before the report returns. */
+static void reenter_on_change_page_test(void) {
+    reenter_state_t st;
+    velum_context_t *c = reenter_ctx(&st);
+    CHECK(c != NULL, "create with a re-entrant on_change");
+    if (!c) return;
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    st.swap_page_on_change = 1;
+
+    focus_id(c, "a.s");
+    pad(c, VELUM_BTN_RIGHT);   /* toggles the switch; the callback swaps the page under it */
+    pad(c, 0);
+
+    CHECK(st.chg_n == 1, "the change must report once, got %d", st.chg_n);
+    CHECK(c->item_total == 2, "the replacement page must have landed, item_total=%u",
+          (unsigned)c->item_total);
+    const velum_item_t *ps = velum_find_item(c, "p.s", NULL, NULL);
+    const velum_item_t *pr = velum_find_item(c, "p.r", NULL, NULL);
+    CHECK(ps != NULL && ps->disabled == 1,
+          "set_item_state from the callback must have patched the new row");
+    CHECK(ps && ps->right_badge && strcmp(ps->right_badge, "patched") == 0,
+          "and its badge, got %s", (ps && ps->right_badge) ? ps->right_badge : "(null)");
+    CHECK(pr == NULL || velum_item_visible(c, pr) == 0,
+          "set_item_hidden from the callback must have hidden the row");
+    CHECK(c->toast_q.count >= 1, "the toast posted from on_change must be queued");
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN,
+          "the menu must still be open after a re-entrant page swap");
+
+    /* The frame after the swap is where a stale pointer would be read. */
+    advance_ms(c, 200);
+    render_null(c, 1920, 1080);
+    CHECK(c->cmd_n > 0, "the replaced page must still lay out");
+    CHECK(c->item >= 0, "focus must land somewhere in the replacement");
+    API()->destroy(c);
+}
+
+/* on_change may also replace the entire catalog and ask to close: the input step that fired it
+ * is still unwinding when the menu starts leaving. */
+static void reenter_on_change_schema_test(void) {
+    reenter_state_t st;
+    velum_context_t *c = reenter_ctx(&st);
+    CHECK(c != NULL, "create for the schema-swap change case");
+    if (!c) return;
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    st.swap_schema_on_change = 1;
+
+    focus_id(c, "a.s");
+    pad(c, VELUM_BTN_RIGHT);
+    pad(c, 0);
+
+    CHECK(st.chg_n == 1, "the change must report once, got %d", st.chg_n);
+    CHECK(API()->lifecycle(c) != VELUM_STATE_OPEN,
+          "request_close from the callback must have started the close");
+    advance_ms(c, 1200);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSED,
+          "the menu must finish closing after a re-entrant close, got %d",
+          (int)API()->lifecycle(c));
+    CHECK(c->page_count == 1 && c->items[0].id && strcmp(c->items[0].id, "b.s") == 0,
+          "the replacement catalog must be what closed");
+    API()->destroy(c);
+}
+
+/* on_action may push the read-only info modal, and may also swap the schema and close. */
+static void reenter_on_action_test(void) {
+    reenter_state_t st;
+    velum_context_t *c = reenter_ctx(&st);
+    CHECK(c != NULL, "create with a re-entrant on_action");
+    if (!c) return;
+
+    /* A verb the host owns, with no schema row: confirming it reports through on_action. */
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    st.info_on_action = 1;
+    API()->open_confirm_modal(c, "buy", "Buy", "Spend 500?", 0, g_now);
+    CHECK(c->overlay == VELUM_OVERLAY_CONFIRM, "the host confirmation must be up");
+    pad(c, VELUM_BTN_A);
+    pad(c, 0);
+    CHECK(st.act_n == 1, "on_action must fire once, got %d", st.act_n);
+    CHECK(c->overlay == VELUM_OVERLAY_INFO,
+          "open_info_modal from on_action must leave the info surface up, got %d", c->overlay);
+    advance_ms(c, 300);
+    render_null(c, 1920, 1080);
+    CHECK(c->cmd_n > 0, "the info modal pushed from on_action must lay out");
+
+    /* Dismiss it, then let a second action replace the catalog and close the menu. */
+    pad(c, VELUM_BTN_B);
+    pad(c, 0);
+    advance_ms(c, 400);
+    st.info_on_action = 0;
+    st.swap_schema_on_action = 1;
+
+    API()->open_confirm_modal(c, "wipe", "Wipe", "Everything goes.", 0, g_now);
+    pad(c, VELUM_BTN_A);
+    pad(c, 0);
+    CHECK(st.act_n == 2, "the second action must report, got %d", st.act_n);
+    advance_ms(c, 1200);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSED,
+          "the menu must close after the re-entrant close from on_action, got %d",
+          (int)API()->lifecycle(c));
+    API()->destroy(c);
+}
+
+/* on_closed may reopen the menu: the host that immediately reopens after a "restart required"
+ * prompt is a real case, and the close path has just finished tearing its surfaces down. */
+static void reenter_on_closed_test(void) {
+    reenter_state_t st;
+    velum_context_t *c = reenter_ctx(&st);
+    CHECK(c != NULL, "create with a re-entrant on_closed");
+    if (!c) return;
+    st.reopen_on_close = 1;
+
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    API()->request_close(c, g_now);
+    advance_ms(c, 1200);
+
+    CHECK(st.closed_n >= 1, "on_closed must have fired, got %d", st.closed_n);
+    CHECK(API()->lifecycle(c) != VELUM_STATE_CLOSED,
+          "a reopen from on_closed must leave the menu opening, not closed, got %d",
+          (int)API()->lifecycle(c));
+    CHECK(c->page_count == 1 && c->items[0].id && strcmp(c->items[0].id, "b.s") == 0,
+          "the schema pushed from on_closed must be the live one");
+
+    advance_ms(c, 800);
+    render_null(c, 1920, 1080);
+    CHECK(c->cmd_n > 0, "the reopened menu must lay out");
+    CHECK(API()->lifecycle(c) == VELUM_STATE_OPEN,
+          "and settle open, got %d", (int)API()->lifecycle(c));
+    API()->destroy(c);
+}
+
+static void test_callback_reentrancy(void) {
+    reenter_on_open_test();
+    reenter_on_change_page_test();
+    reenter_on_change_schema_test();
+    reenter_on_action_test();
+    reenter_on_closed_test();
+}
 void run_suite_schema_abi(void) {
     test_schema_lifecycle_cleanup();
     test_language_switch_keeps_values();
@@ -2224,6 +3436,7 @@ void run_suite_schema_abi(void) {
     hidden_survives_set_page_test();
     reset_all_defaults_test();
     for_each_value_test();
+    test_callback_reentrancy();
     test_vk_attach_guards();
     test_dlopen();
 }

@@ -1372,13 +1372,15 @@ static void test_slider_value_format(void) {
     EXPECT_FMT(55.0f, 5.0f, "%99.1f", "55");
     EXPECT_FMT(55.0f, 5.0f, "%.9f", "55");
 
-    /* A non-finite value must not reach printf at all. */
+    /* A non-finite value must not reach printf at all. The NaN is computed from a volatile at
+     * runtime: MSVC rejects a constant 0/0 as C2124. */
     velum_item_t nan_it;
     char o[64];
+    volatile float vzero = 0.0f;
     memset(&nan_it, 0, sizeof nan_it);
     nan_it.struct_size = (uint32_t)sizeof nan_it;
     nan_it.kind = VELUM_ITEM_SLIDER;
-    nan_it.value.f = (float)(0.0 / 0.0);
+    nan_it.value.f = vzero / vzero;
     nan_it.step_f = 1.0f;
     velum_format_slider_value(&nan_it, o, sizeof o);
     CHECK(strcmp(o, "0") == 0, "a NaN read-out must print 0, got \"%s\"", o);

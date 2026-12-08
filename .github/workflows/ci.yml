@@ -179,7 +179,10 @@ jobs:
 
       - name: C++17 wrapper (compile and run, ASan + UBSan)
         run: |
-          c++ -std=c++17 -Wall -Wextra -Werror -fno-exceptions -fno-rtti \
+          # The schema macros leave every member they do not name at zero on purpose; GCC's C++
+          # -Wextra warns about that, while clang and MSVC do not.
+          c++ -std=c++17 -Wall -Wextra -Werror -Wno-missing-field-initializers \
+              -fno-exceptions -fno-rtti \
               -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all \
               -Iinclude -Iextras extras/velum_hpp_smoke.cpp -o /tmp/velum_hpp_smoke -ldl
           /tmp/velum_hpp_smoke build/libvelum.so

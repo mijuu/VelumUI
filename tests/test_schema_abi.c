@@ -2871,10 +2871,12 @@ static void layout_user_scale_test(void) {
     render_null(c, 1920, 1080);
     CHECK(c->ui_scale > before_scale, "user_scale must raise the layout scale, got %.2f -> %.2f",
           (double)before_scale, (double)c->ui_scale);
-    /* Non-finite and <= 0 are the documented "back to 1.0", not a degenerate layout. */
+    /* Non-finite and <= 0 are the documented "back to 1.0", not a degenerate layout. The NaN
+     * comes from a volatile so MSVC does not reject it as a constant 0/0 (C2124). */
+    volatile float vzero = 0.0f;
     API()->set_user_scale(c, -2.0f);
     CHECK(c->cfg.user_scale == 0.0f, "a negative scale must fall back to the default");
-    API()->set_user_scale(c, (float)(0.0 / 0.0));
+    API()->set_user_scale(c, vzero / vzero);
     CHECK(c->cfg.user_scale == 0.0f, "a NaN scale must fall back to the default");
     API()->destroy(c);
 }

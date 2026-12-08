@@ -1,7 +1,7 @@
 // Compile-and-run check for extras/velum.hpp. Not part of the C library or its Makefile targets:
 // nothing here is built by `make`, only by CI (and by hand when the wrapper changes).
 //
-//   c++ -std=c++17 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -Iinclude -Iextras \
+//   c++ -std=c++17 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -Iinclude -Iextras
 //       extras/velum_hpp_smoke.cpp -o /tmp/velum_hpp_smoke
 //   /tmp/velum_hpp_smoke build/libvelum.dylib        (build/libvelum.so on Linux)
 //

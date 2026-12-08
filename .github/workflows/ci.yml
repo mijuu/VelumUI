@@ -1,12 +1,23 @@
 name: CI
 
-# Two platforms, because they exercise different halves of the library: macOS owns the Metal
-# backend, the CoreText rasterizer and the snapshot renderer, and Linux owns the pkg-config path
-# and the FreeType-free build. A change that only compiles on one of them is not finished.
+# Four platforms, because each one proves a different half of the library and a change that only
+# compiles on one of them is not finished:
+#
+#   macOS   the Metal backend, the CoreText rasterizer and the snapshot renderer
+#   Linux   the FreeType path, pkg-config, and the real Khronos headers for the Vulkan ABI lock
+#   Android the first host this library was written for, cross-compiled with the NDK
+#   Windows the MSVC C11 build, which is the strictest compiler of the four
 #
 # The suite is deliberately cheap: no GPU is required anywhere. The logic tests run on the null
 # backend, the Metal example is compiled and run but tolerated when a runner has no device, and the
 # Vulkan example is a compile check precisely because it needs no SDK.
+#
+# Two audits run on the Linux, Android and Windows builds and are worth knowing about before editing
+# them:
+#   * the library must export exactly one symbol, `velum_get_api`, so nothing internal leaks
+#     through the `-fvisibility=hidden` boundary;
+#   * nothing may link `libvulkan`, `libstdc++` or `libc++`, because the Vulkan backend resolves
+#     every entry point through the host and the library is pure C.
 
 on:
   push:
@@ -23,8 +34,45 @@ jobs:
       - name: Build and test
         run: make -j4 && make test
 
+      # The sanitizer build compiles the same sources again with instrumentation, so a bug that
+      # only shows as a stray read does not have to wait for a player to report it.
+      - name: Sanitizers (ASan + UBSan)
+        run: make test-asan
+
+      # A host compiles this header with its own flags, not ours. `-pedantic-errors` with no
+      # `-D_GNU_SOURCE` is the strictest thing a real host does, and it is the configuration that
+      # breaks first when a system call is reached without a feature-test macro.
+      - name: Strict C11 header check (no _GNU_SOURCE)
+        run: |
+          cat > /tmp/velum_strict_hdr.c <<'EOF'
+          #define VELUM_ENABLE_LOADER
+          #include "velum_helpers.h"
+          static const int k_anchor = 0;
+          int main(void) {
+              velum_library_t lib;
+              char err[256];
+              if (velum_load_beside(&k_anchor, NULL, &lib, err, sizeof err))
+                  velum_unload_library(&lib);
+              return velum_load_library("nowhere", &lib) ? 1 : 0;
+          }
+          EOF
+          cc -std=c11 -Wall -Wextra -Werror -Wpedantic -pedantic-errors -Iinclude \
+             /tmp/velum_strict_hdr.c -o /tmp/velum_strict_hdr
+          /tmp/velum_strict_hdr
+
       - name: pkg-config descriptor
-        run: make pkgconfig && cat build/velum.pc
+        run: |
+          make pkgconfig
+          cat build/velum.pc
+          grep -q "^Version: $(cat VERSION)" build/velum.pc
+
+      # One exported symbol is the whole public surface. A second one means something internal lost
+      # its `static` or its hidden visibility, and a host could start depending on it.
+      - name: Symbol export audit
+        run: |
+          nm -gU build/libvelum.dylib
+          test "$(nm -gU build/libvelum.dylib | grep -c '_velum_get_api')" -eq 1
+          test "$(nm -gU build/libvelum.dylib | wc -l | tr -d ' ')" -eq 1
 
       - name: Example — null backend (run)
         run: |
@@ -49,8 +97,13 @@ jobs:
               extras/velum_hpp_smoke.cpp -o /tmp/velum_hpp_smoke
           /tmp/velum_hpp_smoke build/libvelum.dylib
 
+      # The SDK tree is what an adopter actually receives, so the licence the FreeType static link
+      # obliges has to be inside the archive, not merely in the repository.
       - name: Release tree
-        run: python3 tools/package_release.py --out build/dist --archive tar.gz
+        run: |
+          python3 tools/package_release.py --out build/dist --archive tar.gz
+          tar -tzf build/dist/velum-*.tar.gz | grep -q THIRD_PARTY_NOTICES.md
+          tar -tzf build/dist/velum-*.tar.gz | grep -q include/velum_helpers.h
 
   linux:
     name: Linux (Vulkan, optional FreeType)
@@ -63,18 +116,58 @@ jobs:
       - name: Build and test without FreeType
         run: make -j4 VELUM_NO_FREETYPE=1 && make test && make pkgconfig
 
-      - name: Install FreeType, glslang and spirv-tools
+      # libvulkan-dev is here only for its headers: tools/check_vk_abi.py compiles our hand-written
+      # structs against Khronos' and diffs every offset. The library itself never links it.
+      - name: Install FreeType, Vulkan headers, glslang and spirv-tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y libfreetype-dev pkg-config glslang-tools spirv-tools
+          sudo apt-get install -y libfreetype-dev libvulkan-dev pkg-config glslang-tools spirv-tools
 
       - name: Build and test with FreeType
         run: make clean && make -j4 && make test && make pkgconfig
+
+      # The Vulkan backend carries its own struct declarations because it may never include
+      # vulkan.h. A silent offset drift would corrupt every command recorded into the host's
+      # command buffer, and it would fail on a driver rather than in a test.
+      - name: Vulkan ABI lock
+        run: make check-vk-abi
+
+      - name: Sanitizers (ASan + UBSan)
+        run: make test-asan
+
+      - name: Strict C11 header check (no _GNU_SOURCE)
+        run: |
+          cat > /tmp/velum_strict_hdr.c <<'EOF'
+          #define VELUM_ENABLE_LOADER
+          #include "velum_helpers.h"
+          static const int k_anchor = 0;
+          int main(void) {
+              velum_library_t lib;
+              char err[256];
+              if (velum_load_beside(&k_anchor, NULL, &lib, err, sizeof err))
+                  velum_unload_library(&lib);
+              return velum_load_library("nowhere", &lib) ? 1 : 0;
+          }
+          EOF
+          cc -std=c11 -Wall -Wextra -Werror -Wpedantic -pedantic-errors -Iinclude \
+             /tmp/velum_strict_hdr.c -o /tmp/velum_strict_hdr -ldl
+          /tmp/velum_strict_hdr
 
       # The embedded SPIR-V must match the shaders in src/vk/shaders/. The check needs both tools,
       # which is why it lives here and not on the macOS job.
       - name: Shaders are up to date
         run: make check-shaders
+
+      # `readelf -d` is the dependency audit: a NEEDED entry for libvulkan would defeat AdrenoTools
+      # and Turnip, and a C++ runtime entry would mean the "pure C" claim is false.
+      - name: Dependency and symbol export audit
+        run: |
+          readelf -d build/libvelum.so | grep NEEDED
+          if readelf -d build/libvelum.so | grep -Eq 'NEEDED.*(libvulkan|libstdc\+\+|libc\+\+)'; then
+            echo "forbidden dependency in libvelum.so"; exit 1
+          fi
+          nm -D --defined-only -g build/libvelum.so
+          test "$(nm -D --defined-only -g build/libvelum.so | grep -c 'velum_get_api$')" -eq 1
 
       - name: Example — null backend (run)
         run: |
@@ -84,11 +177,108 @@ jobs:
       - name: Example — Vulkan adapter (compile check)
         run: cc -std=c11 -Wall -Wextra -Werror -Iinclude -c examples/minimal_vk.c -o /tmp/minimal_vk.o
 
-      - name: C++17 wrapper (compile and run)
+      - name: C++17 wrapper (compile and run, ASan + UBSan)
         run: |
-          c++ -std=c++17 -Wall -Wextra -Werror -fno-exceptions -fno-rtti -Iinclude -Iextras \
-              extras/velum_hpp_smoke.cpp -o /tmp/velum_hpp_smoke -ldl
+          c++ -std=c++17 -Wall -Wextra -Werror -fno-exceptions -fno-rtti \
+              -fsanitize=address,undefined -fno-omit-frame-pointer -fno-sanitize-recover=all \
+              -Iinclude -Iextras extras/velum_hpp_smoke.cpp -o /tmp/velum_hpp_smoke -ldl
           /tmp/velum_hpp_smoke build/libvelum.so
 
       - name: Release tree
-        run: python3 tools/package_release.py --out build/dist --archive tar.gz
+        run: |
+          python3 tools/package_release.py --out build/dist --archive tar.gz
+          tar -tzf build/dist/velum-*.tar.gz | grep -q THIRD_PARTY_NOTICES.md
+          tar -tzf build/dist/velum-*.tar.gz | grep -q include/velum_helpers.h
+
+  android:
+    name: Android arm64 (NDK)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # The hosted runner ships several NDKs side by side; take the newest and say so, rather than
+      # silently depending on whichever one happens to be first on PATH.
+      - name: Resolve the NDK
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then
+            echo "no NDK on this runner"; exit 1
+          fi
+          echo "NDK=$NDK" >> "$GITHUB_ENV"
+          echo "using $NDK"
+
+      - name: Cross-compile libvelum.so
+        run: python3 tools/build_android.py --abi arm64-v8a --ndk "$NDK"
+
+      # The same two audits as Linux, with the NDK's own binutils: the host ones cannot read an
+      # aarch64 ELF reliably. A NEEDED entry for libvulkan here would break every AdrenoTools host,
+      # which is the entire reason this backend resolves its entry points itself.
+      - name: Dependency and symbol export audit
+        run: |
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SO=build/android/arm64-v8a/libvelum.so
+          "$BIN/llvm-readelf" -d "$SO" | grep NEEDED
+          if "$BIN/llvm-readelf" -d "$SO" | grep -Eq 'NEEDED.*(libvulkan|libstdc\+\+|libc\+\+)'; then
+            echo "forbidden dependency in $SO"; exit 1
+          fi
+          "$BIN/llvm-nm" -D --defined-only --extern-only "$SO"
+          test "$("$BIN/llvm-nm" -D --defined-only --extern-only "$SO" | grep -c 'velum_get_api$')" -eq 1
+
+      - name: Release tree
+        run: |
+          python3 tools/package_release.py --platform android --build-dir build/android/arm64-v8a \
+            --out build/dist --archive tar.gz
+          tar -tzf build/dist/velum-*.tar.gz | grep -q THIRD_PARTY_NOTICES.md
+          tar -tzf build/dist/velum-*.tar.gz | grep -q 'lib/libvelum.so'
+
+  windows:
+    name: Windows x64 (MSVC)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Build, then run the logic suite
+        run: python tools/build_windows.py --tests
+
+      # MSVC's C11 mode is the strictest compiler in this matrix: /W4 /WX catches the implicit
+      # conversions and unused parameters that clang lets through.
+      - name: Example — null backend (compile and run)
+        run: |
+          cl /nologo /std:c11 /W4 /WX /utf-8 /D_CRT_SECURE_NO_WARNINGS /Iinclude `
+             examples/minimal_null.c /Fe:build\windows\minimal_null.exe
+          build\windows\minimal_null.exe build\windows\velum.dll
+
+      # /std:c++20, not /std:c++17: the schema macros are designated initializers and MSVC rejects
+      # them before C++20 (C7555). A C++17 host on MSVC therefore cannot use the macro DSL; a plain
+      # struct literal still works there, which is what a C host does everywhere anyway.
+      - name: C++ wrapper (compile and run)
+        run: |
+          cl /nologo /std:c++20 /W4 /WX /utf-8 /EHs-c- /D_HAS_EXCEPTIONS=0 /GR- `
+             /D_CRT_SECURE_NO_WARNINGS /Iinclude /Iextras `
+             extras/velum_hpp_smoke.cpp /Fe:build\windows\hpp_smoke.exe
+          build\windows\hpp_smoke.exe build\windows\velum.dll
+
+      # dumpbin replaces nm/readelf here. `number of functions` covers the export table as a whole,
+      # so one exported entry point is both assertions at once.
+      - name: Dependency and symbol export audit
+        shell: pwsh
+        run: |
+          $deps = dumpbin /DEPENDENTS build\windows\velum.dll | Out-String
+          $deps
+          if ($deps -match 'vulkan-1\.dll') { Write-Error 'velum.dll links the Vulkan loader'; exit 1 }
+          $exps = dumpbin /EXPORTS build\windows\velum.dll | Out-String
+          $exps
+          if (-not ($exps -match 'velum_get_api')) { Write-Error 'velum_get_api is not exported'; exit 1 }
+          if (-not ($exps -match '\b1\s+number of functions\b')) {
+            Write-Error 'expected exactly 1 exported function'; exit 1
+          }
+
+      - name: Release tree
+        run: |
+          python tools/package_release.py --platform windows --build-dir build/windows `
+            --out build/dist --archive zip
+          python -c "import glob,zipfile,sys; z=zipfile.ZipFile(glob.glob('build/dist/velum-*.zip')[0]); n=z.namelist(); ok=any(x.endswith('THIRD_PARTY_NOTICES.md') for x in n) and any(x.endswith('lib/velum.dll') or x.endswith('lib/velum.lib') for x in n); sys.exit(0 if ok else 1)"

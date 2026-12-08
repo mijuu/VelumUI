@@ -501,7 +501,14 @@ static inline int velum_load_beside(const void *anchor, const char *filename,
             return 0;
         }
         (void)snprintf(dir, sizeof dir, "%s", buf);
-#elif defined(__linux__) || defined(__ANDROID__)
+#elif defined(__ANDROID__) ||                                                        \
+    (defined(__linux__) && (defined(_GNU_SOURCE) || defined(_DEFAULT_SOURCE) ||      \
+                            (defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200112L) || \
+                            (defined(_XOPEN_SOURCE) && _XOPEN_SOURCE >= 500)))
+        /* bionic always declares readlink; glibc only declares it once a feature-test macro asks
+         * for POSIX 2001, so a host compiling with plain `-std=c11` (no _DEFAULT_SOURCE, no
+         * _GNU_SOURCE) must not reach this line or the header stops compiling on Linux. That
+         * build still gets the whole anchor form, so only the NULL-anchor shortcut is missing. */
         ssize_t got = readlink("/proc/self/exe", dir, sizeof dir - 1);
         if (got <= 0) {
             velum_loader_note_(err, err_cap, "readlink(/proc/self/exe) failed");

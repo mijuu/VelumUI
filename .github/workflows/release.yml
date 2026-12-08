@@ -1,0 +1,299 @@
+name: Release
+
+# A tag is the only thing that produces a downloadable SDK. Adopters get release assets -- one
+# archive per platform, with headers, libraries, docs, licence and notices inside -- rather than a
+# source tree they have to build themselves.
+#
+# The two cross builds matter most: Android and Windows have no system font API, so their SDK is
+# only useful if libvelum.so / velum.dll carries a rasterizer. FreeType is therefore built
+# statically here (no package manager inside these artifacts) and linked into the library, which is
+# also why THIRD_PARTY_NOTICES.md has to travel with those two archives.
+#
+# Trigger a dry run with `workflow_dispatch`; nothing is published unless a v* tag was pushed.
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to build (defaults to the VERSION file)'
+        required: false
+
+permissions:
+  contents: write
+
+env:
+  FREETYPE_VERSION: 'VER-2-14-3'
+  FREETYPE_URL: 'https://github.com/freetype/freetype/archive/refs/tags/VER-2-14-3.tar.gz'
+
+jobs:
+  check-version:
+    name: Resolve and check the version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      # One source of truth: the VERSION file. A tag that disagrees with it would ship an archive
+      # named after one version and a velum.pc claiming another, so it fails here instead.
+      - name: Read VERSION and compare with the tag
+        id: v
+        run: |
+          set -euo pipefail
+          VER="$(cat VERSION | tr -d '[:space:]')"
+          if [ -z "$VER" ]; then echo "VERSION is empty"; exit 1; fi
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VER="${{ github.event.inputs.version }}"
+            echo "overriding VERSION with the dispatch input: $VER"
+          elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            if [ "v${VER}" != "${GITHUB_REF_NAME}" ]; then
+              echo "tag ${GITHUB_REF_NAME} does not match VERSION ${VER}"
+              echo "bump VERSION (and the tag) so they agree"
+              exit 1
+            fi
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "building $VER"
+
+  macos:
+    name: macOS SDK
+    needs: check-version
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and test
+        run: make -j4 && make test && make test-asan
+
+      - name: Symbol export audit
+        run: |
+          nm -gU build/libvelum.dylib
+          test "$(nm -gU build/libvelum.dylib | wc -l | tr -d ' ')" -eq 1
+
+      # macOS uses the CoreText rasterizer, which is part of the OS, so this dylib needs nothing
+      # beside it. package_release.py refuses it if any install name points outside the OS.
+      - name: Stage the SDK tree
+        run: |
+          python3 tools/package_release.py --platform macos \
+            --version "${{ needs.check-version.outputs.version }}" \
+            --out dist --archive tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-macos
+          path: dist/velum-*.tar.gz
+          if-no-files-found: error
+
+  linux:
+    name: Linux SDK
+    needs: check-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install FreeType and Vulkan headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libfreetype-dev libvulkan-dev pkg-config
+
+      - name: Build and test
+        run: make clean && make -j4 && make test && make test-asan && make pkgconfig
+
+      - name: Vulkan ABI lock
+        run: python3 tools/check_vk_abi.py --vulkan-include /usr/include
+
+      - name: Dependency and symbol export audit
+        run: |
+          readelf -d build/libvelum.so | grep NEEDED
+          if readelf -d build/libvelum.so | grep -Eq 'NEEDED.*(libvulkan|libstdc\+\+|libc\+\+)'; then
+            echo "forbidden dependency in libvelum.so"; exit 1
+          fi
+          test "$(nm -D --defined-only -g build/libvelum.so | grep -c 'velum_get_api$')" -eq 1
+
+      - name: Stage the SDK tree
+        run: |
+          python3 tools/package_release.py --platform linux \
+            --version "${{ needs.check-version.outputs.version }}" \
+            --out dist --archive tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-linux
+          path: dist/velum-*.tar.gz
+          if-no-files-found: error
+
+  android:
+    name: Android arm64 SDK
+    needs: check-version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve the NDK
+        run: |
+          NDK="${ANDROID_NDK_LATEST_HOME:-${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}}"
+          if [ -z "$NDK" ] || [ ! -d "$NDK" ]; then echo "no NDK on this runner"; exit 1; fi
+          echo "NDK=$NDK" >> "$GITHUB_ENV"
+
+      # Android has no system font API: a .so that does not carry a rasterizer draws no text at
+      # all, so the release build links FreeType statically. Every optional dependency is turned
+      # off so the archive is self-contained and needs no zlib, bzip2, png or harfbuzz.
+      - name: Cache static FreeType
+        id: ftcache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/ft-android
+          key: freetype-android-${{ env.FREETYPE_VERSION }}-arm64-api29-v1
+
+      - name: Build static FreeType for Android
+        if: steps.ftcache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL "$FREETYPE_URL" -o /tmp/freetype.tar.gz
+          tar -xzf /tmp/freetype.tar.gz -C /tmp
+          cmake -S "/tmp/freetype-${FREETYPE_VERSION}" -B /tmp/ft-build \
+            -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-29 \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=OFF -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
+            -DFT_DISABLE_ZLIB=TRUE -DFT_DISABLE_BZIP2=TRUE -DFT_DISABLE_PNG=TRUE \
+            -DFT_DISABLE_HARFBUZZ=TRUE -DFT_DISABLE_BROTLI=TRUE
+          cmake --build /tmp/ft-build -j"$(nproc)"
+          cmake --install /tmp/ft-build --prefix "$GITHUB_WORKSPACE/ft-android"
+
+      - name: Cross-compile libvelum.so with the text path
+        run: |
+          python3 tools/build_android.py --abi arm64-v8a --ndk "$NDK" \
+            --freetype "$GITHUB_WORKSPACE/ft-android"
+
+      - name: Dependency and symbol export audit
+        run: |
+          BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          SO=build/android/arm64-v8a/libvelum.so
+          "$BIN/llvm-readelf" -d "$SO" | grep NEEDED
+          if "$BIN/llvm-readelf" -d "$SO" | grep -Eq 'NEEDED.*(libvulkan|libstdc\+\+|libc\+\+)'; then
+            echo "forbidden dependency in $SO"; exit 1
+          fi
+          test "$("$BIN/llvm-nm" -D --defined-only --extern-only "$SO" | grep -c 'velum_get_api$')" -eq 1
+
+      - name: Stage the SDK tree
+        run: |
+          python3 tools/package_release.py --platform android \
+            --build-dir build/android/arm64-v8a \
+            --version "${{ needs.check-version.outputs.version }}" \
+            --out dist --archive tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-android
+          path: dist/velum-*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64 SDK
+    needs: check-version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Cache static FreeType
+        id: ftcache
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}\ft-windows
+          key: freetype-windows-${{ env.FREETYPE_VERSION }}-x64-mt-v1
+
+      # /MT, not the CMake 3.15+ default of /MD: tools/build_windows.py drives cl.exe directly and
+      # gets the static CRT, so a FreeType built for the DLL CRT would fail the link with LNK2038.
+      # CMP0091 is what lets CMAKE_MSVC_RUNTIME_LIBRARY take effect at all.
+      - name: Build static FreeType for Windows
+        if: steps.ftcache.outputs.cache-hit != 'true'
+        run: |
+          curl.exe -fsSL "$env:FREETYPE_URL" -o "$env:RUNNER_TEMP\freetype.tar.gz"
+          tar -xzf "$env:RUNNER_TEMP\freetype.tar.gz" -C "$env:RUNNER_TEMP"
+          cmake -S "$env:RUNNER_TEMP\freetype-$env:FREETYPE_VERSION" -B "$env:RUNNER_TEMP\ft-build" `
+            -DCMAKE_POLICY_DEFAULT_CMP0091=NEW -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded `
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF `
+            -DFT_DISABLE_ZLIB=TRUE -DFT_DISABLE_BZIP2=TRUE -DFT_DISABLE_PNG=TRUE `
+            -DFT_DISABLE_HARFBUZZ=TRUE -DFT_DISABLE_BROTLI=TRUE
+          cmake --build "$env:RUNNER_TEMP\ft-build" --config Release
+          cmake --install "$env:RUNNER_TEMP\ft-build" --prefix "$env:GITHUB_WORKSPACE\ft-windows" `
+            --config Release
+
+      - name: Build, then run the logic suite
+        run: python tools/build_windows.py --freetype "$env:GITHUB_WORKSPACE\ft-windows" --tests
+
+      - name: Dependency and symbol export audit
+        shell: pwsh
+        run: |
+          $deps = dumpbin /DEPENDENTS build\windows\velum.dll | Out-String
+          $deps
+          if ($deps -match 'vulkan-1\.dll') { Write-Error 'velum.dll links the Vulkan loader'; exit 1 }
+          $exps = dumpbin /EXPORTS build\windows\velum.dll | Out-String
+          if (-not ($exps -match 'velum_get_api')) { Write-Error 'velum_get_api is not exported'; exit 1 }
+          if (-not ($exps -match '\b1\s+number of functions\b')) {
+            Write-Error 'expected exactly 1 exported function'; exit 1
+          }
+
+      - name: Stage the SDK tree
+        run: |
+          python tools/package_release.py --platform windows --build-dir build/windows `
+            --version "${{ needs.check-version.outputs.version }}" --out dist --archive zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sdk-windows
+          path: dist/velum-*.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish the release
+    needs: [check-version, macos, linux, android, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      # A checksum file is the only way an adopter can tell a truncated download from a genuine
+      # one, and it costs one line.
+      - name: Checksums
+        run: |
+          cd release
+          ls -l
+          sha256sum velum-*.* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: checksums
+          path: release/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Attach the archives to the tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/*
+          fail_on_unmatched_files: true
+          body: |
+            VelumUI ${{ needs.check-version.outputs.version }}
+
+            One SDK archive per platform. Each contains `include/`, `lib/` (plus
+            `lib/pkgconfig/velum.pc`), `docs/INTEGRATION.md`, `docs/DESIGN_SPEC.md`, `LICENSE` and
+            `THIRD_PARTY_NOTICES.md`.
+
+            - `macos`: `libvelum.dylib` + `libvelum.a`, CoreText text path (no extra dependency)
+            - `linux`: `libvelum.so` + `libvelum.a`, FreeType text path when it was available
+            - `android`: `libvelum.so` for arm64-v8a with FreeType linked statically
+            - `windows`: `velum.dll` + `velum.lib` with FreeType linked statically
+
+            Nothing links a Vulkan loader, and every library exports exactly one symbol,
+            `velum_get_api`. Verify a download against `SHA256SUMS.txt`.

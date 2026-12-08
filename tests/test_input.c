@@ -1333,6 +1333,58 @@ static void test_rail_action(void) {
     CHECK(c->overlay == VELUM_OVERLAY_NONE && g_actions == before, "Cancel must not fire the action");
     advance_ms(c, 300);
 
+    /* A pointer press on a row takes focus off the rail action: both input paths must leave the
+     * same focus behind, and the row it lands on is the row it focuses. */
+    CHECK(c->rail_focus == 1, "the rail action still holds focus before the row tap");
+    c->item = 0;
+    render_null(c, 1920, 1080);
+    const velum_zone_t *rowz = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 2, 0);
+    CHECK(rowz != NULL, "the fixture must register the FPS row");
+    if (rowz) pt_click(c, zone_cx(rowz), zone_cy(rowz));
+    CHECK(c->rail_focus == 0 && c->item == 1,
+          "a tap on a row must take focus off the rail action");
+    advance_ms(c, 200);
+
+    /* L1/R1 are inert while the rail action holds focus: it is chrome, and §0.16 says every
+     * control but B keeps its hands off the rows and the pages underneath. */
+    c->item = n - 1;
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->rail_focus == 1, "Down must reach the rail action again");
+    int32_t page_before = c->page;
+    pad(c, VELUM_BTN_L1); pad(c, 0);
+    CHECK(c->rail_focus == 1 && c->page == page_before,
+          "L1 must not page while the rail action holds focus");
+    advance_ms(c, 200);
+
+    /* Tapping the button itself opens its confirmation without moving the row focus: the zone
+     * is not a row and reports no focus target. */
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);   /* rail -> first row */
+    c->item = 1;
+    render_null(c, 1920, 1080);
+    zr = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_RAIL_ACTION, -1, 0);
+    if (zr) pt_click(c, zone_cx(zr), zone_cy(zr));
+    CHECK(c->overlay == VELUM_OVERLAY_CONFIRM, "tapping the rail action must open its confirmation");
+    CHECK(c->item == 1, "tapping the rail action must not move the row focus");
+    pad(c, VELUM_BTN_B); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_NONE && c->item == 1,
+          "cancelling the rail confirmation must leave the row focus alone");
+    advance_ms(c, 300);
+
+    /* The drawer clamps the drawn circle to keep its gutters; the tap target must still keep the
+     * platform minimum in both axes. */
+    velum_context_t *d = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(d, &g_schema);
+    API()->set_rail_action(d, &ra);
+    API()->open(d, g_now);
+    advance_ms(d, 400);
+    render_null(d, 1920, 1080);
+    const velum_zone_t *zd = find_zone(d, VELUM_SURFACE_ROOT, VELUM_ZONE_RAIL_ACTION, -1, 0);
+    float touch = 44.0f * (d->ui_scale > 0.0f ? d->ui_scale : 1.0f);
+    CHECK(zd != NULL && zd->w >= touch && zd->h >= touch,
+          "the rail action's tap target must keep the touch minimum (got %.2f x %.2f, need %.2f)",
+          zd ? zd->w : 0.0f, zd ? zd->h : 0.0f, touch);
+    API()->destroy(d);
+
     /* Clearing it removes the last stop and returns focus to the rows. */
     API()->set_rail_action(c, NULL);
     CHECK(c->rail_focus == 0, "a cleared rail action must drop its focus");

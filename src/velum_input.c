@@ -76,6 +76,9 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
 
     /* Root list. */
     if (l1 || r1) {
+        /* While the rail action holds focus every control but B is inert (§0.16), so the
+         * category keys do not page behind it. */
+        if (c->rail_focus) return;
         if (c->page_count > 1) {
             int32_t new_page = c->page + (r1 ? 1 : -1);
             if (new_page < 0) new_page = (int32_t)c->page_count - 1;
@@ -390,6 +393,12 @@ static void pointer_down(velum_context_t *c, const velum_pointer_t *p) {
     }
 
     if (hit.part == VELUM_ZONE_TAB) return;   /* page changes on UP */
+    /* A press on a row takes focus off the rail action, so pointer and gamepad leave the same
+     * focus behind. The rail's own zone reports focus -1 and is left alone. */
+    if (c->rail_focus && hit.focus >= 0) {
+        c->rail_focus = 0;
+        velum_spring_set(&c->rail_anim, 0.0f);
+    }
     if (hit.focus >= 0 && c->item != hit.focus) {
         c->item = hit.focus;
         velum_sync_focus_spring(c, 0);

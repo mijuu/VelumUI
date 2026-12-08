@@ -572,7 +572,6 @@ void velum_request_close(velum_context_t *c, int64_t now_ns) {
     c->rail_focus = 0;
     velum_spring_snap(&c->rail_anim, 0.0f);
     c->info.from_row = 0;
-    c->rail_focus = 0;
     velum_scroll_gesture_end(c);
     c->ticker_pending = 0;
     c->ticker_active = 0;

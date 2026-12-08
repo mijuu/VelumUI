@@ -792,9 +792,15 @@ static void draw_rail_action(velum_context_t *c, const velum_theme_t *t, float s
                        velum_color_mul_a(&ink, f), 1);
     }
 
-    float zh = d > VELUM_TOUCH_MIN_DP * s ? d : VELUM_TOUCH_MIN_DP * s;
-    velum_zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_RAIL_ACTION, -1, 0, 0,
-                   bx, by + (d - zh) * 0.5f, d, zh, VELUM_ZONE_PRIO_ROW);
+    /* The drawn circle may be clamped a little narrower than `button_h` to keep the rail's
+     * gutters, but the target never drops below the platform touch minimum in either axis. The
+     * zone reports focus -1: pressing it opens the confirmation and leaves the row focus where
+     * it was. */
+    float touch = VELUM_TOUCH_MIN_DP * s;
+    float zw = d > touch ? d : touch;
+    float zh = d > touch ? d : touch;
+    velum_zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_RAIL_ACTION, -1, -1, 0,
+                   bx + (d - zw) * 0.5f, by + (d - zh) * 0.5f, zw, zh, VELUM_ZONE_PRIO_ROW);
 }
 
 static void layout_drawer(velum_context_t *c, velum_layout_t *L, const velum_theme_t *t,

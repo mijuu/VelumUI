@@ -98,6 +98,7 @@ header. Descriptors are copied field-wise, so an older host never reads past its
 | Path | Contents |
 |---|---|
 | `include/velum.h` | The entire public C ABI (versioned, `dlopen`-able) |
+| `include/velum_helpers.h` | Optional schema macros and a two-call loader; never part of the library |
 | `src/` | Pure C11 core: springs, theme, input, focus stack, layout, draw list |
 | `src/metal/` | Built-in Metal backend: cached blur, SDF shader, CoreText glyph atlas |
 | `src/vk/` | Vulkan backend (host-supplied function pointers only, never links `libvulkan`) |

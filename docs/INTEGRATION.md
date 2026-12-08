@@ -38,6 +38,24 @@ Keep the library handle open for as long as the context exists. On Windows use `
 `GetProcAddress`; a consumer does not need an import library, because `VELUM_EXPORT` is empty
 unless the library itself defines `VELUM_BUILD`.
 
+That block is also available ready-made. `include/velum_helpers.h` contains, behind
+`VELUM_ENABLE_LOADER`, a two-call loader for both platforms:
+
+```c
+#define VELUM_ENABLE_LOADER
+#include <velum_helpers.h>
+
+velum_library_t lib;
+if (!velum_load_library("libvelum.so", &lib)) { /* not found or wrong version */ }
+const velum_api_t *api = lib.api;
+/* ... */
+velum_unload_library(&lib);   /* idempotent */
+```
+
+It resolves `velum_get_api` and checks `VELUM_API_VERSION` for you, and on any failure it unloads
+the library itself and zeroes the struct, so there is nothing to clean up. Nothing else in the
+header depends on it.
+
 `velum_get_api` returns `NULL` for an unknown version. Treat that as "this library build is too
 old for this host" rather than guessing at the table.
 
@@ -217,6 +235,34 @@ list-backed stepper automatically. Both are library behavior; do not duplicate t
 A zero-initialized descriptor is an ordinary, usable control: focusability is the default and
 `is_static` marks the exception. Set `is_static = 1` on a heading or a note, and give it a
 `static_style`; it is then drawn but never focused, never a hit target and never editable.
+
+### Writing a schema with the helpers
+
+`include/velum_helpers.h` holds macros that expand to exactly the initializers above, so a schema
+written with them is identical to one written by hand — and both forms can be mixed freely:
+
+```c
+#include <velum_helpers.h>
+
+static const velum_item_t k_items[] = {
+    VELUM_SECTION("h.video", "Video"),
+    VELUM_SEGMENTED("mode", "Graphics Mode", k_modes, VELUM_ARRAY_COUNT(k_modes), 1),
+    VELUM_SLIDER("sharp", "Sharpness", 0.0f, 100.0f, 5.0f, 60.0f),
+    VELUM_SWITCH_EX("sr", "Super Resolution", 1,
+                    .apply_mode = VELUM_APPLY_RESTART_REQUIRED),
+    VELUM_NOTE("tip", "Tip", "Sharpness is applied after upscaling."),
+};
+static const velum_page_t k_pages[] = {
+    VELUM_PAGE("video", "Video", "V", k_items, VELUM_ARRAY_COUNT(k_items)),
+};
+static const velum_schema_t k_schema =
+    VELUM_SCHEMA("Aetherfall", "1080p · 60 fps", k_pages, VELUM_ARRAY_COUNT(k_pages));
+```
+
+Each widget has a short form and an `_EX` form whose tail appends more designated initializers. The
+tail **adds** fields: it cannot restate one the short form already set, because C forbids
+initializing the same member twice. The header is optional — the library never includes it — and
+every macro is usable in a file-scope `static const` initializer.
 
 ## 4. Drive the frame loop
 

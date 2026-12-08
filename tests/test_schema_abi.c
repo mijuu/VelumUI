@@ -10,6 +10,11 @@
 
 #include "../src/vk/velum_vk_abi.h"
 
+/* The helper header is a host convenience, not part of the library, so the test proves it builds
+ * and produces exactly the descriptors the hand-written path would. The loader half is opt-in. */
+#define VELUM_ENABLE_LOADER
+#include "../include/velum_helpers.h"
+
 /* ------------------------------------------------------------------------------------------ */
 /* The Vulkan backend must refuse an incomplete host cleanly, not crash on the way out.
  *
@@ -1539,6 +1544,146 @@ static void test_log_diagnostics(void) {
     }
 }
 
+/* The helper macros expand to plain initializers, so the proof is that the descriptors they build
+ * are the same ones a hand-written schema would produce: same kinds, same defaults, same static
+ * flags, and nothing the library has to warn about. */
+static void test_helpers_macros(void) {
+    static const char *const k_modes[] = { "720p", "1080p", "1440p" };
+    static const char *const k_maps[] = { "Ash Canyon", "Dust Bowl", "Neon Mile" };
+
+    static const velum_action_btn_t k_btns[] = {
+        VELUM_ACTION_BTN("cheats.import", "Import"),
+        VELUM_ACTION_BTN_EX("cheats.clear", "Clear",
+                            .destructive = 1, .confirm_title = "Clear all cheats?"),
+    };
+
+    static const velum_item_t k_items[] = {
+        VELUM_SECTION("h.video", "Video"),
+        VELUM_SEGMENTED("mode", "Graphics Mode", k_modes, VELUM_ARRAY_COUNT(k_modes), 1),
+        VELUM_SLIDER("sharp", "Sharpness", 0.0f, 100.0f, 5.0f, 60.0f),
+        VELUM_SWITCH_EX("sr", "Super Resolution", 1,
+                        .apply_mode = VELUM_APPLY_RESTART_REQUIRED,
+                        .detail_text = "Upscales the frame before the UI is composited."),
+        VELUM_DROPDOWN("map", "Map", k_maps, VELUM_ARRAY_COUNT(k_maps), 0),
+        VELUM_PAGED_LIST("cheat", "Active cheat", k_maps, VELUM_ARRAY_COUNT(k_maps), 2, 0),
+        VELUM_ACTION_BAR("verbs", k_btns, VELUM_ARRAY_COUNT(k_btns)),
+        VELUM_NOTE("hint", "Tip", "Sharpness is applied after upscaling."),
+        VELUM_NOTE_WARN("warn", "Heads up", "Restart required for this one."),
+        VELUM_SUMMARY("ver", "Version", "2026.12"),
+        VELUM_ROW("quitrow", "Quit to title"),
+    };
+
+    static const velum_item_t k_more[] = {
+        VELUM_ROW("about", "About this build"),
+    };
+
+    static const velum_page_t k_pages[] = {
+        VELUM_PAGE("video", "Video", "V", k_items, VELUM_ARRAY_COUNT(k_items)),
+        VELUM_PAGE("more", "More", "M", k_more, VELUM_ARRAY_COUNT(k_more)),
+    };
+
+    static const velum_schema_t k_schema = VELUM_SCHEMA(
+        "Aetherfall", "1080p · 60 fps", k_pages, VELUM_ARRAY_COUNT(k_pages));
+
+    CHECK(VELUM_ARRAY_COUNT(k_items) == 11, "the count macro must count elements");
+    CHECK(k_schema.struct_size == sizeof(velum_schema_t), "the schema macro must fill struct_size");
+    CHECK(k_pages[0].item_count == 11 && k_pages[0].items == k_items,
+          "the page macro must take the array and its count verbatim");
+    CHECK(k_pages[1].glyph != NULL && strcmp(k_pages[1].glyph, "M") == 0,
+          "a page keeps the glyph it was given");
+    CHECK(k_pages[1].item_count == 1 && k_pages[1].items == k_more,
+          "a page may name its own item array");
+
+    /* Each widget's own contract, stated once. */
+    CHECK(k_items[1].kind == VELUM_ITEM_SEGMENTED && k_items[1].option_count == 3 &&
+          k_items[1].value.i == 1 && k_items[1].default_value.i == 1 && k_items[1].has_default,
+          "the segmented macro must set options, both values and the default flag");
+    CHECK(k_items[2].kind == VELUM_ITEM_SLIDER && k_items[2].min_f == 0.0f &&
+          k_items[2].max_f == 100.0f && k_items[2].step_f == 5.0f && k_items[2].value.f == 60.0f,
+          "the slider macro must set the range and the value");
+    CHECK(k_items[3].apply_mode == VELUM_APPLY_RESTART_REQUIRED &&
+          k_items[3].detail_text != NULL && k_items[3].value.i == 1,
+          "an _EX tail must add fields without disturbing the short form");
+    CHECK(k_items[6].kind == VELUM_ITEM_ACTION_BAR && k_items[6].action_count == 2,
+          "the action bar macro must set the strip");
+    CHECK(k_btns[1].destructive && k_btns[1].confirm_title != NULL,
+          "an action button _EX tail must add the confirmation");
+    CHECK(k_items[7].is_static && k_items[7].static_style == VELUM_STATIC_NOTE &&
+          k_items[7].subtitle != NULL, "the note macro must be a static note with a body");
+    CHECK(k_items[8].static_style == VELUM_STATIC_NOTE_WARN, "the warn note must say so");
+    CHECK(k_items[9].static_style == VELUM_STATIC_SUMMARY && k_items[9].right_badge != NULL,
+          "the summary macro must carry the badge");
+    CHECK(k_items[10].kind == VELUM_ITEM_ROW && k_items[10].is_static == 0,
+          "a plain row must stay focusable");
+
+    /* The rail action. */
+    velum_rail_action_t rail = VELUM_RAIL_ACTION("quit", "Quit", VELUM_RAIL_ICON_POWER, 1);
+    CHECK(rail.destructive == 1 && rail.icon == VELUM_RAIL_ICON_POWER,
+          "the rail macro must be destructive and carry the icon");
+    velum_rail_action_t soft = VELUM_RAIL_ACTION("info", "Info", VELUM_RAIL_ICON_EXIT, 0);
+    CHECK(soft.destructive == 0, "a non-destructive rail action must stay non-destructive");
+
+    /* And the whole thing through a real context: the macros must be accepted with nothing to
+     * report, which is the strongest statement that they produce a valid schema. */
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.on_log = log_sink;
+    cfg.user = &g_log;
+    log_reset(&g_log);
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "create for the helper schema");
+    if (c) {
+        log_reset(&g_log);
+        API()->set_schema(c, &k_schema);
+        CHECK(g_log.n == 0, "a schema built from the helpers must be valid, got %d: %s",
+              g_log.n, g_log.n > 0 ? g_log.msg[0] : "");
+        CHECK(c->item_total == 12, "both pages must be walked, got %u", c->item_total);
+        API()->destroy(c);
+    }
+}
+
+/* The optional loader is the other half of "easy to adopt": a host that ships the library beside
+ * its binary resolves it with one call instead of a per-platform block of dlopen/LoadLibrary. */
+static void test_helpers_loader(void) {
+    velum_library_t lib;
+    memset(&lib, 0xA5, sizeof lib);
+
+#if defined(__APPLE__)
+    const char *lib_path = "build/libvelum.dylib";
+#else
+    const char *lib_path = "build/libvelum.so";
+#endif
+
+    int ok = velum_load_library(lib_path, &lib);
+    if (!ok) {
+        fprintf(stderr, "note: loader check skipped (%s not found)\n", lib_path);
+    } else {
+        CHECK(lib.handle != NULL, "a successful load must keep the handle");
+        CHECK(lib.api != NULL, "a successful load must resolve the table");
+        if (lib.api) {
+            CHECK(lib.api->api_version == VELUM_API_VERSION,
+                  "the loaded table must answer this header's version");
+            CHECK(VELUM_API_HAS(lib.api, create), "the loaded table must be callable");
+        }
+        velum_unload_library(&lib);
+        CHECK(lib.handle == NULL && lib.api == NULL, "unload must clear the struct");
+        velum_unload_library(&lib);   /* idempotent by contract */
+        CHECK(lib.handle == NULL, "a second unload must be a no-op");
+    }
+
+    /* A path that is not there, an empty path and a NULL out-pointer all fail cleanly. */
+    velum_library_t bad;
+    memset(&bad, 0xA5, sizeof bad);
+    CHECK(velum_load_library("/nonexistent/velum-test-library", &bad) == 0,
+          "a missing library must be refused");
+    CHECK(bad.handle == NULL && bad.api == NULL, "a failed load must zero the struct");
+    CHECK(velum_load_library("", &bad) == 0, "an empty path must be refused");
+    CHECK(velum_load_library(NULL, &bad) == 0, "a NULL path must be refused");
+    CHECK(velum_load_library(lib_path, NULL) == 0, "a NULL out-pointer must be refused");
+}
+
 void run_suite_schema_abi(void) {
     test_schema_lifecycle_cleanup();
     test_language_switch_keeps_values();
@@ -1555,6 +1700,8 @@ void run_suite_schema_abi(void) {
     test_api_has();
     test_config_on_change();
     test_log_diagnostics();
+    test_helpers_macros();
+    test_helpers_loader();
     test_vk_attach_guards();
     test_dlopen();
 }

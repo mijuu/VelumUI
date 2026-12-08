@@ -108,7 +108,10 @@ make preview     # interactive window (WASD/Enter/Esc/R/Q/E/Tab/T)
 The interactive previewer reads real controllers through `GameController.framework` (Xbox,
 DualSense/DualShock, Switch Pro and other extended-gamepad profiles). Face buttons, shoulders,
 analog triggers, the dpad and Menu drive the menu; left/right sticks are not mapped yet.
-Keyboard and controller input are merged. Useful flags:
+Keyboard and controller input are merged. Closing the menu leaves a short `M / Menu to open`
+notice (the controller family's label is used instead of `Menu`; the Android harness raises a
+native `轻触屏幕打开菜单` Toast) so a live preview never strands you on the frozen frame.
+Useful flags:
 
 ```sh
 make preview

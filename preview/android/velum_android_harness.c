@@ -12,6 +12,7 @@
 #include <android/native_window.h>
 #include <android/window.h>
 #include <android/keycodes.h>
+#include <jni.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,6 +43,8 @@ static int g_w, g_h;
 static int g_theme;
 static int g_pressed;
 
+static void on_closed(void *user);
+
 static int64_t now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -71,6 +74,7 @@ static int setup(int w, int h) {
     cfg.backend = VELUM_BACKEND_VULKAN;
     cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
     cfg.theme_preset = k_themes[g_theme];
+    cfg.on_closed = on_closed;
     cfg.locale = "zh-Hans";
     cfg.user_scale = 0.0f;
     VELUM_INIT_STRUCT(&cfg.strings);
@@ -118,6 +122,39 @@ static void send_pointer(velum_pointer_kind_t kind, float x, float y) {
     p.x = x;
     p.y = y;
     g_api->submit_pointer(g_ui, &p, now_ns());
+}
+
+/* Leave the way back on screen after the menu closes. A native Toast is used instead of the
+ * library's toast channel: the closed menu presents no backdrop, and a newly acquired swapchain
+ * image has no guaranteed game frame to load, so an in-frame toast would sit on stale pixels. */
+static void on_closed(void *user) {
+    (void)user;
+    if (!g_app || !g_app->activity || !g_app->activity->vm || !g_app->activity->clazz) return;
+    JavaVM *vm = g_app->activity->vm;
+    JNIEnv *env = NULL;
+    int attached = 0;
+    if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) {
+        if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return;
+        attached = 1;
+    }
+    jclass cls = (*env)->FindClass(env, "android/widget/Toast");
+    if (cls) {
+        jmethodID make = (*env)->GetStaticMethodID(env, cls, "makeText",
+            "(Landroid/content/Context;Ljava/lang/CharSequence;I)Landroid/widget/Toast;");
+        jmethodID show = (*env)->GetMethodID(env, cls, "show", "()V");
+        jstring msg = (*env)->NewStringUTF(env, "轻触屏幕打开菜单");
+        if (make && show && msg) {
+            jobject toast = (*env)->CallStaticObjectMethod(env, cls, make,
+                g_app->activity->clazz, msg, 1);   /* Toast.LENGTH_LONG */
+            if (toast) {
+                (*env)->CallVoidMethod(env, toast, show);
+                (*env)->DeleteLocalRef(env, toast);
+            }
+        }
+        if (msg) (*env)->DeleteLocalRef(env, msg);
+        (*env)->DeleteLocalRef(env, cls);
+    }
+    if (attached) (*vm)->DetachCurrentThread(vm);
 }
 
 static void on_cmd(struct android_app *app, int32_t cmd) {

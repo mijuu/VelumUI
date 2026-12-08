@@ -907,6 +907,30 @@ static void preview_on_action(void *user, const char *item_id) {
     cheats_action(g_api, ctx, &g_now, item_id);
 }
 
+/* The menu is gone and the previewer is the only thing on screen: leave the way back visible
+ * for a few seconds. The hint is host chrome, not a library surface: only the previewer knows
+ * that M and the controller's menu button are what reopen it. */
+static void preview_on_closed(void *user) {
+    (void)user;
+    if (!g_api || !g_ui || g_quit_after_close || g_shutting_down) return;
+    const char *msg;
+    if (velum_scenario_zh) {
+        switch (g_label_type) {
+            case VELUM_GAMEPAD_XBOX:        msg = "按 M / Menu 打开菜单"; break;
+            case VELUM_GAMEPAD_PLAYSTATION: msg = "按 M / Options 打开菜单"; break;
+            case VELUM_GAMEPAD_SWITCH:      msg = "按 M / + 打开菜单"; break;
+            default:                        msg = "按 M / 菜单键打开菜单"; break;
+        }
+    } else {
+        switch (g_label_type) {
+            case VELUM_GAMEPAD_PLAYSTATION: msg = "M / Options to open"; break;
+            case VELUM_GAMEPAD_SWITCH:      msg = "M / + to open"; break;
+            default:                        msg = "M / Menu to open"; break;
+        }
+    }
+    g_api->post_toast_ex(g_ui, msg, VELUM_TOAST_ICON_INFO, 4000);
+}
+
 static void sync_layer_size(void) {
     if (!g_win || !g_metal_layer) return;
     CGSize ds = g_win.contentView.bounds.size;
@@ -1321,6 +1345,7 @@ static void pad_poll(void) {
             cfg.layout_preset = g_layout_preset;
             cfg.be.mtl.device = (void *)g_dev;
             cfg.on_action = preview_on_action;
+            cfg.on_closed = preview_on_closed;
             cfg.user = &g_ui;
             g_ui = g_api->create(&cfg);
             g_api->set_schema(g_ui, &velum_scenario_schema);
@@ -1441,6 +1466,7 @@ static void pad_poll(void) {
     cfg.be.mtl.device = (void *)g_dev;
     cfg.font_path = g_font_path;
     cfg.on_action = preview_on_action;
+    cfg.on_closed = preview_on_closed;
     cfg.user = &g_ui;   /* never a stale context after the layout swap */
     g_api = velum_get_api(VELUM_API_VERSION);
     g_ui = g_api->create(&cfg);

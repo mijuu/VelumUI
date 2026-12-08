@@ -1419,6 +1419,364 @@ static void test_slider_value_format(void) {
     API()->destroy(c);
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* Display classes: one design, four viewing conditions                                       */
+
+/* The harness's render_null is fixed at 1920x1080 / dpi 320 / symmetric 96/24 insets because
+ * every other case was written against it. These cases need to vary all four. */
+static void render_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi,
+                         float ins_l, float ins_t, float ins_r, float ins_b) {
+    velum_frame_t f;
+    VELUM_INIT_STRUCT(&f);
+    f.width = w; f.height = h; f.dpi = dpi;
+    f.safe_insets[0] = ins_l; f.safe_insets[1] = ins_t;
+    f.safe_insets[2] = ins_r; f.safe_insets[3] = ins_b;
+    f.target_is_srgb = 1;
+    f.backdrop_uv_rect[2] = 1.0f; f.backdrop_uv_rect[3] = 1.0f;
+    API()->render(c, g_now, &f);
+}
+
+/* A wide, tall page so a scroll offset is always meaningful. */
+static void build_tall_schema(velum_item_t *items, velum_page_t *page, velum_schema_t *schema,
+                              char ids[][16], char labels[][24], int32_t n) {
+    memset(items, 0, (size_t)n * sizeof *items);
+    for (int32_t i = 0; i < n; ++i) {
+        snprintf(ids[i], 16, "row%d", i);
+        snprintf(labels[i], 24, "Row %d", i);
+        item(&items[i], ids[i], labels[i], VELUM_ITEM_SWITCH);
+    }
+    memset(page, 0, sizeof *page);
+    page->struct_size = (uint32_t)sizeof *page;
+    page->id = "tall"; page->title = "Tall";
+    page->items = items; page->item_count = (uint32_t)n;
+    memset(schema, 0, sizeof *schema);
+    schema->struct_size = (uint32_t)sizeof *schema;
+    schema->game_title = "G"; schema->pages = page; schema->page_count = 1;
+}
+
+/* Both a config field and a runtime twin decide dp -> px. The numbers below are the contract:
+ * each row is one screen the library is expected to look right on, and the assertion is the
+ * rule, not a golden value that could drift with an unrelated theme edit. */
+static void test_display_classes_and_viewport_fit(void) {
+    struct { velum_display_class_t cls; const char *where; uint32_t w, h; float dpi;
+             float l, t, r, b; float expect; } k_cases[] = {
+        /* AUTO is the historical rule and is deliberately unaffected by insets. */
+        { VELUM_DISPLAY_AUTO, "auto 1080p", 1920, 1080, 320.0f, 0, 0, 0, 0, 1.50f },
+        { VELUM_DISPLAY_AUTO, "auto 4k", 3840, 2160, 320.0f, 0, 0, 0, 0, 2.50f },
+        { VELUM_DISPLAY_AUTO, "auto portrait", 1080, 2400, 320.0f, 0, 0, 0, 0, 1.50f },
+
+        /* A handheld reads its physical density, so 720p and 1080p keep the same physical type. */
+        { VELUM_DISPLAY_HANDHELD, "handheld 720p@237", 1280, 720, 237.0f, 0, 0, 0, 0, 1.037f },
+        { VELUM_DISPLAY_HANDHELD, "handheld 420dpi", 2400, 1080, 420.0f, 64, 0, 0, 0, 1.838f },
+        /* 480 dpi would ask for 2.10; the fit cap holds it where the 560 dp height still fits. */
+        { VELUM_DISPLAY_HANDHELD, "handheld 480dpi capped", 2400, 1080, 480.0f, 64, 0, 0, 0,
+          1.929f },
+
+        { VELUM_DISPLAY_TABLET, "tablet 320dpi", 2560, 1600, 320.0f, 0, 0, 0, 0, 1.70f },
+
+        /* Desktop reads the platform's logical density: a Retina panel reports 320, not 460. */
+        { VELUM_DISPLAY_DESKTOP, "desktop 1080p@160", 1920, 1080, 160.0f, 0, 0, 0, 0, 1.00f },
+        { VELUM_DISPLAY_DESKTOP, "desktop 1440p@200", 2560, 1440, 200.0f, 0, 0, 0, 0, 1.25f },
+        { VELUM_DISPLAY_DESKTOP, "desktop 4k@320", 3840, 2160, 320.0f, 0, 0, 0, 0, 2.00f },
+        /* A small window at 2x asks for 2.0 and is held at 720/560 by the fit cap. */
+        { VELUM_DISPLAY_DESKTOP, "desktop small window", 1280, 720, 320.0f, 0, 0, 0, 0, 1.286f },
+
+        /* TV is viewport-driven: dpi is meaningless from three metres. Overscan makes the 560 dp
+         * fit cap the deciding term, which is exactly the case it exists for. */
+        { VELUM_DISPLAY_TV, "tv 1080p overscan", 1920, 1080, 0.0f, 96, 54, 96, 54, 1.7357f },
+        { VELUM_DISPLAY_TV, "tv 4k overscan", 3840, 2160, 0.0f, 192, 108, 192, 108, 3.4714f },
+        { VELUM_DISPLAY_TV, "tv 4k bare", 3840, 2160, 0.0f, 0, 0, 0, 0, 3.60f },
+    };
+
+    for (size_t i = 0; i < sizeof k_cases / sizeof k_cases[0]; ++i) {
+        velum_config_t cfg;
+        VELUM_INIT_STRUCT(&cfg);
+        cfg.backend = VELUM_BACKEND_NULL;
+        cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+        cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+        cfg.display_class = k_cases[i].cls;
+        velum_context_t *c = API()->create(&cfg);
+        CHECK(c != NULL, "%s: create", k_cases[i].where);
+        if (!c) continue;
+        API()->set_schema(c, &g_schema);
+        API()->open(c, g_now);
+        advance_ms(c, 600);
+        render_frame(c, k_cases[i].w, k_cases[i].h, k_cases[i].dpi,
+                     k_cases[i].l, k_cases[i].t, k_cases[i].r, k_cases[i].b);
+        CHECK(fabsf(c->ui_scale - k_cases[i].expect) < 0.02f,
+              "%s: ui_scale must be %.4f, got %.4f", k_cases[i].where,
+              (double)k_cases[i].expect, (double)c->ui_scale);
+        API()->destroy(c);
+    }
+
+    /* user_scale multiplies the class's own answer, and the survival cap is the last word:
+     * even 3x on a small desktop window cannot push the drawer past the safe area. */
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+    cfg.display_class = VELUM_DISPLAY_DESKTOP;
+    cfg.user_scale = 3.0f;
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "create with a desktop class and 3x user_scale");
+    if (c) {
+        API()->set_schema(c, &g_schema);
+        API()->open(c, g_now);
+        advance_ms(c, 600);
+        render_frame(c, 1280, 720, 160.0f, 0, 0, 0, 0);
+        CHECK(fabsf(c->ui_scale - 1.80f) < 0.02f,
+              "a 3x user_scale on 720p must be held at the 400 dp survival cap, got %.4f",
+              (double)c->ui_scale);
+        /* The panel must still fit: 400 dp of drawer at 1.8 is 720, the whole height minus the
+         * hint bar, and the hit-test rect may never exceed the viewport. */
+        CHECK(c->panel_y + c->panel_h <= 720.0f + 0.5f,
+              "the panel must stay inside the viewport, bottom %.1f",
+              (double)(c->panel_y + c->panel_h));
+        API()->destroy(c);
+    }
+}
+
+/* A phone docked to a monitor is the reason the class is settable at all. Page, focus, values and
+ * the restart baseline must survive; the pixel scroll offset must be rescaled so the list does not
+ * jump, because a scroll offset in px means something different at every scale. */
+static void test_runtime_display_switch(void) {
+    enum { N = 24 };
+    static velum_item_t items[N];
+    static velum_page_t page;
+    static velum_schema_t schema;
+    static char ids[N][16];
+    static char labels[N][24];
+    build_tall_schema(items, &page, &schema, ids, labels, N);
+
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+    cfg.display_class = VELUM_DISPLAY_HANDHELD;
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "create for the runtime switch");
+    if (!c) return;
+    API()->set_schema(c, &schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_frame(c, 2400, 1080, 420.0f, 64, 0, 0, 0);
+
+    /* Walk down far enough that the scroll offset is well away from zero. */
+    for (int32_t i = 0; i < 12; ++i) { pad(c, VELUM_BTN_DOWN); pad(c, 0); }
+    render_frame(c, 2400, 1080, 420.0f, 64, 0, 0, 0);
+    advance_ms(c, 600);
+    render_frame(c, 2400, 1080, 420.0f, 64, 0, 0, 0);
+    CHECK(c->scroll.x > 1.0f, "the tall page must have scrolled, got %.2f",
+          (double)c->scroll.x);
+
+    int32_t page0 = c->page, item0 = c->item;
+    velum_value_t v;
+    memset(&v, 0, sizeof v);
+    set_i(c, "row3", 1);
+    CHECK(API()->get_value(c, "row3", &v) && v.i == 1, "row3 must be set");
+    int32_t restart0 = API()->needs_restart(c);
+
+    const velum_display_class_t k_seq[] = { VELUM_DISPLAY_DESKTOP, VELUM_DISPLAY_TV,
+                                            VELUM_DISPLAY_HANDHELD };
+    for (size_t i = 0; i < sizeof k_seq / sizeof k_seq[0]; ++i) {
+        /* The scroll position in dp must be what survives a rescale, not the pixel count. */
+        float dp_before = c->scroll.x / c->ui_scale;
+        API()->set_display_class(c, k_seq[i]);
+        CHECK(c->chrome_dirty == 1, "a switch must want a frame");
+        CHECK(API()->want_frame(c, g_now) == 1, "a switch must wake want_frame");
+        render_frame(c, 2400, 1080, 420.0f, 64, 0, 0, 0);
+        float dp_after = c->scroll.x / c->ui_scale;
+        CHECK(fabsf(dp_after - dp_before) < 1.0f,
+              "the scroll must keep its dp position across a switch (%.2f -> %.2f)",
+              (double)dp_before, (double)dp_after);
+        CHECK(c->page == page0 && c->item == item0,
+              "a switch must keep page/focus, got page %d item %d", c->page, c->item);
+        memset(&v, 0, sizeof v);
+        CHECK(API()->get_value(c, "row3", &v) && v.i == 1, "a switch must keep values");
+        CHECK(API()->needs_restart(c) == restart0, "a switch must keep the restart baseline");
+        check_clip_balance(c, "display switch", 0, -1);
+    }
+
+    /* Setting the class it already has is not a change: no repaint, no scroll churn. */
+    float s0 = c->ui_scale;
+    API()->set_display_class(c, VELUM_DISPLAY_HANDHELD);
+    CHECK(c->cfg.display_class == VELUM_DISPLAY_HANDHELD, "the class stays put");
+    render_frame(c, 2400, 1080, 420.0f, 64, 0, 0, 0);
+    CHECK(fabsf(c->ui_scale - s0) < 1e-4f, "a redundant switch must not move the scale");
+
+    API()->destroy(c);
+}
+
+/* Asymmetric safe insets are the real phone case: a camera cutout on one side only. A surface
+ * that subtracted ins_l twice would hang off the right edge; a tall list on a short viewport
+ * would paint past its own border. Both are geometry bugs the layout has to prevent itself,
+ * because nothing downstream clips the panel. */
+static void test_asymmetric_insets_and_tight_surfaces(void) {
+    enum { N = 10 };
+    static velum_item_t items[N];
+    static velum_page_t page;
+    static velum_schema_t schema;
+    static char ids[N][16];
+    static char labels[N][24];
+    build_tall_schema(items, &page, &schema, ids, labels, N);
+    items[0].kind = VELUM_ITEM_DROPDOWN;
+    items[0].options = k_options;
+    items[0].option_count = 3;
+    items[0].detail_text = "A body long enough to need the scrolling info viewport, with "
+                           "several lines so the clip is real.";
+
+    const float k_lr[][2] = { { 120.0f, 16.0f }, { 16.0f, 120.0f } };
+    for (size_t i = 0; i < sizeof k_lr / sizeof k_lr[0]; ++i) {
+        velum_context_t *c = make_ctx(VELUM_LAYOUT_CARD_CENTER);
+        API()->set_schema(c, &schema);
+        API()->open(c, g_now);
+        advance_ms(c, 600);
+        render_frame(c, 1920, 1080, 320.0f, k_lr[i][0], 24.0f, k_lr[i][1], 24.0f);
+
+        /* The list overlay: the widest surface in the drawer/card family. */
+        pad(c, VELUM_BTN_A); pad(c, 0);
+        CHECK(c->overlay == (int32_t)VELUM_OVERLAY_LIST, "A must open the list, overlay=%d",
+              c->overlay);
+        render_frame(c, 1920, 1080, 320.0f, k_lr[i][0], 24.0f, k_lr[i][1], 24.0f);
+        CHECK(c->panel_x >= k_lr[i][0] - 0.5f,
+              "insets %g/%g: the list must respect the left inset, x=%.1f",
+              (double)k_lr[i][0], (double)k_lr[i][1], (double)c->panel_x);
+        CHECK(c->panel_x + c->panel_w <= 1920.0f - k_lr[i][1] + 0.5f,
+              "insets %g/%g: the list must respect the right inset, right=%.1f",
+              (double)k_lr[i][0], (double)k_lr[i][1],
+              (double)(c->panel_x + c->panel_w));
+        pad(c, VELUM_BTN_B); pad(c, 0);
+        render_frame(c, 1920, 1080, 320.0f, k_lr[i][0], 24.0f, k_lr[i][1], 24.0f);
+
+        /* The confirm modal and the info modal, the other two subtract-the-inset paths. */
+        API()->open_confirm_modal(c, "shop.buy", "Buy", "Spend?", 1, g_now);
+        render_frame(c, 1920, 1080, 320.0f, k_lr[i][0], 24.0f, k_lr[i][1], 24.0f);
+        CHECK(c->panel_x >= k_lr[i][0] - 0.5f && c->panel_x + c->panel_w <= 1920.0f - k_lr[i][1] + 0.5f,
+              "insets %g/%g: the confirm modal must sit inside the safe width (%.1f..%.1f)",
+              (double)k_lr[i][0], (double)k_lr[i][1], (double)c->panel_x,
+              (double)(c->panel_x + c->panel_w));
+        pad(c, VELUM_BTN_B); pad(c, 0);
+        render_frame(c, 1920, 1080, 320.0f, k_lr[i][0], 24.0f, k_lr[i][1], 24.0f);
+
+        CHECK(velum_open_row_info(c, g_now), "the focused row must open its info modal");
+        render_frame(c, 1920, 1080, 320.0f, k_lr[i][0], 24.0f, k_lr[i][1], 24.0f);
+        CHECK(c->overlay == (int32_t)VELUM_OVERLAY_INFO, "the info modal must be up");
+        CHECK(c->panel_x >= k_lr[i][0] - 0.5f && c->panel_x + c->panel_w <= 1920.0f - k_lr[i][1] + 0.5f,
+              "insets %g/%g: the info modal must sit inside the safe width (%.1f..%.1f)",
+              (double)k_lr[i][0], (double)k_lr[i][1], (double)c->panel_x,
+              (double)(c->panel_x + c->panel_w));
+        pad(c, VELUM_BTN_B); pad(c, 0);
+        API()->destroy(c);
+    }
+
+    /* A tight viewport: the panel must stop above the hint bar, and the list overlay's eight rows
+     * must stay inside their own panel even when the safe height cannot hold them at row height. */
+    for (int32_t preset = 0; preset < 2; ++preset) {
+        const char *where = preset == 0 ? "drawer" : "card";
+        velum_context_t *c = make_ctx(preset == 0 ? VELUM_LAYOUT_DRAWER_LEFT
+                                                 : VELUM_LAYOUT_CARD_CENTER);
+        velum_theme_builtin(&c->theme, VELUM_THEME_CONSOLE_OBSIDIAN);
+        API()->set_display_class(c, VELUM_DISPLAY_DESKTOP);
+        API()->set_schema(c, &schema);
+        API()->open(c, g_now);
+        advance_ms(c, 600);
+        render_frame(c, 640, 420, 160.0f, 0, 0, 0, 0);
+
+        float s = c->ui_scale;
+        float reserve = c->theme.type_caption * s * 2.4f + c->theme.pad_y * s * 0.9f;
+        float hint_top = 420.0f - reserve;
+        CHECK(c->panel_y + c->panel_h <= hint_top + 0.5f,
+              "%s: the panel must clear the hint bar (bottom %.1f, hint top %.1f)", where,
+              (double)(c->panel_y + c->panel_h), (double)hint_top);
+        CHECK(c->panel_y >= -0.5f, "%s: the panel must not start above the target", where);
+
+        /* The hint bar itself: one pill, inside the right edge. */
+        const velum_cmd_t *bar = NULL;
+        for (int32_t i = 0; i < c->cmd_n; ++i) {
+            const velum_cmd_t *k = &c->cmds[i];
+            if (k->kind != VELUM_CMD_RECT) continue;
+            if (fabsf(k->y + k->h - (420.0f - c->theme.pad_y * s * 0.5f)) < 1.5f) bar = k;
+        }
+        CHECK(bar != NULL, "%s: the hint bar must be drawn", where);
+        if (bar) {
+            CHECK(bar->x >= -0.5f && bar->x + bar->w <= 640.0f + 0.5f,
+                  "%s: the hint bar must stay inside the target (%.1f..%.1f)", where,
+                  (double)bar->x, (double)(bar->x + bar->w));
+            CHECK(bar->h > 0.0f, "%s: the hint bar must have a height", where);
+        }
+        check_clip_balance(c, where, 0, -1);
+
+        /* Now the list overlay on the same tight viewport: rows shrunk, still inside the panel,
+         * and the clip pair balanced. */
+        pad(c, VELUM_BTN_A); pad(c, 0);
+        CHECK(c->overlay == (int32_t)VELUM_OVERLAY_LIST, "%s: A must open the list", where);
+        render_frame(c, 640, 420, 160.0f, 0, 0, 0, 0);
+        CHECK(c->panel_y >= -0.5f && c->panel_y + c->panel_h <= 420.0f + 0.5f,
+              "%s: the list overlay must stay inside the viewport (%.1f..%.1f)", where,
+              (double)c->panel_y, (double)(c->panel_y + c->panel_h));
+        check_clip_balance(c, where, 0, -1);
+        pad(c, VELUM_BTN_B); pad(c, 0);
+        API()->destroy(c);
+    }
+}
+
+/* A crowded glyph atlas used to be a permanent dead end: the packer refused every new glyph for
+ * the rest of the process. It now resets and re-warms once, and the caller repaints because every
+ * uv moved. The logic suite runs with no rasterizer, which is enough to drive the cache-exhaustion
+ * path: glyph_lookup scans the table before any bitmap is ever asked for. */
+static void test_atlas_reset_recovery(void) {
+    velum_atlas_t a;
+    CHECK(velum_atlas_init(&a, NULL, NULL, NULL, NULL) == 1, "the atlas must initialise");
+    CHECK(a.full == 0, "a fresh atlas must not be full");
+
+    /* A direct reset must clear both the cursor and the no-longer-referenced rows. */
+    a.shelf_x = 900; a.shelf_y = 2000; a.shelf_h = 48; a.full = 1;
+    a.glyphs[0].used = 1; a.glyphs[17].used = 1;
+    velum_atlas_reset(&a);
+    CHECK(a.shelf_x == 1 && a.shelf_y == 1 && a.shelf_h == 0,
+          "a reset must rewind the shelf cursor, got %u/%u/%u", a.shelf_x, a.shelf_y, a.shelf_h);
+    CHECK(a.full == 0, "a reset must clear the full flag");
+    CHECK(a.glyphs[0].used == 0 && a.glyphs[17].used == 0,
+          "a reset must drop every cached row");
+
+    /* Fill the hash table so the next lookup finds no free slot: that is what the shelf overflow
+     * looks like from the cache's side, and it is the cheap headless way to reach the recovery. */
+    for (uint32_t i = 0; i < VELUM_GLYPH_SLOTS; ++i) {
+        a.glyphs[i].used = 1;
+        a.glyphs[i].cp = 0x100000u + i;
+    }
+    a.shelf_x = 1234; a.shelf_y = 2040; a.shelf_h = 40; a.full = 0;
+    /* A non-NULL face keeps the warm pass running; the build has no rasterizer, so every glyph
+     * simply keeps its estimator advance, which is all this test needs. */
+    int dummy_font = 0;
+    a.font = (velum_font_t *)&dummy_font;
+
+    velum_cmd_t k;
+    memset(&k, 0, sizeof k);
+    k.kind = VELUM_CMD_TEXT;
+    k.text = "A";
+    k.size = 32.0f;
+    k.tier = 1;
+
+    int32_t reset = velum_atlas_warm_cmds(&a, NULL, &k, 1);
+    CHECK(reset == 1, "an exhausted cache must report that it reset, got %d", reset);
+    CHECK(a.full == 0, "the recovery must leave the atlas usable");
+    CHECK(a.shelf_x == 1 && a.shelf_y == 1 && a.shelf_h == 0,
+          "the recovery must rewind the shelf cursor, got %u/%u/%u",
+          a.shelf_x, a.shelf_y, a.shelf_h);
+    CHECK(a.glyphs[0].used == 0, "the recovery must have dropped the old rows");
+
+    /* A second warm on a now-healthy atlas is a no-op, which is what keeps the backends from
+     * repainting every frame. */
+    CHECK(velum_atlas_warm_cmds(&a, NULL, &k, 1) == 0,
+          "a healthy atlas must not report a reset");
+
+    a.font = NULL;
+    velum_atlas_destroy(&a);
+}
+
 void run_suite_layout(void) {
     test_layout_and_hit();
     test_slider_value_format();
@@ -1441,4 +1799,8 @@ void run_suite_layout(void) {
     test_opaque_and_terminal_presets();
     test_drawer_slide_moves_clip();
     test_large_page_viewport_culling();
+    test_display_classes_and_viewport_fit();
+    test_runtime_display_switch();
+    test_asymmetric_insets_and_tight_surfaces();
+    test_atlas_reset_recovery();
 }

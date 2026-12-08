@@ -144,13 +144,100 @@ one is a bug, not a style opinion.
 
 ## 1. Scale and grid
 
+The theme is authored entirely in dp, and dp becomes a pixel in exactly one place
+(`scale_for` in `src/velum_layout.c`). That single step is where the class of screen enters,
+because dp alone cannot answer it: the same 1080p panel is a 6-inch phone at 30 cm and a 65-inch
+television at 3 m.
+
+### Display class (`velum_display_class_t`)
+
+`velum_config_t::display_class` (or `api->set_display_class` at runtime) selects the viewing
+condition. `VELUM_DISPLAY_AUTO` is the historical rule and keeps a host that never declares the
+field byte-identical to the pre-field library.
+
 ```
-ui_scale = clamp(viewport_height_px / 720.0, 0.85, 2.5) * user_scale
+short_px = min(width, height)
+safe_w   = width  - ins_l - ins_r      (falls back to width  if < 1)
+safe_h   = height - ins_t - ins_b      (falls back to height if < 1)
+density  = dpi > 0 ? dpi / 160 : 0     (160 = the design baseline)
 ```
 
-A 1080p phone lands at 1.5, a 720p handheld at 1.0, a 4K desktop at the 2.5 clamp.
+| Class | Base scale | Clamp |
+|---|---|---|
+| `AUTO` | `short_px / 720` | `[0.85, 2.5]` |
+| `HANDHELD` | `density × 0.70`, else `short_px / 720 × 1.12` | `[0.85, 3.0]` |
+| `TABLET` | `density × 0.85`, else `short_px / 720 × 0.80` | `[0.85, 3.0]` |
+| `DESKTOP` | `density`, else `short_px / 1080` | `[0.85, 3.5]` |
+| `TV` | `short_px / 720 × 1.20` | `[0.85, 4.0]` |
+
+The `0.70` and `0.85` factors exist because dp here is a 720-baseline virtual unit, not Android's
+physical dp: a literal `dpi / 160` would give a 420 dpi phone 2.63 and leave it a ~360 dp virtual
+screen, where the drawer's 640 dp max height and the eight-row overlay no longer fit.
+
+### The two caps
+
+Every class **except** `AUTO` adds a viewport-fit cap to the base, before `user_scale`:
+
+```
+fit_cap = max(0.5, min(safe_h / 560, safe_w / 460))
+base    = min(base, fit_cap)
+```
+
+460 × 560 dp is the slimmest honest layout: the two-column card plus its hint bar. After
+`user_scale`, every class (including `AUTO`) takes a survival cap, so a host asking for 3× on a
+small window cannot size the panel off the screen:
+
+```
+scale = max(0.5, min(base × user_scale, max(0.5, min(safe_h / 400, safe_w / 320))))
+```
+
+`AUTO` deliberately skips the fit cap: it is the historical rule, and changing it would move
+every existing frame.
+
+### `dpi` is the logical density, not the panel ppi
+
+One meaning across platforms, 160 = one dp is one pixel: Android
+`DisplayMetrics.densityDpi`; Apple `160 × backing scale factor` (a Retina panel reports 320, not
+460); Windows `GetDpiForWindow() × 160/96`; SDL/GLFW `160 × content scale`. `0` means
+unspecified, and each class then takes its viewport fallback. Only `HANDHELD`, `TABLET` and
+`DESKTOP` read it — `AUTO` and `TV` are viewport-driven by design.
+
+### Runtime switching
+
+`api->set_display_class` changes the class on a live menu: page, focus, values and the restart
+baseline are untouched. Scroll offsets are stored in pixels, so `velum_layout_frame` rescales
+`scroll`, `scroll_target`, `scroll_band`, `scroll_band_s` and the info modal's scroll by
+`new_scale / old_scale` whenever the scale changes, keeping the list at the same dp position. The
+focus pill is placed rather than glided for that frame (`focus_valid = 0`).
+
+A crowded 2048² glyph atlas is not a dead end: when the shelf or the glyph table cannot take a
+glyph, `velum_atlas_warm_cmds` resets the cache, re-warms the frame once and returns 1, and the
+backend repaints (`chrome_dirty`) because every uv moved.
+
+### Hint-bar clearance
+
+The hint bar is painted last and owns the bottom edge of the safe area, so no panel may run
+under it:
+
+```
+reserve  = type_caption × scale × 2.4 + pad_y × scale × 0.9
+hint_top = height - ins_b - reserve
+```
+
+The drawer caps its height at `hint_top`, and the card's height budget and placement both stop
+there. The bar itself drops trailing hints that would leave `width - ins_r`, and clips a single
+over-wide hint with one balanced push/pop rather than painting past the safe area.
 
 Grid: `4, 8, 12, 16, 24, 32 dp`. Every margin, gap and padding is one of these. Nothing between.
+
+| Snapshot | Screen | Class | Scale |
+|---|---|---|---|
+| `52_display_handheld_phone_zh.png` | 2400 × 1080 | `HANDHELD` @ 420 | 1.84 |
+| `53_display_portrait_phone_zh.png` | 1080 × 2400 | `HANDHELD` @ 420 | 1.84 |
+| `54_display_tablet_card_en.png` | 2560 × 1600 | `TABLET` @ 320 | 1.70 |
+| `55_display_desktop_1440p_en.png` | 2560 × 1440 | `DESKTOP` @ 200 | 1.25 |
+| `56_display_desktop_21x9_zh.png` | 3440 × 1440 | `DESKTOP` @ 160 | 1.00 |
+| `57_display_tv_4k_card_zh.png` | 3840 × 2160 | `TV`, 5% overscan | 3.47 |
 
 Type ramp — exactly three sizes:
 

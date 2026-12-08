@@ -423,11 +423,23 @@ static void list_layout(velum_context_t *c, const velum_layout_t *L, const velum
     float lh = (float)shown * row_h + pad * 1.5f;
     float pager_h = show_pager ? t->line_caption * s + 16.0f * s : 0.0f;
     float max_h = L->H - L->ins_t - L->ins_b - pad * 2.0f;
+
+    /* A surface whose rows and pager cannot fit the safe area tightens its rows instead of
+     * drawing the last one past its own border. The panel height is capped just below, so an
+     * unshrunk list would silently overflow the panel it is drawn into. Never triggers at a
+     * 560 dp-tall safe area, which is what the viewport-fit cap in scale_for guarantees for any
+     * class other than AUTO. */
+    if (shown > 0u && lh + pager_h > max_h) {
+        float floor_h = t->type_body * s * 1.35f;
+        float tight = (max_h - pad * 1.5f - pager_h) / (float)shown;
+        row_h = tight > floor_h ? tight : floor_h;
+        lh = (float)shown * row_h + pad * 1.5f;
+    }
     float panel_h = lh + pager_h;
     if (panel_h > max_h) panel_h = max_h;
 
     float lw = t->overlay_w * s;
-    float avail_w = L->W - 2.0f * (L->ins_l + pad);
+    float avail_w = L->W - L->ins_l - L->ins_r - 2.0f * pad;
     if (lw > avail_w) lw = avail_w;
 
     M.w = lw; M.h = panel_h;
@@ -442,6 +454,18 @@ static void list_layout(velum_context_t *c, const velum_layout_t *L, const velum
      * selection glides instead of cutting. It stays inside the page being drawn. */
     uint32_t page_rows = 0;
     for (uint32_t i = 0; i < page_size && first + i < n; ++i) ++page_rows;
+
+    /* Only reachable on a safe area shorter than the pager plus the type-body row floor: the rows
+     * would otherwise paint past the panel's own bottom border. One balanced pair, and only in
+     * this case, so an ordinary surface still emits no clip command. */
+    float rows_top = M.y + pad * 0.75f;
+    float rows_limit = M.y + M.h - pager_h;
+    int32_t rows_clipped = (shown > 0u && rows_top + (float)shown * row_h > rows_limit + 0.5f);
+    float clip_h = rows_limit - rows_top + pad * 0.25f;
+    if (clip_h < 0.0f) clip_h = 0.0f;
+    if (rows_clipped)
+        velum_clip_push(c, M.x + pad * 0.5f, rows_top - pad * 0.25f, M.w - pad, clip_h);
+
     {
         float sel_row = velum_clampf(c->overlay_sel_anim.x, 0.0f,
                                      page_rows > 0u ? (float)page_rows - 1.0f : 0.0f);
@@ -511,6 +535,9 @@ static void list_layout(velum_context_t *c, const velum_layout_t *L, const velum
             velum_text(c, check_x, ry + row_h * 0.5f - check_size * 0.52f, check_w,
                        "\xE2\x9C\x93", 1, t->accent, 0);
     }
+
+    /* Popped before the page-change transform, so the pair is closed on every path. */
+    if (rows_clipped) velum_clip_pop(c);
 
     /* A page change slides the rows in from the direction of travel and fades them up. The
      * highlight is left out: the selection was already placed on the entering page's first row,
@@ -651,7 +678,7 @@ static void confirm_layout(velum_context_t *c, const velum_layout_t *L, const ve
     int32_t panel_start = c->cmd_n;
 
     float mw = t->modal_w * s;
-    float avail = L->W - 2.0f * (L->ins_l + pad);
+    float avail = L->W - L->ins_l - L->ins_r - 2.0f * pad;
     if (mw > avail) mw = avail;
 
     /* The modal is `modal_h` tall unless the wrapped body needs more: the title block, the

@@ -49,6 +49,7 @@ typedef struct velum_atlas_t {
     velum_font_t        *font;      /* NULL in a build with no rasterizer */
     velum_glyph_t       *glyphs;
     uint32_t             shelf_x, shelf_y, shelf_h;
+    int32_t              full;      /* a glyph could not be placed: the warm pass must reset */
     velum_atlas_upload_fn upload;
     void                *upload_user;
 } velum_atlas_t;
@@ -77,9 +78,16 @@ float velum_atlas_measure(velum_atlas_t *a, const velum_context_t *ctx, const ch
                           int32_t tier, float size_px);
 
 /* Rasterizes every codepoint the frame's text commands can reach -- plus U+2026, which a
- * truncation may append -- so all new rows exist before any pass opens. A no-op with no font. */
-void velum_atlas_warm_cmds(velum_atlas_t *a, const velum_context_t *ctx,
-                           const velum_cmd_t *cmds, int32_t cmd_n);
+ * truncation may append -- so all new rows exist before any pass opens. A no-op with no font.
+ *
+ * Returns 1 when the atlas was exhausted and had to be reset and re-warmed: every existing row's
+ * uv is stale from that point, so the caller must repaint (the backends set chrome_dirty). */
+int velum_atlas_warm_cmds(velum_atlas_t *a, const velum_context_t *ctx,
+                          const velum_cmd_t *cmds, int32_t cmd_n);
+
+/* Drops every cached glyph and restarts the shelf cursor. The texture is left alone: stale rows
+ * simply stop being referenced, and the next frame's warm pass fills in what it needs. */
+void velum_atlas_reset(velum_atlas_t *a);
 
 /* Emits one VELUM_CMD_TEXT as glyph quads through push_quad. */
 void velum_atlas_emit_text(velum_atlas_t *a, const velum_context_t *ctx, const velum_cmd_t *k,

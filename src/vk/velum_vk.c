@@ -151,8 +151,9 @@ static int vk_render(void *impl, velum_context_t *c, const velum_frame_t *f) {
     m->n_tv = 0;
 
     /* Warm every glyph the frame will draw before any pass opens, so the atlas upload below has
-     * the complete set of new rows and no pass ever needs a mid-frame copy. */
-    velum_atlas_warm_cmds(&m->glyph_atlas, c, c->cmds, c->cmd_n);
+     * the complete set of new rows and no pass ever needs a mid-frame copy. A crowded atlas is
+     * reset and re-warmed here; the result says the texture changed and needs one more frame. */
+    if (velum_atlas_warm_cmds(&m->glyph_atlas, c, c->cmds, c->cmd_n)) c->chrome_dirty = 1;
 
     vk_frame_u u;
     memset(&u, 0, sizeof u);

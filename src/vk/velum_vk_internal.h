@@ -25,7 +25,7 @@
 #define VK_MAX_RECTS       4096
 #define VK_MAX_TV          65536
 #define VK_FRAMES          3
-#define VK_STAGING_BYTES   (1u << 20)     /* 1 MiB per ring: ~1000 glyphs at 32 px */
+#define VK_STAGING_BYTES   (2u << 20)     /* 2 MiB per ring: a 4K frame's glyphs at 39 px */
 #define VK_PENDING_REGIONS 384
 #define VK_MAX_FORMATS     4
 #define VK_MAX_FB          16

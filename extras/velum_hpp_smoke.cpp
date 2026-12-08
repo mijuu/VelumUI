@@ -90,6 +90,7 @@ int main(int argc, char **argv) {
     empty.open(0);
     empty.set_value("sr", velum_value_t{});
     empty.set_layout_preset(VELUM_LAYOUT_CARD_CENTER);
+    empty.set_display_class(VELUM_DISPLAY_TV);
     empty.set_item_hidden("sr", true);
     (void)empty.lifecycle();
     (void)empty.want_frame(0);
@@ -122,6 +123,7 @@ int main(int argc, char **argv) {
     ui.set_locale("en");
     ui.set_user_scale(1.25f);
     ui.set_layout_preset(VELUM_LAYOUT_CARD_CENTER);
+    ui.set_display_class(VELUM_DISPLAY_DESKTOP);
     ui.set_item_hidden("mode", true);
     ui.post_toast("hello", VELUM_TOAST_ICON_SUCCESS, 1200);
     (void)ui.needs_restart();

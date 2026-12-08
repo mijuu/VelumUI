@@ -982,6 +982,14 @@ void velum_render(velum_context_t *c, int64_t now_ns, const velum_frame_t *f) {
  * Create / destroy
  * ------------------------------------------------------------------------------------------- */
 
+/* Out-of-range is a host mistake, not a feature: fall back to the historical rule rather than
+ * guessing at a class the library does not have. */
+static velum_display_class_t clamp_display_class(velum_display_class_t cls) {
+    if ((int)cls < (int)VELUM_DISPLAY_AUTO || (int)cls > (int)VELUM_DISPLAY_TV)
+        return VELUM_DISPLAY_AUTO;
+    return cls;
+}
+
 static velum_context_t *ctx_create(const velum_config_t *cfg) {
     if (!cfg) return NULL;
 
@@ -993,6 +1001,7 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
     size_t cfg_n = cfg->struct_size ? (size_t)cfg->struct_size : sizeof *cfg;
     if (cfg_n > sizeof *cfg) cfg_n = sizeof *cfg;
     velum_copy_struct(&c->cfg, sizeof c->cfg, cfg, (uint32_t)cfg_n);
+    c->cfg.display_class = clamp_display_class(c->cfg.display_class);
 
     /* The chrome descriptor is a pointer now, so there are two questions: was the pointer field
      * itself declared, and does the struct it points at declare each string? The host's copy is
@@ -1172,6 +1181,19 @@ void velum_set_user_scale(velum_context_t *c, float user_scale) {
     if (fabsf(s - c->cfg.user_scale) < 1e-6f) return;
     c->cfg.user_scale = s;
     /* Every row's geometry changed scale: the pill is recomputed on the next layout. */
+    c->focus_valid = 0;
+    c->chrome_dirty = 1;
+}
+
+/* Out-of-range is a host mistake, not a feature: fall back to the historical rule rather than
+ * guessing at a class the library does not have. */
+void velum_set_display_class(velum_context_t *c, velum_display_class_t display_class) {
+    if (!c) return;
+    velum_display_class_t next = clamp_display_class(display_class);
+    if (next == clamp_display_class(c->cfg.display_class)) return;
+    c->cfg.display_class = next;
+    /* Same contract as set_user_scale: the geometry changed, nothing else did. The scroll
+     * offsets are in pixels, so velum_layout_frame rescales them when it sees the new scale. */
     c->focus_valid = 0;
     c->chrome_dirty = 1;
 }
@@ -1379,7 +1401,8 @@ static const velum_api_t g_api = {
     velum_open_host_confirm,
     velum_set_item_hidden,
     velum_reset_all_defaults,
-    velum_for_each_value
+    velum_for_each_value,
+    velum_set_display_class
 };
 
 VELUM_EXPORT const velum_api_t *velum_get_api(uint32_t version) {

@@ -142,7 +142,7 @@ static void info_layout(velum_context_t *c, const velum_layout_t *L, const velum
     int32_t panel_start = c->cmd_n;
 
     float mw = t->info_modal_w * s;
-    float avail = L->W - 2.0f * (L->ins_l + pad);
+    float avail = L->W - L->ins_l - L->ins_r - 2.0f * pad;
     if (mw > avail) mw = avail;
     if (mw < 1.0f) return;
 

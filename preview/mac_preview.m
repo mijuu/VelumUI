@@ -180,6 +180,9 @@ typedef struct {
     const char *backend;    /* "metal" (default) or "vulkan": which renderer writes the PNG */
     int vk_dynamic;         /* 1 = ask for VK_KHR_dynamic_rendering, 0 = use a render pass */
     const char *locale;     /* BCP 47 tag handed to the library; NULL derives it from `zh` */
+    velum_display_class_t display_class;  /* shot: which screen class the layout assumes */
+    float dpi;              /* shot: logical density handed to the library; 0 = 320 */
+    int overscan;           /* shot: simulate a TV's 5% overscan on all four sides */
 } opts_t;
 
 /* Named preview states. A state owns the menu content: which overlay, page, toast or edge case
@@ -857,6 +860,7 @@ static int run_headless(const opts_t *o) {
         cfg.user_scale = 0;
         cfg.locale = o->locale ? o->locale : (o->zh ? "zh-Hans" : "en");
         cfg.font_path = o->font_path;
+        cfg.display_class = o->display_class;
 
         int W = o->w, H = o->h;
 
@@ -918,11 +922,20 @@ static int run_headless(const opts_t *o) {
         VELUM_INIT_STRUCT(&f);
         f.width = (uint32_t)W;
         f.height = (uint32_t)H;
-        f.dpi = 320.0f;
+        f.dpi = o->dpi > 0.0f ? o->dpi : 320.0f;
         f.safe_insets[0] = 0.0f; f.safe_insets[1] = 0.0f;
         f.safe_insets[2] = 0.0f; f.safe_insets[3] = 0.0f;
-        if (W > H * 2) {                       /* a 20:9 phone: a camera cutout on the left */
+        if (o->overscan) {
+            /* A television may crop the scan-out: 5% off every edge is the conservative case, and
+             * it is exactly what makes the TV class's fit cap visible in shot 57. */
+            f.safe_insets[0] = (float)W * 0.05f;
+            f.safe_insets[1] = (float)H * 0.05f;
+            f.safe_insets[2] = (float)W * 0.05f;
+            f.safe_insets[3] = (float)H * 0.05f;
+        } else if (W > H * 2) {                /* a 20:9 phone: a camera cutout on the left */
             f.safe_insets[0] = 64.0f;
+        } else if (H > W * 2) {                /* portrait: the same cutout on the top edge */
+            f.safe_insets[1] = 64.0f;
         }
         f.target_is_srgb = o->srgb ? 1 : 0;
         f.backdrop_uv_rect[0] = 0.0f; f.backdrop_uv_rect[1] = 0.0f;
@@ -992,13 +1005,26 @@ static void apply_shot_extras(const char *extra, opts_t *o) {
         if (!strcmp(p, "toast")) o->toast = 1;
         else if (!strcmp(p, "long")) o->long_labels = 1;
         else if (!strcmp(p, "longseg")) o->long_segmented = 1;
+        else if (!strcmp(p, "overscan")) o->overscan = 1;
+        else if (!strncmp(p, "display=", 8)) {
+            const char *v = p + 8;
+            if (!strcmp(v, "auto")) o->display_class = VELUM_DISPLAY_AUTO;
+            else if (!strcmp(v, "handheld")) o->display_class = VELUM_DISPLAY_HANDHELD;
+            else if (!strcmp(v, "tablet")) o->display_class = VELUM_DISPLAY_TABLET;
+            else if (!strcmp(v, "desktop")) o->display_class = VELUM_DISPLAY_DESKTOP;
+            else if (!strcmp(v, "tv")) o->display_class = VELUM_DISPLAY_TV;
+            else fprintf(stderr, "velum preview: unknown display class '%s'\n", v);
+        } else if (!strncmp(p, "dpi=", 4)) {
+            o->dpi = (float)atof(p + 4);
+        }
         p = comma ? comma + 1 : NULL;
     }
 }
 
 /* One data file drives every headless target. Rows are:
  * targets|out|scene|theme|layout|lang|state|extra|size|srgb|pad|anchor|rail|vk_dynamic
- * `targets` is a string of m/v/f; `extra` is a comma list of toast/long/longseg. */
+ * `targets` is a string of m/v/f; `extra` is a comma list of toast/long/longseg, plus the
+ * display rows: display=auto|handheld|tablet|desktop|tv, dpi=<number>, overscan. */
 static int run_shots(const char *path, char target, const char *outdir) {
     FILE *f = fopen(path, "r");
     if (!f) {

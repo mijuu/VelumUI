@@ -507,6 +507,11 @@ static int mtl_render(void *impl, velum_context_t *c, const velum_frame_t *f) {
 
     blur_textures(m, (uint32_t)target.width, (uint32_t)target.height);
 
+    /* Warm every glyph this frame will draw before any encoder exists, so a crowded atlas can be
+     * reset and re-warmed here rather than failing to build a glyph mid-pass. The upload writes
+     * into the shared-storage texture directly, which is only legal outside a render pass. */
+    if (velum_atlas_warm_cmds(&m->glyph_atlas, c, c->cmds, c->cmd_n)) c->chrome_dirty = 1;
+
     frame_u U;
     memset(&U, 0, sizeof U);
     U.size[0] = m->W; U.size[1] = m->H;

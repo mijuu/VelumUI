@@ -92,6 +92,34 @@ typedef enum velum_layout_preset_t {
     VELUM_LAYOUT_CARD_CENTER = 1   /* centered two-column card (console settings app) */
 } velum_layout_preset_t;
 
+/* Which kind of screen the menu is being drawn on. The theme stays in dp; this only decides how
+ * a dp becomes a pixel, because the same 1080p panel is a 6-inch handheld at 30 cm and a 65-inch
+ * television at 3 m.
+ *
+ *   AUTO      the historical rule: scale with the viewport height and nothing else. Keeps a
+ *             host that never sets this field byte-identical to the pre-field library.
+ *   HANDHELD  a phone or a handheld console, ~30 cm. Uses dpi when the host reports it, so type
+ *             keeps a constant physical size across a 720p and a 1080p panel.
+ *   TABLET    a tablet at ~40 cm: the same physical type as a handheld, but it may sit a little
+ *             further away, so it is scaled up slightly.
+ *   DESKTOP   a monitor at ~60 cm. dpi here is the platform's logical density (see
+ *             velum_frame_t::dpi), not the physical panel ppi, so a Retina display is not
+ *             over-scaled.
+ *   TV        a television at ~3 m, the 10-foot case. Always viewport-driven: a TV's dpi is
+ *             meaningless from across a room, and its scan-out may overscan.
+ *
+ * Every class except AUTO is additionally capped so the panel fits the safe area: a host that
+ * relocates the window at runtime (a phone docked to a monitor, a console switching handheld to
+ * docked) can simply call api->set_display_class and the next frame re-lays out. No surface or
+ * swapchain state is owned by the library, so the switch costs one layout pass. */
+typedef enum velum_display_class_t {
+    VELUM_DISPLAY_AUTO     = 0,  /* viewport height only (historical default) */
+    VELUM_DISPLAY_HANDHELD = 1,  /* phone / handheld console, ~30 cm */
+    VELUM_DISPLAY_TABLET   = 2,  /* tablet, ~40 cm */
+    VELUM_DISPLAY_DESKTOP  = 3,  /* monitor, ~60 cm */
+    VELUM_DISPLAY_TV       = 4   /* television, ~3 m, 10-foot UI */
+} velum_display_class_t;
+
 /* A color authored in sRGB, straight (non-premultiplied) alpha. */
 typedef struct velum_color_t { float r, g, b, a; } velum_color_t;
 
@@ -628,6 +656,12 @@ typedef struct velum_config_t {
      * the host, for a game that binds it to something else. The stick never navigates the
      * controller test surface, because that surface's whole job is to display it raw. */
     int32_t disable_stick_nav;
+
+    /* Which kind of screen this is (appended: hosts must recompile). See
+     * velum_display_class_t. VELUM_DISPLAY_AUTO (0, the default) keeps the historical
+     * viewport-height scaling, so an old host is unaffected. Changeable at runtime with
+     * api->set_display_class. */
+    velum_display_class_t display_class;
 } velum_config_t;
 
 /* ---------------------------------------------------------------------------------------------
@@ -637,7 +671,16 @@ typedef struct velum_config_t {
 typedef struct velum_frame_t {
     uint32_t struct_size;
     uint32_t width, height;      /* target pixels */
-    float dpi;                   /* 0 = 160 (Android's baseline) */
+    /* Logical density in dpi, with one meaning across platforms: 160 = the design baseline,
+     * where one dp is one pixel. Report the platform's *logical* value, not the physical panel
+     * ppi:
+     *   Android  DisplayMetrics.densityDpi
+     *   Apple    160 * UIScreen/backing scale factor (so Retina reports 320, not 460)
+     *   Windows  GetDpiForWindow() * (160 / 96)
+     *   SDL/GLFW 160 * content scale
+     * 0 means unspecified: each display class then falls back to a viewport-based rule. Only
+     * HANDHELD, TABLET and DESKTOP read it; AUTO and TV are viewport-driven by design. */
+    float dpi;
     float safe_insets[4];        /* left, top, right, bottom, in pixels */
     uint32_t pre_transform_deg;  /* 0/90/180/270: content is drawn upright, host rotates */
     int32_t target_is_srgb;      /* 1 = the target format encodes sRGB */
@@ -851,6 +894,13 @@ typedef struct velum_api_t {
      * or a "diff my menu against the defaults" check. Read-only presentation items, ROWs that hold
      * no value and action bars are skipped, because none of them can be restored with set_value. */
     void (*for_each_value)(velum_context_t *ctx, velum_visit_value_fn visit, void *user);
+
+    /* Change the screen class at runtime (appended): a phone docked to a monitor, a handheld
+     * switching to TV out, a window dragged to a projector. The next frame re-lays out at the
+     * new scale; page, focus, values and the restart baseline are untouched, and scroll offsets
+     * are rescaled so the list stays where the player left it. An out-of-range value is treated
+     * as VELUM_DISPLAY_AUTO. */
+    void (*set_display_class)(velum_context_t *ctx, velum_display_class_t display_class);
 } velum_api_t;
 
 /* The only exported symbol needed for dlopen use. Returns NULL for an unknown version. */

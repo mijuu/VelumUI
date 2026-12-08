@@ -267,6 +267,10 @@ public:
     void set_user_scale(float scale) noexcept {
         if (ctx_ && VELUM_API_HAS(api_, set_user_scale)) api_->set_user_scale(ctx_, scale);
     }
+    void set_display_class(velum_display_class_t display_class) noexcept {
+        if (ctx_ && VELUM_API_HAS(api_, set_display_class))
+            api_->set_display_class(ctx_, display_class);
+    }
     void set_locale(const char *locale) noexcept {
         if (ctx_ && VELUM_API_HAS(api_, set_locale)) api_->set_locale(ctx_, locale);
     }

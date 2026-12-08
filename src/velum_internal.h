@@ -685,6 +685,7 @@ int32_t velum_row_select_form(const velum_context_t *c, const velum_item_t *it);
  * page, focus and values; only what the field controls changes, on the next frame. */
 void velum_set_layout_preset(velum_context_t *c, velum_layout_preset_t preset);
 void velum_set_user_scale(velum_context_t *c, float user_scale);
+void velum_set_display_class(velum_context_t *c, velum_display_class_t display_class);
 void velum_set_locale(velum_context_t *c, const char *locale);
 
 /* Open on a named page. On a closed menu this opens it and fires on_open; on an open menu it is

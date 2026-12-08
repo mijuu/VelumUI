@@ -56,3 +56,15 @@ mv|49_rail_action_drawer_rest_zh.png|castle|slate|drawer|zh|default|-|2400x1080|
 mvf|50_preset_ja_drawer.png|castle|obsidian|drawer|ja|changed|-|2400x1080|1|playstation|-|0|1
 mvf|51_preset_zh_hant_card.png|castle|slate|card|zh-Hant|changed|-|1920x1080|1|switch|-|0|1
 v|01_ps5_drawer_zh_rp.png|castle|obsidian|drawer|zh|default|-|2400x1080|1|-|-|0|0
+
+# The four viewing conditions the display class exists for. Same design, same dp grid, four
+# different screens: a handheld phone landscape and portrait, a tablet, two desktops (16:9 and
+# 21:9), and a 4K television with 5% overscan. Rows 52-57 all use `display=` (and `dpi=` where a
+# physical or logical density is meaningful) rather than `user_scale`, so what they measure is the
+# library's own rule, not a host override.
+mv|52_display_handheld_phone_zh.png|castle|obsidian|drawer|zh|default|display=handheld,dpi=420|2400x1080|1|-|-|0|1
+mv|53_display_portrait_phone_zh.png|castle|obsidian|drawer|zh|default|display=handheld,dpi=420|1080x2400|1|-|-|0|1
+mv|54_display_tablet_card_en.png|castle|slate|card|en|default|display=tablet,dpi=320|2560x1600|1|-|-|0|1
+mv|55_display_desktop_1440p_en.png|castle|slate|card|en|default|display=desktop,dpi=200|2560x1440|1|-|-|0|1
+mv|56_display_desktop_21x9_zh.png|castle|obsidian|drawer|zh|default|display=desktop,dpi=160|3440x1440|1|-|-|0|1
+mv|57_display_tv_4k_card_zh.png|castle|obsidian|card|zh|default|display=tv,overscan|3840x2160|1|-|-|0|1

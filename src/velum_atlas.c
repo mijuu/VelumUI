@@ -70,8 +70,11 @@ static int glyph_build(velum_atlas_t *a, velum_glyph_t *g, uint32_t cp, float si
      * then simply gets another chance next frame. */
     uint32_t sx = a->shelf_x, sy = a->shelf_y, sh = a->shelf_h;
     if (!atlas_alloc(a, bmp.w, bmp.h, &u0, &v0)) {
+        /* The atlas itself is exhausted, not the frame: mark it so the warm pass can start over
+         * instead of asking for the same glyph forever. */
+        a->full = 1;
         free(bmp.pixels);
-        return 0;   /* atlas full: retry next frame rather than draw garbage */
+        return 0;
     }
 
     int accepted = 1;
@@ -107,7 +110,13 @@ static int glyph_build(velum_atlas_t *a, velum_glyph_t *g, uint32_t cp, float si
 static const velum_glyph_t *glyph_get(velum_atlas_t *a, uint32_t cp, float size, uint8_t style,
                                       float *advance) {
     uint32_t k = glyph_lookup(a->glyphs, cp, size, style);
-    if (k >= VELUM_GLYPH_SLOTS) { *advance = size * 0.55f; return NULL; }
+    if (k >= VELUM_GLYPH_SLOTS) {
+        /* The cache has no free slot: a reset is the only way back, and the warm pass needs to
+         * know that as well. */
+        a->full = 1;
+        *advance = size * 0.55f;
+        return NULL;
+    }
     if (!a->glyphs[k].used && !glyph_build(a, &a->glyphs[k], cp, size, style)) {
         *advance = size * 0.55f;
         return NULL;
@@ -144,6 +153,17 @@ void velum_atlas_destroy(velum_atlas_t *a) {
     memset(a, 0, sizeof *a);
 }
 
+void velum_atlas_reset(velum_atlas_t *a) {
+    if (!a || !a->glyphs) return;
+    /* The shelf cursor and the glyph table are the only allocation state. The texture is left
+     * alone: stale rows simply stop being referenced, exactly as a locale change leaves them. */
+    memset(a->glyphs, 0, (size_t)VELUM_GLYPH_SLOTS * sizeof *a->glyphs);
+    a->shelf_x = 1;
+    a->shelf_y = 1;
+    a->shelf_h = 0;
+    a->full = 0;
+}
+
 void velum_atlas_set_locale(velum_atlas_t *a, const char *locale, const char *font_path) {
     if (!a || !a->glyphs) return;
     /* Faces first: if the new one cannot be opened the atlas keeps measuring through the
@@ -152,10 +172,7 @@ void velum_atlas_set_locale(velum_atlas_t *a, const char *locale, const char *fo
     a->font = velum_font_create(locale, font_path);
     /* Every cached glyph belongs to the old face's rendering of its codepoint, and the cache key
      * carries no locale, so the table has to start over. */
-    memset(a->glyphs, 0, (size_t)VELUM_GLYPH_SLOTS * sizeof *a->glyphs);
-    a->shelf_x = 1;
-    a->shelf_y = 1;
-    a->shelf_h = 0;
+    velum_atlas_reset(a);
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -185,9 +202,8 @@ float velum_atlas_measure(velum_atlas_t *a, const velum_context_t *ctx, const ch
     return w;
 }
 
-void velum_atlas_warm_cmds(velum_atlas_t *a, const velum_context_t *ctx,
-                           const velum_cmd_t *cmds, int32_t cmd_n) {
-    if (!a || !a->glyphs || !a->font || !cmds) return;
+static void warm_pass(velum_atlas_t *a, const velum_context_t *ctx,
+                      const velum_cmd_t *cmds, int32_t cmd_n) {
     for (int32_t i = 0; i < cmd_n; ++i) {
         const velum_cmd_t *k = &cmds[i];
         if (k->kind != VELUM_CMD_TEXT || !k->text) continue;
@@ -202,6 +218,20 @@ void velum_atlas_warm_cmds(velum_atlas_t *a, const velum_context_t *ctx,
         float adv = 0.0f;
         (void)glyph_get(a, 0x2026u, size, style, &adv);
     }
+}
+
+int velum_atlas_warm_cmds(velum_atlas_t *a, const velum_context_t *ctx,
+                          const velum_cmd_t *cmds, int32_t cmd_n) {
+    if (!a || !a->glyphs || !a->font || !cmds) return 0;
+    warm_pass(a, ctx, cmds, cmd_n);
+
+    /* A crowded atlas is not a permanent failure: the glyphs this frame still misses are exactly
+     * the ones it just asked for, so one reset plus one more pass recovers all of them. The
+     * caller repaints because the texture now holds new rows. */
+    if (!a->full) return 0;
+    velum_atlas_reset(a);
+    warm_pass(a, ctx, cmds, cmd_n);
+    return 1;
 }
 
 /* Draws the run [s, end) and returns the pen position after it. `sc` is the command's affine

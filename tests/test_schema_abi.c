@@ -577,6 +577,8 @@ _Static_assert(offsetof(velum_api_t, reset_all_defaults) == 288, "velum_api_t.re
 _Static_assert(sizeof(((const velum_api_t *)0)->reset_all_defaults) == 8, "velum_api_t.reset_all_defaults changed width");
 _Static_assert(offsetof(velum_api_t, for_each_value) == 296, "velum_api_t.for_each_value moved");
 _Static_assert(sizeof(((const velum_api_t *)0)->for_each_value) == 8, "velum_api_t.for_each_value changed width");
+_Static_assert(offsetof(velum_api_t, set_display_class) == 304, "velum_api_t.set_display_class moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_display_class) == 8, "velum_api_t.set_display_class changed width");
 
 /* The tail may grow by appending; it may not shrink or be packed. */
 _Static_assert(sizeof(velum_color_t) >= 16, "velum_color_t is smaller than the v1 baseline");
@@ -601,6 +603,9 @@ _Static_assert(offsetof(velum_config_t, be.vk) == 88, "velum_config_t.be.vk move
 _Static_assert(sizeof(((const velum_config_t *)0)->be.vk) == 64, "velum_config_t.be.vk changed width");
 _Static_assert(offsetof(velum_config_t, be.mtl.device) == 88, "velum_config_t.be.mtl.device moved");
 _Static_assert(sizeof(((const velum_config_t *)0)->be.mtl.device) == 8, "velum_config_t.be.mtl.device changed width");
+_Static_assert(offsetof(velum_config_t, display_class) == 180, "velum_config_t.display_class moved");
+_Static_assert(sizeof(((const velum_config_t *)0)->display_class) == 4, "velum_config_t.display_class changed width");
+_Static_assert(sizeof(velum_config_t) == 184, "velum_config_t must stay 184 bytes on a 64-bit target");
 _Static_assert(offsetof(velum_config_t, be.vk.instance) == 88, "velum_config_t.be.vk.instance moved");
 _Static_assert(sizeof(((const velum_config_t *)0)->be.vk.instance) == 8, "velum_config_t.be.vk.instance changed width");
 _Static_assert(offsetof(velum_config_t, be.vk.physical_device) == 96, "velum_config_t.be.vk.physical_device moved");
@@ -3107,6 +3112,89 @@ static void hidden_survives_set_page_test(void) {
     API()->destroy(c);
 }
 
+/* The display class is a config field with a runtime twin. Three things must hold: an old host
+ * that never declares the field gets the historical rule, an out-of-range value is not a crash,
+ * and switching on a live menu is a geometry change only. */
+static void display_class_abi_test(void) {
+    CHECK(VELUM_API_HAS(API(), set_display_class), "set_display_class must be exported");
+
+    /* A host built against the pre-field header declares a struct that ends at the field. */
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.struct_size = (uint32_t)offsetof(velum_config_t, display_class);
+    velum_context_t *shortc = API()->create(&cfg);
+    CHECK(shortc != NULL, "create with a short config must succeed");
+    if (shortc) {
+        CHECK(shortc->cfg.display_class == VELUM_DISPLAY_AUTO,
+              "an undeclared display_class must default to AUTO, got %d",
+              (int)shortc->cfg.display_class);
+        API()->destroy(shortc);
+    }
+
+    /* Out of range, from either direction, is the historical rule rather than a guess. */
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+    cfg.on_action = on_action;
+    cfg.display_class = (velum_display_class_t)99;
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "create with an unknown display_class must succeed");
+    if (!c) return;
+    CHECK(c->cfg.display_class == VELUM_DISPLAY_AUTO,
+          "an unknown display_class must clamp to AUTO, got %d", (int)c->cfg.display_class);
+
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+
+    /* Put the menu in a non-default state so "preserved" means something. */
+    set_i(c, "sr", 1);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    render_null(c, 1920, 1080);
+    velum_value_t before_v;
+    memset(&before_v, 0, sizeof before_v);
+    CHECK(API()->get_value(c, "sr", &before_v), "sr must be readable");
+    int32_t before_page = c->page, before_item = c->item, before_restart = API()->needs_restart(c);
+    float before_scale = c->ui_scale;
+
+    API()->set_display_class(c, VELUM_DISPLAY_DESKTOP);
+    CHECK(c->cfg.display_class == VELUM_DISPLAY_DESKTOP, "the class must land on the context");
+    CHECK(c->chrome_dirty == 1, "a class change must want a repaint");
+    CHECK(c->focus_valid == 0, "the pill has no meaningful previous position after a rescale");
+    CHECK(c->page == before_page && c->item == before_item,
+          "a class change must keep page/focus, got page %d item %d",
+          c->page, c->item);
+    velum_value_t after_v;
+    memset(&after_v, 0, sizeof after_v);
+    CHECK(API()->get_value(c, "sr", &after_v) && after_v.i == before_v.i,
+          "a class change must keep values");
+    CHECK(API()->needs_restart(c) == before_restart,
+          "a class change must not touch the restart baseline");
+
+    /* The scale is the thing that actually changed, and the frame is the thing that applies it. */
+    render_null(c, 1920, 1080);
+    CHECK(fabsf(c->ui_scale - before_scale) > 0.01f,
+          "1920x1080 must rescale between AUTO and DESKTOP, got %.2f -> %.2f",
+          (double)before_scale, (double)c->ui_scale);
+
+    /* Out-of-range through the runtime twin lands on AUTO, not on a stale class. */
+    API()->set_display_class(c, (velum_display_class_t)-3);
+    CHECK(c->cfg.display_class == VELUM_DISPLAY_AUTO,
+          "an unknown runtime class must clamp to AUTO, got %d", (int)c->cfg.display_class);
+
+    /* Switching to the class it is already on is a no-op, not a repaint loop. */
+    c->chrome_dirty = 0;
+    API()->set_display_class(c, VELUM_DISPLAY_AUTO);
+    CHECK(c->chrome_dirty == 0, "setting the current class must not dirty the chrome");
+
+    /* A NULL context is inert, the same as every other runtime setter. */
+    API()->set_display_class(NULL, VELUM_DISPLAY_TV);
+    API()->destroy(c);
+}
+
 static void reset_all_defaults_test(void) {
     velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
     API()->set_schema(c, &g_schema);
@@ -3503,6 +3591,7 @@ void run_suite_schema_abi(void) {
     host_confirm_test();
     host_confirm_survives_set_page_test();
     item_hidden_test();
+    display_class_abi_test();
     hidden_survives_set_page_test();
     reset_all_defaults_test();
     for_each_value_test();

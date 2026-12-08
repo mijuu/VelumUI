@@ -20,6 +20,12 @@ static void clip_content_push(velum_context_t *c, const velum_layout_t *L,
                     L->content_w + 20.0f * s, L->content_h + clip_pad * 2.0f);
 }
 
+/* The hint bar is painted last and owns the bottom edge of the safe area, so the panel must stop
+ * above it. 2.4x the caption is the pill height below, 0.9x pad_y is its margin. */
+static float hint_bar_reserve(const velum_theme_t *t, float s) {
+    return t->type_caption * s * 2.4f + t->pad_y * s * 0.9f;
+}
+
 /* Only actions that currently do something are advertised. The root shows its four navigation
  * hints; a surface supplies its own set through hint_strings, so the bar never names a control
  * the surface does not have. */
@@ -80,7 +86,21 @@ static void paint_hint_bar(velum_context_t *c, const velum_layout_t *L, const ve
     float bw = total + inner * 2.0f;
     float bx = L->ins_l + t->pad_x * s;
     float by = L->H - L->ins_b - bar_h - t->pad_y * s * 0.5f;
-    if (bx + bw > L->W - L->ins_r) bw = L->W - L->ins_r - bx;
+
+    /* The bar is the last thing drawn on the bottom edge, so it may not leave the safe area. Drop
+     * trailing hints first: a hint the player cannot read is worse than a hint not shown, and the
+     * first ones are the ones that actually work everywhere (select, back). Only if a single hint
+     * alone still overflows is it clipped, and then with a balanced push/pop so a normal frame
+     * still adds no clip command at all. */
+    float max_bw = L->W - L->ins_r - bx - t->pad_x * s;
+    if (max_bw < inner * 2.0f) max_bw = inner * 2.0f;
+    while (hn > 1 && total + inner * 2.0f > max_bw) {
+        --hn;
+        total -= widths[hn] + gap;
+    }
+    bw = total + inner * 2.0f;
+    int32_t clipped = 0;
+    if (bw > max_bw) { bw = max_bw; clipped = 1; }
 
     velum_cmd_t *pill = velum_cmd_push(c, VELUM_CMD_RECT);
     if (pill) {
@@ -93,10 +113,12 @@ static void paint_hint_bar(velum_context_t *c, const velum_layout_t *L, const ve
 
     float x = bx + inner;
     float ty = by + bar_h * 0.5f - size * 0.52f;
+    if (clipped) velum_clip_push(c, bx + inner * 0.5f, by, bw - inner, bar_h);
     for (int32_t i = 0; i < hn; ++i) {
         velum_text(c, x, ty, widths[i], hints[i], 2, t->text_secondary, 0);
         x += widths[i] + gap;
     }
+    if (clipped) velum_clip_pop(c);
     /* The hint bar belongs to the panel: it rises and fades with the same progress. */
     velum_cmds_transform(c, start, 0.0f, 0.0f, 1.0f, 0.0f,
                          (1.0f - open_t) * t->button_gap * s, open_t, 0);
@@ -897,7 +919,11 @@ static void layout_drawer(velum_context_t *c, velum_layout_t *L, const velum_the
     }
 
     L->w = total_w;
-    L->h = L->H - L->ins_t - L->ins_b - pad * 1.2f;
+    /* Stop the panel above the hint bar: the bar is painted last and owns the bottom of the safe
+     * area, so a panel that ran under it would be covered rather than shortened. */
+    float max_h = L->H - L->ins_t - L->ins_b - pad * 0.6f - hint_bar_reserve(t, s);
+    if (max_h < 0.0f) max_h = 0.0f;
+    L->h = max_h;
     if (L->h > t->drawer_max_h * s) L->h = t->drawer_max_h * s;
     /* The panel is laid out where it belongs and slid into place by the final transform, so hit
      * zones and the hit-test rect never move with the animation. */
@@ -998,7 +1024,13 @@ static void layout_card(velum_context_t *c, velum_layout_t *L, const velum_theme
 
     float cw = t->max_card_w * s, chh = t->max_card_h * s;
     float avail_w = L->W - L->ins_l - L->ins_r - pad * 1.4f;
-    float avail_h = L->H - L->ins_t - L->ins_b - pad * 1.4f;
+    /* The hint bar owns the bottom of the safe area, so the card's budget ends above it. Doing
+     * this before the clamp (rather than nudging the placed card later) is what makes the fit
+     * guaranteed on a viewport so short that the nudge would hit the top edge. */
+    float top_edge = L->ins_t + pad * 0.7f;
+    float hint_top = L->H - L->ins_b - hint_bar_reserve(t, s);
+    float avail_h = hint_top - top_edge;
+    if (avail_h < 0.0f) avail_h = 0.0f;
     if (cw > avail_w) cw = avail_w;
     if (chh > avail_h) chh = avail_h;
 
@@ -1008,6 +1040,13 @@ static void layout_card(velum_context_t *c, velum_layout_t *L, const velum_theme
     /* Laid out settled and placed by the final transform: hit zones and the hit-test rect stay
      * where the card ends up, never where it currently is mid-animation. */
     L->y = L->ins_t + (L->H - L->ins_t - L->ins_b - chh) * 0.5f;
+
+    /* Centring in the full height can still put the card under the bar on an odd viewport; the
+     * shift keeps it above, and the clamp above already guarantees the shift has room. */
+    if (L->y + L->h > hint_top) {
+        L->y = hint_top - L->h;
+        if (L->y < top_edge) L->y = top_edge;
+    }
 
     c->panel_x = L->x; c->panel_y = L->y; c->panel_w = L->w; c->panel_h = L->h;
 
@@ -1101,16 +1140,88 @@ static void cmd_reset(velum_context_t *c) {
     c->text_arena_used = 0;
 }
 
-static float scale_for(uint32_t h, const velum_config_t *cfg) {
-    float s = h > 0 ? (float)h / 720.0f : 1.0f;
-    if (s < 0.85f) s = 0.85f;
-    if (s > 2.5f) s = 2.5f;
-    if (cfg->user_scale > 0.0f) s *= cfg->user_scale;
+/* dp -> px for this frame. One design, four viewing conditions: the theme stays in dp and this
+ * is the only place a dp becomes a pixel, so the same 400 dp drawer is physically constant on a
+ * handheld and perceptually constant on a television.
+ *
+ * AUTO is the historical rule and is deliberately left uncapped by the viewport-fit rule, so a
+ * host that never sets velum_config_t::display_class is byte-identical to the pre-field library.
+ * Every other class adds a fit cap: a panel that cannot fit its own slimmest layout reads as a
+ * bug, not as a design decision, so the scale gives way to the safe area. The survival cap after
+ * user_scale is class-independent: even a host that asks for 2x cannot push the drawer off the
+ * screen, because nothing else in the library may size the panel. */
+static float scale_for(uint32_t w, uint32_t h, float dpi, float ins_l, float ins_t,
+                       float ins_r, float ins_b, const velum_config_t *cfg) {
+    float fw = w > 0 ? (float)w : 1280.0f;
+    float fh = h > 0 ? (float)h : 720.0f;
+    float short_px = fw < fh ? fw : fh;
+
+    /* The design's slimmest honest layout is about 460 x 560 dp: the two-column card plus its
+     * hint bar. Compute the cap from the safe area, not the viewport, so a notch or a TV overscan
+     * inset reduces the budget instead of being overrun. */
+    float safe_w = fw - ins_l - ins_r;
+    if (safe_w < 1.0f) safe_w = fw;
+    float safe_h = fh - ins_t - ins_b;
+    if (safe_h < 1.0f) safe_h = fh;
+
+    float density = (isfinite(dpi) && dpi > 0.0f) ? dpi / 160.0f : 0.0f;
+    float user = (isfinite(cfg->user_scale) && cfg->user_scale > 0.0f) ? cfg->user_scale : 1.0f;
+
+    float base;
+    switch (cfg->display_class) {
+        case VELUM_DISPLAY_HANDHELD:
+            /* Physical consistency: 160 dpi is the design baseline, and 0.70 places a 420 dpi
+             * phone at ~1.84 rather than the 2.6 that a literal dpi/160 would give, which would
+             * leave a 360 dp virtual screen where the design assumes 720. */
+            base = density > 0.0f ? density * 0.70f : (short_px / 720.0f) * 1.12f;
+            base = velum_clampf(base, 0.85f, 3.0f);
+            break;
+        case VELUM_DISPLAY_TABLET:
+            /* Same physical type as a handheld, a little larger for the longer viewing distance. */
+            base = density > 0.0f ? density * 0.85f : (short_px / 720.0f) * 0.80f;
+            base = velum_clampf(base, 0.85f, 3.0f);
+            break;
+        case VELUM_DISPLAY_DESKTOP:
+            /* dpi is the platform's logical density here, so a Retina panel reports 320 and lands
+             * at 2.0, not at the 3.0 its physical ppi would suggest. */
+            base = density > 0.0f ? density : (short_px / 1080.0f);
+            base = velum_clampf(base, 0.85f, 3.5f);
+            break;
+        case VELUM_DISPLAY_TV:
+            /* Viewport-driven on purpose: a TV's dpi is meaningless from three metres, and the
+             * 1.20 factor puts body type at ~3% of screen height, inside the 10-foot range. */
+            base = (short_px / 720.0f) * 1.20f;
+            base = velum_clampf(base, 0.85f, 4.0f);
+            break;
+        case VELUM_DISPLAY_AUTO:
+        default:
+            base = velum_clampf(short_px / 720.0f, 0.85f, 2.5f);
+            break;
+    }
+
+    /* Only a class that promises a fit gets the fit cap: AUTO must stay exactly historical. */
+    if (cfg->display_class != VELUM_DISPLAY_AUTO) {
+        float fit_h = safe_h / 560.0f;
+        float fit_w = safe_w / 460.0f;
+        float fit_cap = fit_h < fit_w ? fit_h : fit_w;
+        if (fit_cap < 0.5f) fit_cap = 0.5f;
+        if (base > fit_cap) base = fit_cap;
+    }
+
+    float s = base * user;
+
+    /* Last line of defence, for every class including AUTO: the panel and the hint bar must
+     * still fit the safe area even when the host asks for a large user_scale on a small screen. */
+    float surv_h = safe_h / 400.0f;
+    float surv_w = safe_w / 320.0f;
+    float surv_cap = surv_h < surv_w ? surv_h : surv_w;
+    if (surv_cap < 0.5f) surv_cap = 0.5f;
+    if (s > surv_cap) s = surv_cap;
+    if (s < 0.5f) s = 0.5f;
     return s;
 }
 
 void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi) {
-    (void)dpi;
     cmd_reset(c);
 
     const velum_theme_t *t = &c->theme;
@@ -1125,9 +1236,25 @@ void velum_layout_frame(velum_context_t *c, uint32_t w, uint32_t h, float dpi) {
     memset(&L, 0, sizeof L);
     L.W = (float)w;
     L.H = (float)h;
-    L.s = scale_for(h, &c->cfg);
-    c->ui_scale = L.s;
     L.ins_l = c->ins_l; L.ins_t = c->ins_t; L.ins_r = c->ins_r; L.ins_b = c->ins_b;
+    L.s = scale_for(w, h, dpi, L.ins_l, L.ins_t, L.ins_r, L.ins_b, &c->cfg);
+
+    /* Scroll offsets are stored in pixels, so a scale change (a docked phone, a rotated tablet, a
+     * new user_scale) would otherwise jump the list. Rescale them, and let the pill be placed
+     * rather than glided, exactly as a preset change does. */
+    if (c->ui_scale > 0.0f && fabsf(L.s - c->ui_scale) > 1e-4f) {
+        float ratio = L.s / c->ui_scale;
+        c->scroll.x *= ratio; c->scroll.v *= ratio; c->scroll.target *= ratio;
+        c->scroll_target *= ratio;
+        c->scroll_band *= ratio;
+        c->scroll_band_s.x *= ratio; c->scroll_band_s.v *= ratio;
+        c->scroll_band_s.target *= ratio;
+        c->info.scroll.x *= ratio; c->info.scroll.v *= ratio;
+        c->info.scroll.target *= ratio;
+        c->info.scroll_target *= ratio;
+        c->focus_valid = 0;
+    }
+    c->ui_scale = L.s;
 
     if (show_menu) {
         /* The backdrop command first: dim, vignette and the blurred frame. All three ramp with the

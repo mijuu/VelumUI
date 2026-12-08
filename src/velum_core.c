@@ -14,6 +14,10 @@
 #include <stdlib.h>
 #include <time.h>
 
+/* Implemented in src/vk/velum_vk.c. Declared at file scope on purpose: MSVC /W4 reads a
+ * prototype inside a function as a nested function (C4210), which /WX turns into an error. */
+int velum_vk_attach(velum_context_t *c);
+
 /* ---------------------------------------------------------------------------------------------
  * Small helpers
  * ------------------------------------------------------------------------------------------- */
@@ -1111,7 +1115,6 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
             return NULL;
         }
     } else if (c->cfg.backend == VELUM_BACKEND_VULKAN) {
-        extern int velum_vk_attach(velum_context_t *c);
         if (velum_vk_attach(c) != 0) {
             free(c->locale);
             free(c->font_path);

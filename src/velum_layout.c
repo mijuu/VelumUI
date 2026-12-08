@@ -475,7 +475,7 @@ static void draw_focusable_row(velum_context_t *c, const velum_layout_t *L,
 
     velum_color_t label_col = it->disabled ? t->text_disabled : t->text_primary;
     float body = t->type_body * s;
-    float two_line = (it->subtitle && *it->subtitle) ? 1 : 0;
+    float two_line = (it->subtitle && *it->subtitle) ? 1.0f : 0.0f;
     /* Two lines are centred as one block, not as a line plus a stray offset: the label and
      * its subtitle share a single optical centre, which is what makes a two-line row read
      * level with the switch opposite it. */

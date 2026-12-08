@@ -253,6 +253,7 @@ static void font_open_sans(velum_font_t *f, const char *locale) {
         "/usr/share/fonts/truetype/noto/NotoSansSymbols2-Regular.ttf",
     };
     for (size_t i = 0; i < sizeof paths / sizeof paths[0]; ++i) font_add_any(f, paths[i]);
+    (void)cjk_family;   /* the Linux collection is a plain fallback, not a family selector */
     (void)locale;
 #endif
 }

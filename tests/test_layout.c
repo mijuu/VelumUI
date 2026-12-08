@@ -1524,7 +1524,7 @@ static void test_display_classes_and_viewport_fit(void) {
         API()->set_schema(c, &g_schema);
         API()->open(c, g_now);
         advance_ms(c, 600);
-        render_frame(c, 1280, 720, 160.0f, 0, 0, 0, 0);
+        render_frame(c, 1280, 720, 160.0f, 0.0f, 0.0f, 0.0f, 0.0f);
         CHECK(fabsf(c->ui_scale - 1.80f) < 0.02f,
               "a 3x user_scale on 720p must be held at the 400 dp survival cap, got %.4f",
               (double)c->ui_scale);
@@ -1561,13 +1561,13 @@ static void test_runtime_display_switch(void) {
     API()->set_schema(c, &schema);
     API()->open(c, g_now);
     advance_ms(c, 600);
-    render_frame(c, 2400, 1080, 420.0f, 64, 0, 0, 0);
+    render_frame(c, 2400, 1080, 420.0f, 64.0f, 0.0f, 0.0f, 0.0f);
 
     /* Walk down far enough that the scroll offset is well away from zero. */
     for (int32_t i = 0; i < 12; ++i) { pad(c, VELUM_BTN_DOWN); pad(c, 0); }
-    render_frame(c, 2400, 1080, 420.0f, 64, 0, 0, 0);
+    render_frame(c, 2400, 1080, 420.0f, 64.0f, 0.0f, 0.0f, 0.0f);
     advance_ms(c, 600);
-    render_frame(c, 2400, 1080, 420.0f, 64, 0, 0, 0);
+    render_frame(c, 2400, 1080, 420.0f, 64.0f, 0.0f, 0.0f, 0.0f);
     CHECK(c->scroll.x > 1.0f, "the tall page must have scrolled, got %.2f",
           (double)c->scroll.x);
 
@@ -1586,7 +1586,7 @@ static void test_runtime_display_switch(void) {
         API()->set_display_class(c, k_seq[i]);
         CHECK(c->chrome_dirty == 1, "a switch must want a frame");
         CHECK(API()->want_frame(c, g_now) == 1, "a switch must wake want_frame");
-        render_frame(c, 2400, 1080, 420.0f, 64, 0, 0, 0);
+        render_frame(c, 2400, 1080, 420.0f, 64.0f, 0.0f, 0.0f, 0.0f);
         float dp_after = c->scroll.x / c->ui_scale;
         CHECK(fabsf(dp_after - dp_before) < 1.0f,
               "the scroll must keep its dp position across a switch (%.2f -> %.2f)",
@@ -1603,7 +1603,7 @@ static void test_runtime_display_switch(void) {
     float s0 = c->ui_scale;
     API()->set_display_class(c, VELUM_DISPLAY_HANDHELD);
     CHECK(c->cfg.display_class == VELUM_DISPLAY_HANDHELD, "the class stays put");
-    render_frame(c, 2400, 1080, 420.0f, 64, 0, 0, 0);
+    render_frame(c, 2400, 1080, 420.0f, 64.0f, 0.0f, 0.0f, 0.0f);
     CHECK(fabsf(c->ui_scale - s0) < 1e-4f, "a redundant switch must not move the scale");
 
     API()->destroy(c);
@@ -1682,7 +1682,7 @@ static void test_asymmetric_insets_and_tight_surfaces(void) {
         API()->set_schema(c, &schema);
         API()->open(c, g_now);
         advance_ms(c, 600);
-        render_frame(c, 640, 420, 160.0f, 0, 0, 0, 0);
+        render_frame(c, 640, 420, 160.0f, 0.0f, 0.0f, 0.0f, 0.0f);
 
         float s = c->ui_scale;
         float reserve = c->theme.type_caption * s * 2.4f + c->theme.pad_y * s * 0.9f;
@@ -1712,7 +1712,7 @@ static void test_asymmetric_insets_and_tight_surfaces(void) {
          * and the clip pair balanced. */
         pad(c, VELUM_BTN_A); pad(c, 0);
         CHECK(c->overlay == (int32_t)VELUM_OVERLAY_LIST, "%s: A must open the list", where);
-        render_frame(c, 640, 420, 160.0f, 0, 0, 0, 0);
+        render_frame(c, 640, 420, 160.0f, 0.0f, 0.0f, 0.0f, 0.0f);
         CHECK(c->panel_y >= -0.5f && c->panel_y + c->panel_h <= 420.0f + 0.5f,
               "%s: the list overlay must stay inside the viewport (%.1f..%.1f)", where,
               (double)c->panel_y, (double)(c->panel_y + c->panel_h));

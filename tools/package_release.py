@@ -198,6 +198,22 @@ def _mk(root: str, sub: str, rel: str) -> str:
     return os.path.join(root, sub, os.path.basename(rel))
 
 
+def default_version() -> str:
+    """The one version number this project has: the VERSION file at the repo root.
+
+    A release tree whose name disagrees with `make pkgconfig`'s Version line is a support ticket
+    waiting to happen, so both read the same file. The fallback keeps this script usable from an
+    unpacked source snapshot that somehow lost the file.
+    """
+    path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "VERSION")
+    try:
+        with open(path, encoding="utf-8") as f:
+            version = f.read().strip()
+    except OSError:
+        return "0.1.0"
+    return version or "0.1.0"
+
+
 def archive(root: str, kind: str) -> str | None:
     if kind == "none":
         return None
@@ -223,7 +239,8 @@ def main(argv: list[str]) -> int:
                     help="where the built libraries live (default: build)")
     ap.add_argument("--out", default=os.path.join("build", "dist"),
                     help="where to stage the tree (default: build/dist)")
-    ap.add_argument("--version", default="0.1.0", help="version string (default: 0.1.0)")
+    ap.add_argument("--version", default=default_version(),
+                    help="version string (default: contents of VERSION)")
     ap.add_argument("--archive", default="tar.gz", choices=("tar.gz", "zip", "none"),
                     help="also produce an archive (default: tar.gz)")
     ap.add_argument("--allow-host-deps", action="store_true",

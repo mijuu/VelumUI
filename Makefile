@@ -3,6 +3,8 @@
 #   make                libvelum.dylib, libvelum.a, the previewer (macOS)
 #                       libvelum.so, libvelum.a               (Linux)
 #   make test           headless logic tests + a dlopen check of the real artifact
+#   make test-asan      the same suite built with ASan + UBSan, failing on any report
+#   make check-vk-abi   prove src/vk/velum_vk_abi.h matches the real Vulkan headers
 #   make pkgconfig      build/velum.pc for `pkg-config --cflags --libs velum`
 #   make snapshot       offscreen Metal PNGs in build/snapshots/
 #   make snapshot-vk    the same frames through the Vulkan backend (MoltenVK) in build/snapshots_vk/
@@ -34,6 +36,7 @@ CORE_SRC := src/velum_spring.c src/velum_theme.c src/velum_core.c src/velum_inpu
             src/velum_padtest.c src/velum_info.c src/velum_atlas.c \
             src/velum_schema.c src/velum_canvas.c
 CORE_OBJ := $(patsubst src/%.c,$(BUILD)/%.o,$(CORE_SRC))
+VK_SRC      := src/vk/velum_vk.c src/vk/velum_vk_res.c src/vk/velum_vk_pipe.c
 VK_OBJ      := $(BUILD)/velum_vk.o $(BUILD)/velum_vk_res.o $(BUILD)/velum_vk_pipe.o
 FONT_CT     := $(BUILD)/velum_font_ct.o
 FONT_NUL    := $(BUILD)/velum_font_null.o
@@ -57,16 +60,18 @@ TESTBIN := $(BUILD)/test_core
 # the springs and slider formatting use. macOS gets libSystem by default.
 TEST_LIBS ?= -lpthread
 
-# Where `make pkgconfig` points, and what version the .pc file claims.
+# Where `make pkgconfig` points, and what version the .pc file claims. The version has one home,
+# the VERSION file, so the .pc file, the release tree and a CI tag cannot disagree; `?=` keeps a
+# `make VERSION=0.2.0` override available for a one-off local test.
 PREFIX  ?= /usr/local
-VERSION ?= 0.1.0
+VERSION ?= $(strip $(shell cat VERSION 2>/dev/null || echo 0.1.0))
 
 SNAPDIR    := $(BUILD)/snapshots
 SNAPDIR_VK := $(BUILD)/snapshots_vk
 SNAPDIR_FT := $(BUILD)/snapshots_vk_ft
 
-.PHONY: all test pkgconfig snapshot snapshot-vk snapshot-vk-ft shaders check-shaders \
-        preview preview-edge preview-case clean
+.PHONY: all test test-asan check-vk-abi pkgconfig snapshot snapshot-vk snapshot-vk-ft \
+        shaders check-shaders preview preview-edge preview-case clean
 
 # `all` is defined per platform further down, after the shared object rules; naming it here keeps
 # it the default goal even though `$(BUILD)` is the first rule in the file.
@@ -144,6 +149,12 @@ SCENARIOS_OBJ := $(BUILD)/scenarios.o
 
 DYLIB := $(BUILD)/libvelum.dylib
 PREVIEW := $(BUILD)/velum_preview
+# What `make test-asan` needs built first: the real shared library, so the loader tests exercise
+# the shipped artifact instead of skipping.
+SHLIB_TARGET := $(DYLIB)
+# Leak checking is off because the suite deliberately keeps process-lifetime state (an API table,
+# a test context) alive until exit; ASan and UBSan still run in full.
+ASAN_ENV := ASAN_OPTIONS=detect_leaks=0
 
 METAL_FW := -framework Metal -framework Foundation -framework CoreFoundation \
             -framework CoreText -framework CoreGraphics
@@ -249,6 +260,8 @@ else
 # ---------------------------------------------------------------------------------------------
 
 SHLIB := $(BUILD)/libvelum.so
+SHLIB_TARGET := $(SHLIB)
+ASAN_ENV :=
 
 # FreeType gives the shared library a text path; without it the library still lays out with the
 # deterministic estimator and still builds. `VELUM_NO_FREETYPE=1` forces the stub, which is what a
@@ -296,6 +309,26 @@ shaders:
 
 check-shaders:
 	python3 tools/compile_vk_shaders.py --check
+
+# The same suite under AddressSanitizer and UndefinedBehaviorSanitizer. It compiles the sources
+# directly rather than reusing the objects, because the objects are built without instrumentation and
+# a partially-instrumented binary would miss exactly the bugs this is for. The binary lands in
+# $(BUILD) on purpose: the loader tests look for the library beside them, so an instrumented test
+# sitting next to the real .so/.dylib exercises velum_load_beside instead of skipping it.
+#
+# `-fno-sanitize-recover=all` makes the first report a non-zero exit, so CI cannot read a pile of
+# "runtime error" lines as a pass.
+test-asan: $(SHLIB_TARGET) | $(BUILD)
+	$(CC) $(CFLAGS) -O1 -fsanitize=address,undefined -fno-omit-frame-pointer \
+		-fno-sanitize-recover=all -o $(BUILD)/test_core_asan \
+		$(TEST_SRC) $(CORE_SRC) $(VK_SRC) src/velum_font.c $(TEST_LIBS)
+	$(ASAN_ENV) ./$(BUILD)/test_core_asan
+
+# Hand-written Vulkan structs are correct only if they are field-for-field identical to Khronos';
+# this compiles both headers and diffs every size and offset. It needs a real vulkan_core.h, which
+# is why CI runs it where libvulkan-dev is installed.
+check-vk-abi:
+	python3 tools/check_vk_abi.py
 
 clean:
 	rm -rf $(BUILD)

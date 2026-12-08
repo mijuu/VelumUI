@@ -355,7 +355,7 @@ void velum_scenario_build(void) {
         it->default_value.i = 1; it->has_default = 1;
         it->apply_mode = VELUM_APPLY_RESTART_REQUIRED;
 
-        it = add_item(0, "sr", S("Super Resolution", "超级分辨率"), VELUM_ITEM_SWITCH);
+        it = add_item(0, "sr", S("Super Resolution", "超分辨率"), VELUM_ITEM_SWITCH);
         it->value.i = 1; it->default_value.i = 1; it->has_default = 1;
         if (velum_scenario_long_labels) it->label = velum_scenario_long_labels;
 

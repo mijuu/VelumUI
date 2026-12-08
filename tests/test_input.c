@@ -1275,9 +1275,9 @@ static void test_action_bar(void) {
     API()->destroy(c);
 }
 
-/* The rail action is chrome, not a schema item: a round button after the last row in the focus
- * order, whose destructive confirmation reports its id through on_action. It must not disturb
- * the rows, and clearing it must remove the extra focus stop. */
+/* The rail action is chrome, not a schema item: a top-level action after the last row in the
+ * focus order, whose destructive confirmation reports its id through on_action. It must not
+ * disturb the rows, and clearing it must remove the extra focus stop. */
 static void test_rail_action(void) {
     velum_context_t *c = make_ctx(VELUM_LAYOUT_CARD_CENTER);
     API()->set_schema(c, &g_schema);
@@ -1290,20 +1290,27 @@ static void test_rail_action(void) {
     API()->open(c, g_now);
     advance_ms(c, 400);
     render_null(c, 1920, 1080);
-    CHECK(find_text_cmd(c, "Quit Game", 2) == NULL,
-          "the rail label must show only while the button is focused");
+    CHECK(find_text_cmd(c, "Quit Game", 1) != NULL,
+          "the card rail action row always names the action");
 
     int32_t n = velum_page_visible_focusable(c, (uint32_t)c->page);
     CHECK(n > 0, "the fixture page must have rows");
     c->item = n - 1;
+    int32_t page_at_rail = c->page;
     pad(c, VELUM_BTN_DOWN); pad(c, 0);
     advance_ms(c, 300);
     CHECK(c->rail_focus == 1, "Down past the last row must reach the rail action");
+    CHECK(c->page == page_at_rail,
+          "focusing the rail action must not change the active page");
     render_null(c, 1920, 1080);
     const velum_zone_t *zr = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_RAIL_ACTION, -1, 0);
     CHECK(zr != NULL, "the rail action must register a hit zone");
-    CHECK(find_text_cmd(c, "Quit Game", 2) != NULL,
-          "the focused rail action must show its label");
+    CHECK(find_text_cmd(c, "Quit Game", 1) != NULL,
+          "the focused rail action row keeps its label");
+    CHECK(find_text_cmd(c, "A  Quit Game", 2) != NULL,
+          "the hint bar must name the focused rail action");
+    CHECK(find_text_cmd(c, "A  Select", 2) == NULL,
+          "the select hint must yield to the rail action");
 
     /* Up returns to the last row, Down comes back; A opens on Cancel (destructive). */
     pad(c, VELUM_BTN_UP); pad(c, 0);
@@ -1345,20 +1352,28 @@ static void test_rail_action(void) {
           "a tap on a row must take focus off the rail action");
     advance_ms(c, 200);
 
-    /* L1/R1 are inert while the rail action holds focus: it is chrome, and §0.16 says every
-     * control but B keeps its hands off the rows and the pages underneath. */
+    /* Left/Right on a top-level action are inert: it has no second level to step into. */
     c->item = n - 1;
     pad(c, VELUM_BTN_DOWN); pad(c, 0);
     CHECK(c->rail_focus == 1, "Down must reach the rail action again");
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->rail_focus == 1, "Right must be a no-op on the rail action");
+
+    /* Shoulders leave the rail action and switch category: the active page and the focus are
+     * separate, so focus returns to the new page's first row instead of staying on the action. */
     int32_t page_before = c->page;
     pad(c, VELUM_BTN_L1); pad(c, 0);
-    CHECK(c->rail_focus == 1 && c->page == page_before,
-          "L1 must not page while the rail action holds focus");
+    CHECK(c->rail_focus == 0, "L1 must take focus off the rail action");
+    CHECK(c->page != page_before, "L1 must switch category");
+    CHECK(c->item == 0, "L1 must put focus on the new page's first row");
+    advance_ms(c, 200);
+    pad(c, VELUM_BTN_R1); pad(c, 0);
+    CHECK(c->rail_focus == 0 && c->page == page_before && c->item == 0,
+          "R1 must return to the previous category with focus in the rows");
     advance_ms(c, 200);
 
     /* Tapping the button itself opens its confirmation without moving the row focus: the zone
      * is not a row and reports no focus target. */
-    pad(c, VELUM_BTN_DOWN); pad(c, 0);   /* rail -> first row */
     c->item = 1;
     render_null(c, 1920, 1080);
     zr = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_RAIL_ACTION, -1, 0);

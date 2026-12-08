@@ -162,6 +162,8 @@ static void theme_common(velum_theme_t *t) {
 
     t->bg_vignette = velum_color_srgb(0, 0, 0, 0.35f);
     t->backdrop_blur = 1.0f;    /* the historical fully softened backdrop */
+    t->rail_dim = 0.50f;        /* active page recedes while the rail action holds focus */
+    t->rail_tab_dim = 0.28f;    /* its tab/page indicator becomes a weak anchor */
     t->hairline = velum_color_srgb(255, 255, 255, 0.11f);
     t->hairline_strong = velum_color_srgb(255, 255, 255, 0.22f);
     t->text_primary = velum_color_srgb(242, 245, 250, 1.0f);
@@ -355,6 +357,10 @@ void velum_theme_complete(velum_theme_t *t) {
     }
     if (!(t->backdrop_blur >= 0.0f)) t->backdrop_blur = 0.0f;
     if (t->backdrop_blur > 1.0f) t->backdrop_blur = 1.0f;
+    if (!(t->rail_dim > 0.0f)) t->rail_dim = d.rail_dim;
+    if (t->rail_dim > 1.0f) t->rail_dim = 1.0f;
+    if (!(t->rail_tab_dim > 0.0f)) t->rail_tab_dim = d.rail_tab_dim;
+    if (t->rail_tab_dim > 1.0f) t->rail_tab_dim = 1.0f;
     if (!(t->pad_x > 0.0f)) t->pad_x = d.pad_x;
     if (!(t->pad_y > 0.0f)) t->pad_y = d.pad_y;
     if (!(t->row_height > 0.0f)) t->row_height = d.row_height;

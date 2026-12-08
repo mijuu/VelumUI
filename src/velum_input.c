@@ -76,14 +76,17 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
 
     /* Root list. */
     if (l1 || r1) {
-        /* While the rail action holds focus every control but B is inert (§0.16), so the
-         * category keys do not page behind it. */
-        if (c->rail_focus) return;
         if (c->page_count > 1) {
             int32_t new_page = c->page + (r1 ? 1 : -1);
             if (new_page < 0) new_page = (int32_t)c->page_count - 1;
             if ((uint32_t)new_page >= c->page_count) new_page = 0;
             if (new_page != c->page) {
+                /* The active page and the focus are separate: a category key leaves the rail
+                 * action and pulls focus back into the new page's first row. */
+                if (c->rail_focus) {
+                    c->rail_focus = 0;
+                    velum_spring_set(&c->rail_anim, 0.0f);
+                }
                 velum_switch_page(c, new_page, r1 ? 1 : -1);
                 velum_sfx(c, VELUM_SFX_MOVE);
             }
@@ -125,7 +128,8 @@ static void handle_input(velum_context_t *c, uint32_t now_btn, uint32_t pressed,
     }
 
     /* With the rail action focused, A opens its confirmation and every other control but Back
-     * (which keeps its root meaning further below) is swallowed: the rows behind are not live. */
+     * (which keeps its root meaning further below) is swallowed: the rows behind are not live.
+     * Left/Right in particular are a no-op: a top-level action has no second-level page. */
     if (c->rail_focus) {
         if (a) {
             velum_open_rail_confirm(c);

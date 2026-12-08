@@ -108,16 +108,39 @@ one is a bug, not a style opinion.
    channel has its own springs and its own dwell clock; it survives `velum_request_close()` and
    keeps asking for frames until the last pill has faded. See §8.
 
-16. **The rail action is chrome, not a page.** A host's `set_rail_action` puts one round icon
-    button at the foot of the category rail, separated from the categories by a gap and a
-    hairline. It is the root focus order's last stop (`Down` past the last row; `Up` returns,
-    `Down` there wraps to the first row), a tap target of its own, and it **always** opens the
-    confirmation surface before reporting its id: one step away, and still impossible to
-    mis-fire. Its `0..1` focus spring drives the emphasis; the icon is built from rects (a ring
-    and a stem for `POWER`), never a font glyph or an image asset, and its label is drawn where
-    the layout leaves room (beside the button on the narrow drawer rail, under it in the card's
-    wider column) and only while it has focus. It takes no place in a page, registers no row and
-    changes no value, so the widget set stays closed at seven.
+16. **The rail action is chrome, not a page.** A host's `set_rail_action` puts one top-level
+    action (usually a destructive quit) at the foot of the category column, separated from the
+    categories by a gap and a hairline. It is a top-level action, not a round button: the wide
+    card sidebar draws its icon and label left-aligned with the categories and always visible;
+    the narrow drawer rail draws the icon alone and names the action in the hint bar while
+    focused. The icon is built from rects (a door and an outward arrow for `EXIT`; a ring with a
+    top gap and a stem for `POWER`), never a font glyph or an image asset. Its tap target keeps
+    the platform minimum and never moves the row focus.
+    It is the root focus order's last stop (`Down` past the last row; `Up` returns, `Down` there
+    wraps to the first row), and it **always** opens the confirmation surface before reporting
+    its id: one step away, and still impossible to mis-fire.
+
+    The active page and the focus are separate state. Focusing the action never changes `page`,
+    and the page stays drawn behind it instead of blanking, so there is no flash and no
+    host-supplied placeholder. While the action holds focus the page recedes: its title and rows
+    fade to `rail_dim` (0.50) and its internal focus pill is hidden, while the product header
+    and the category column stay at full strength. The selected category's bar fades to
+    `rail_tab_dim` (0.28), so it remains a weak anchor rather than a second focus.
+
+    Focus chrome is one language with the categories:
+    - **Card**: the same faint `surface_raised` row as the selected category, with no border and
+      no tinted slab, plus a 3 dp focus bar at the categories' leading edge.
+    - **Drawer**: no fill at all, because a selected drawer icon has none; only the icon
+      brightens and the 3 dp bar appears at the page indicator's exact X and height.
+
+    The destructive colour lives only in the icon, the label and the bar: `danger` for a
+    destructive action, `accent` otherwise. At rest the icon and label use `text_secondary`
+    mixed toward `text_disabled`; on focus they use the focus colour directly. While focused
+    the hint bar replaces the localized select verb with `A <rail_label>` and drops the inert
+    X/category hints. Shoulders switch category from the action and pull focus back into the
+    new page's first row; `Left`/`Right` are inert because a top-level action has no second
+    level. The action takes no place in a page, registers no row and changes no value, so the
+    widget set stays closed at seven.
 
 ## 1. Scale and grid
 
@@ -187,6 +210,8 @@ only the palette. Sizes are in dp and are multiplied by `ui_scale` at layout tim
 | `omega_modal` / `zeta_modal` | 28 / 0.95 | list overlay and confirmation modal surface enter/exit (see §6) |
 | `padtest_w` / `padtest_h` | 560 / 396 dp | controller-test box (clamped to the safe rect) |
 | `padtest_exit_hold` | 1.0 s | how long `B` must be held to leave the controller test |
+| `rail_dim` | 0.50 | opacity of the active page's title and rows while the rail action holds focus |
+| `rail_tab_dim` | 0.28 | opacity of the active tab/page indicator at the same time |
 
 A custom theme may leave any geometry, spring or ticker field at 0; `velum_theme_complete()` then
 fills it from the built-in default. Colors are never defaulted — what the host supplies is used
@@ -196,7 +221,8 @@ verbatim. `ticker_delay`, `ticker_speed`, `ticker_gap`, `scroll_over`, `scroll_r
 new header. `padtest_w`, `padtest_h` and `padtest_exit_hold` were appended later for the
 controller-test surface and follow the same rule: a zero value is filled from the built-in
 default. `section_h`, `info_modal_w` and `info_modal_max_h` were appended after that for static
-page structure and the detail modal, with the same rule.
+page structure and the detail modal, with the same rule. `rail_dim` and `rail_tab_dim` were
+appended for the rail action's focus hierarchy and follow it as well.
 
 ### Zero semantics
 
@@ -437,11 +463,14 @@ blur still runs once per `backdrop_revision`.
 
 - Drawer is inset `24 dp` from the top/left/bottom safe insets; width `440 dp`.
 - Category rail: `56 dp`, pill indicator `3 dp` wide, accent colored, spring-followed.
-- Rail action: a `button_h` round icon button at the rail's foot, a `hairline` a `row_gap` above
-  it; while focused its label sits beside the button, inside the footer the rows leave free.
+- Rail action: an icon-only action at the rail's foot, a `hairline` a `row_gap` above it. Focus
+  has no fill: the icon brightens and a 3 dp `danger` bar appears at the page indicator's X and
+  height (a non-destructive action uses `accent`). The page content recedes to `rail_dim` and
+  the page indicator to `rail_tab_dim`. The label is not drawn in the rail.
 - Rows: `56 dp` tall, `8 dp` vertical gap, focus pill fills the row.
 - Button hint bar: bottom, `type_caption`, `text_secondary` for the whole line, glyphs included.
-  There is no separate glyph layer and no accent emphasis in the hint bar.
+  There is no separate glyph layer and no accent emphasis in the hint bar. While the rail action
+  has focus the bar contains only `A <rail label>` and `B Back`; X/category are inert there.
 
 ### `VELUM_LAYOUT_CARD_CENTER` (Switch Settings)
 
@@ -458,9 +487,12 @@ blur still runs once per `backdrop_revision`.
 
 - Card `760 x 480 dp`, centered, clamped to the safe area minus `24 dp`.
 - Sidebar `200 dp`; selected entry gets `surface_raised` + `accent` left bar `3 dp`.
-- Rail action: the same round button under the categories, above a `hairline`; its label sits
-  under it, centered, and the column reserves its line.
-- Content scrolls under a `24 dp` fade mask at top and bottom.
+- Rail action: an icon + label row at the sidebar's foot, left-aligned with the categories and
+  always visible. Focus adds the same `surface_raised` row as the selected entry (no border, no
+  tint) plus a 3 dp `danger` bar on the selected tab's focus cursor; a non-destructive action
+  uses `accent`. The label is `text_secondary` at rest and the focus colour when focused.
+- Content scrolls under a `24 dp` fade mask at top and bottom; while the rail action holds
+  focus its title and rows recede to `rail_dim` and the selected bar to `rail_tab_dim`.
 
 ### Row chrome (both presets)
 
@@ -699,13 +731,14 @@ same target activates, a drag or a target mismatch cancels. Hover is not impleme
 | Input | Effect |
 |---|---|
 | `Up` / `Down` | move focus to previous/next **visible** item, with repeat. `Down` past the last item focuses the rail action when the host set one (§0.16); `Up` there returns to the last item and `Down` wraps to the first |
-| `A` (rail action focused) | open its confirmation; every other control but `B` (which keeps its meaning above) is inert while it holds focus |
+| `A` (rail action focused) | open its confirmation; its `page` does not change and the page recedes behind it |
+| `Left` / `Right` (rail action focused) | no-op: a top-level action has no second level |
 | `Left` / `Right` | adjust the focused item (`SWITCH` toggles, `SEGMENTED`/`DROPDOWN` step, `SLIDER` steps by `step_f`, `PAGED_LIST` pages) |
 | `A` | `ROW` with confirm → push modal; `ROW` without → fire action; `DROPDOWN`/`PAGED_LIST` → push overlay; a `SEGMENTED` row drawn as a stepper → push overlay; a full pill strip → no-op |
 | `B` | at root → request close; with a non-root page → no-op (there is no page stack in v1) |
 | `X` | focused item back to `default_val` if `has_default`; toast "Reset to default". Inert on an `ACTION_BAR`: its cursor is not a value |
 | `Y` | open the read-only info modal for the focused row's `detail_text`, if it has one; a row with no detail text is a no-op. Works even when the row is `disabled`: reading never changes a value |
-| `L1` / `R1` | previous/next category, focus resets to first visible item |
+| `L1` / `R1` | previous/next category, focus resets to first visible item; from the rail action this also leaves the action and pulls focus into the new page |
 | `L2` / `R2` | on a sectioned page or an overflowing flat page: jump to the previous/next section's first row, or by one viewport of rows; both clamp at the ends and never wrap. On a flat page that fits, the old meaning survives: step/page the focused `PAGED_LIST` |
 | `Menu` | request close |
 
@@ -937,7 +970,7 @@ Root UP activation:
 | stepper value / list opener | open the overlay on the current value |
 | slider track / knob | nothing (DOWN/MOVE already set the value) |
 | action button | select it on DOWN, fire it on UP; a disabled button records but never fires |
-| rail action | open its confirmation; the zone is the button plus its platform touch minimum |
+| rail action | open its confirmation; the zone is the action plus its platform touch minimum |
 | detail cue (`i` / `[Y] Details`) | focus the row, then open the info modal, **even when the row is disabled** |
 
 Every widget in the table has its own control column, so its label is a focus target and nothing

@@ -10,6 +10,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static void clip_content_push(velum_context_t *c, const velum_layout_t *L,
                               const velum_theme_t *t) {
@@ -30,7 +31,20 @@ static void paint_hint_bar(velum_context_t *c, const velum_layout_t *L, const ve
     int32_t hn = 0;
 
     const velum_surface_ops_t *ops = velum_overlay_ops((velum_overlay_kind_t)c->overlay);
-    if (ops && ops->hint_strings) {
+    char rail_hint[256];
+    const char *rail_label = (c->rail_focus && c->rail_set && c->rail_label && *c->rail_label)
+                             ? c->rail_label : NULL;
+    if (rail_label) {
+        /* The rail action owns focus: name it in the A hint and drop the X/category hints,
+         * which are inert while the action holds focus. The key token (A, B, ✕...) is the
+         * prefix of the localized select hint. */
+        const char *sel = velum_str(c, VELUM_STR_HINT_SELECT);
+        const char *sp = strrchr(sel, ' ');
+        int prefix = sp ? (int)(sp - sel + 1) : 0;
+        snprintf(rail_hint, sizeof rail_hint, "%.*s%s", prefix, sel, rail_label);
+        hints[hn++] = rail_hint;
+        hints[hn++] = velum_str(c, VELUM_STR_HINT_BACK);
+    } else if (ops && ops->hint_strings) {
         hn = ops->hint_strings(c, hints);
     } else {
         hints[hn++] = velum_str(c, VELUM_STR_HINT_SELECT);
@@ -743,64 +757,127 @@ static void layout_page_body(velum_context_t *c, velum_layout_t *L, const velum_
     draw_scrollbar(c, L, t, total_h);
 }
 
-/* The rail action: a round icon button at the foot of the category column, apart from the
- * categories, with its label under it while it has focus. Chrome, not a row: it is drawn here,
- * registers its own hit zone, and takes no place in a page. The icon is built from rects (a ring
- * and a stem for the power symbol), so no font glyph or image asset is needed. */
-static void draw_rail_action(velum_context_t *c, const velum_theme_t *t, float s,
-                             float x, float w, float bottom, float label_right) {
-    if (!c->rail_set) return;
-    float pad = t->pad_x * s, gap = t->row_gap * s;
-    float label_h = t->line_caption * s;
-    float d = t->button_h * s;
-    if (d > w - pad * 0.4f) d = w - pad * 0.4f;
-    if (d <= 0.0f) return;
-    float bx = x + (w - d) * 0.5f;
-    /* A label under the button needs a line reserved for it (the card's wide column); a narrow
-     * rail puts the label beside the button instead, inside the footer the content leaves free. */
-    float by = bottom - (label_right > 0.0f ? 0.0f : label_h + gap * 0.6f) - d;
-    velum_rect_fill(c, x + pad * 0.35f, by - gap, w - pad * 0.7f, 1.0f * s, 0.5f * s, t->hairline);
-    float f = velum_clampf(c->rail_anim.x, 0.0f, 1.0f);
-
-    velum_cmd_t *k = velum_cmd_push(c, VELUM_CMD_RECT);
-    if (k) {
-        k->x = bx; k->y = by; k->w = d; k->h = d;
-        k->radius = d * 0.5f;
-        k->fill = velum_color_mix(&t->surface_sunken, &t->accent_soft, f);
-        k->fill2 = k->fill;
-        velum_border(k, velum_color_mix(&t->hairline_strong, &t->accent, f), t->glow_width * s);
-    }
-    velum_color_t ink = velum_color_mix(&t->text_secondary, &t->accent, f);
-    float icx = bx + d * 0.5f, icy = by + d * 0.5f;
-    float is = d * 0.42f, sw = t->glow_width * s;
+/* The rail action's icons. A door with an outward arrow or a power ring, built from rects so no
+ * font glyph or image asset is needed. Chrome, not a row: the action is drawn here, registers
+ * its own hit zone, and takes no place in a page. */
+static void rail_icon_power(velum_context_t *c, float icx, float icy, float is, float sw,
+                            velum_color_t ink) {
+    float rx = icx - is * 0.5f, ry = icy - is * 0.5f;
+    velum_clip_push(c, rx - sw, ry + is * 0.17f, is + sw * 2.0f, is * 0.83f + sw * 2.0f);
     velum_cmd_t *r = velum_cmd_push(c, VELUM_CMD_RECT);
     if (r) {
-        r->x = icx - is * 0.5f; r->y = icy - is * 0.5f; r->w = is; r->h = is;
+        r->x = rx; r->y = ry; r->w = is; r->h = is;
         r->radius = is * 0.5f;
         r->fill = (velum_color_t){ 0.0f, 0.0f, 0.0f, 0.0f };
         r->fill2 = r->fill;
         velum_border(r, ink, sw);
     }
-    velum_rect_fill(c, icx - sw * 0.5f, icy - is * 0.62f, sw, is * 0.58f, sw * 0.5f, ink);
-    if (f > 0.01f && c->rail_label && *c->rail_label) {
-        float lx = bx + d + gap * 0.5f, lw = label_right - lx;
-        if (label_right > bx + d && lw > 0.0f)
-            velum_text(c, lx, by + (d - label_h) * 0.5f, lw, c->rail_label, 2,
-                       velum_color_mul_a(&ink, f), 0);
-        else
-            velum_text(c, x, by + d + gap * 0.3f, w, c->rail_label, 2,
-                       velum_color_mul_a(&ink, f), 1);
-    }
+    velum_clip_pop(c);
+    velum_rect_fill(c, icx - sw * 0.5f, icy - is * 0.66f, sw, is * 0.66f, sw * 0.5f, ink);
+}
 
-    /* The drawn circle may be clamped a little narrower than `button_h` to keep the rail's
-     * gutters, but the target never drops below the platform touch minimum in either axis. The
-     * zone reports focus -1: pressing it opens the confirmation and leaves the row focus where
-     * it was. */
+static void rail_icon_exit(velum_context_t *c, float icx, float icy, float is, float sw,
+                           velum_color_t ink) {
+    float dh = is * 0.88f, dw = is * 0.56f;
+    float dx = icx - is * 0.5f, dy = icy - dh * 0.5f;
+    velum_cmd_t *d = velum_cmd_push(c, VELUM_CMD_RECT);
+    if (d) {
+        d->x = dx; d->y = dy; d->w = dw; d->h = dh;
+        d->radius = is * 0.10f;
+        d->fill = (velum_color_t){ 0.0f, 0.0f, 0.0f, 0.0f };
+        d->fill2 = d->fill;
+        velum_border(d, ink, sw * 0.8f);
+    }
+    /* Handle, then the arrow leaving through the door. */
+    velum_rect_fill(c, dx + dw - sw * 1.7f, icy - sw * 0.5f, sw * 0.9f, sw * 0.9f,
+                    sw * 0.45f, ink);
+    float ax0 = dx + dw * 0.55f;
+    float ax1 = icx + is * 0.48f;
+    velum_rect_fill(c, ax0, icy - sw * 0.5f, ax1 - ax0, sw, sw * 0.5f, ink);
+    float head = is * 0.26f, hx = ax1 - head, step = head / 3.0f;
+    for (int k = 0; k < 3; ++k) {
+        float h = is * 0.34f * (1.0f - 0.30f * (float)k);
+        velum_rect_fill(c, hx + step * (float)k, icy - h * 0.5f, step + 0.5f, h, 0.5f, ink);
+    }
+}
+
+static void draw_rail_icon(velum_context_t *c, int32_t icon, float icx, float icy,
+                           float is, float sw, velum_color_t ink) {
+    if (icon == VELUM_RAIL_ICON_EXIT) rail_icon_exit(c, icx, icy, is, sw, ink);
+    else rail_icon_power(c, icx, icy, is, sw, ink);
+}
+
+/* The rail action is a top-level action, not a round button and not a second focus style.
+ * The card sidebar reuses the categories' selected-row treatment: a faint `surface_raised` row
+ * with no border, plus the same left focus bar at the row's leading edge. The drawer rail has no
+ * fill at all: only the icon brightens and the bar appears at the page indicator's X. The
+ * destructive colour lives in the icon, the label and the bar, never in a tinted slab, so it
+ * cannot mix into an opaque "liver" red over a cool panel or fight an accent-green theme. */
+static void draw_rail_action(velum_context_t *c, const velum_theme_t *t, float s,
+                             float x, float w, float bottom, float row_h, int wide) {
+    if (!c->rail_set) return;
+    float pad = t->pad_x * s, gap = t->row_gap * s;
+    float f = velum_clampf(c->rail_anim.x, 0.0f, 1.0f);
+    float is = t->type_body * s, sw = t->glow_width * s;
     float touch = VELUM_TOUCH_MIN_DP * s;
-    float zw = d > touch ? d : touch;
-    float zh = d > touch ? d : touch;
-    velum_zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_RAIL_ACTION, -1, -1, 0,
-                   bx + (d - zw) * 0.5f, by + (d - zh) * 0.5f, zw, zh, VELUM_ZONE_PRIO_ROW);
+    velum_color_t focus = c->rail_destructive ? t->danger : t->accent;
+    velum_color_t rest_ink = velum_color_mix(&t->text_secondary, &t->text_disabled, 0.30f);
+    velum_color_t ink = velum_color_mix(&rest_ink, &focus, f);
+    float radius = t->radius_row * s;
+
+    if (wide) {
+        float rh = row_h;
+        if (rh < touch) rh = touch;
+        float ry = bottom - rh;
+        velum_rect_fill(c, x, ry - gap, w, 1.0f * s, 0.5f * s, t->hairline);
+        if (f > 0.01f) {
+            /* Exactly the selected category's fill: state is a faint raised row, not a red
+             * button. The spring fades it in from the panel colour. */
+            velum_color_t fill = t->surface_raised;
+            fill.a *= f;
+            velum_cmd_t *k = velum_cmd_push(c, VELUM_CMD_RECT);
+            if (k) {
+                k->x = x; k->y = ry; k->w = w; k->h = rh;
+                k->radius = radius;
+                k->fill = fill;
+                k->fill2 = fill;
+            }
+            velum_rect_fill(c, x, ry + rh * 0.18f, 3.0f * s, rh * 0.64f, 1.5f * s,
+                            velum_color_mul_a(&focus, f));
+        }
+        float icon_x = x + pad * 0.62f;
+        float icx = icon_x + is * 0.5f, icy = ry + rh * 0.5f;
+        draw_rail_icon(c, c->rail_icon, icx, icy, is, sw, ink);
+        if (c->rail_label && *c->rail_label) {
+            float lx = icon_x + is + gap * 0.5f;
+            float lw = x + w - lx;
+            if (lw > 0.0f)
+                velum_text(c, lx, ry + rh * 0.5f - t->type_body * s * 0.52f, lw,
+                           c->rail_label, 1, ink, 0);
+        }
+        float zh = rh > touch ? rh : touch;
+        velum_zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_RAIL_ACTION, -1, -1, 0,
+                       x, ry + (rh - zh) * 0.5f, w, zh, VELUM_ZONE_PRIO_ROW);
+    } else {
+        float tile = row_h;
+        if (tile > w - pad * 0.4f) tile = w - pad * 0.4f;
+        if (tile <= 0.0f) return;
+        float tx = x + (w - tile) * 0.5f;
+        float ty = bottom - tile;
+        velum_rect_fill(c, x + pad * 0.35f, ty - gap, w - pad * 0.7f, 1.0f * s, 0.5f * s,
+                        t->hairline);
+        if (f > 0.01f) {
+            /* No tile: the drawer's selected icons have no fill either. The bar is the whole
+             * focus marker, at the page indicator's exact X. */
+            velum_rect_fill(c, x + 3.0f * s, ty + tile * 0.18f, 3.0f * s, tile * 0.64f,
+                            1.5f * s, velum_color_mul_a(&focus, f));
+        }
+        draw_rail_icon(c, c->rail_icon, tx + tile * 0.5f, ty + tile * 0.5f, is, sw, ink);
+        float zw = tile > touch ? tile : touch;
+        velum_zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_RAIL_ACTION, -1, -1, 0,
+                       tx + (tile - zw) * 0.5f, ty + (tile - zw) * 0.5f, zw, zw,
+                       VELUM_ZONE_PRIO_ROW);
+    }
 }
 
 static void layout_drawer(velum_context_t *c, velum_layout_t *L, const velum_theme_t *t,
@@ -808,6 +885,8 @@ static void layout_drawer(velum_context_t *c, velum_layout_t *L, const velum_the
     float s = L->s;
     float rail = t->rail_width * s;
     float pad = t->pad_x * s;
+    float rail_f = velum_clampf(c->rail_anim.x, 0.0f, 1.0f);
+    float tab_a = 1.0f - (1.0f - t->rail_tab_dim) * rail_f;
     float body_w = t->drawer_w * s;
     float total_w = rail + body_w;
     float avail = L->W - L->ins_l - L->ins_r - pad * 1.2f;
@@ -839,7 +918,7 @@ static void layout_drawer(velum_context_t *c, velum_layout_t *L, const velum_the
     if (c->page_count > 0) {
         float bar_y = ry + c->tab_anim.x * rstep;
         velum_rect_fill(c, L->x + 5.0f * s, bar_y + rh * 0.18f, 3.0f * s, rh * 0.64f,
-                        1.5f * s, t->accent);
+                        1.5f * s, velum_color_mul_a(&t->accent, tab_a));
     }
     for (uint32_t p = 0; p < c->page_count && p < 16; ++p) {
         const char *g = (c->pages[p].glyph && *c->pages[p].glyph) ? c->pages[p].glyph
@@ -861,8 +940,8 @@ static void layout_drawer(velum_context_t *c, velum_layout_t *L, const velum_the
                        c->tabs[c->tab_n].w, tab_zh, VELUM_ZONE_PRIO_ROW);
         c->tab_n++;
     }
-    draw_rail_action(c, t, s, L->x + 2.0f * s, rail - 4.0f * s, L->y + L->h - pad * 0.9f,
-                     c->rail_set ? L->x + L->w - pad * 0.7f : 0.0f);
+    draw_rail_action(c, t, s, L->x + 2.0f * s, rail - 4.0f * s,
+                     L->y + L->h - pad * 0.9f, t->rail_row_h * s, 0);
 
     L->content_x = L->x + rail;
     L->content_w = L->x + L->w - pad * 0.7f - L->content_x;
@@ -888,16 +967,21 @@ static void layout_drawer(velum_context_t *c, velum_layout_t *L, const velum_the
     float page_t = velum_clampf(c->page_anim.x, 0.0f, 1.0f);
     float page_dy = (1.0f - page_t) * (float)c->page_dir * t->button_gap * s;
     float page_a = 0.15f + 0.85f * page_t;
-    int32_t title_start = c->cmd_n;
+    int32_t content_start = c->cmd_n;
     velum_text(c, L->content_x, page_title_y, L->content_w, pt, 2, t->accent, 0);
-    velum_cmds_transform(c, title_start, 0.0f, 0.0f, 1.0f, 0.0f, page_dy, page_a, 0);
+    velum_cmds_transform(c, content_start, 0.0f, 0.0f, 1.0f, 0.0f, page_dy, page_a, 0);
 
     L->content_y = page_title_y + t->type_caption * s * 2.1f;
     L->content_h = L->y + L->h - pad * 0.9f - L->content_y;
-    if (c->rail_set) L->content_h -= (t->line_caption + t->row_gap * 0.4f) * s;   // (the rail action's label line)
     if (L->content_h < 0.0f) L->content_h = 0.0f;
 
     layout_page_body(c, L, t, page_dy, page_a);
+    /* While the rail action holds focus the page title and rows recede; the product header and
+     * the category column stay put, so the eye keeps the panel's frame and the action gains the
+     * only full-strength focus. */
+    if (rail_f > 0.0f)
+        velum_cmds_transform(c, content_start, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+                             1.0f - (1.0f - t->rail_dim) * rail_f, 0);
 
     /* The whole drawer enters and leaves as one: it slides in from the left edge and fades with
      * the same progress that drives the glass and the dim. */
@@ -909,6 +993,8 @@ static void layout_card(velum_context_t *c, velum_layout_t *L, const velum_theme
                         float open_t) {
     float s = L->s;
     float pad = t->pad_x * s;
+    float rail_f = velum_clampf(c->rail_anim.x, 0.0f, 1.0f);
+    float tab_a = 1.0f - (1.0f - t->rail_tab_dim) * rail_f;
 
     float cw = t->max_card_w * s, chh = t->max_card_h * s;
     float avail_w = L->W - L->ins_l - L->ins_r - pad * 1.4f;
@@ -948,7 +1034,7 @@ static void layout_card(velum_context_t *c, velum_layout_t *L, const velum_theme
         velum_rect_fill(c, sx - pad * 0.3f, ry, side_w - pad * 0.2f, rh, t->radius_row * s,
                         t->surface_raised);
         velum_rect_fill(c, sx - pad * 0.3f, ry + rh * 0.18f, 3.0f * s, rh * 0.64f, 1.5f * s,
-                        t->accent);
+                        velum_color_mul_a(&t->accent, tab_a));
     }
 
     for (uint32_t p = 0; p < c->page_count && p < 16; ++p) {
@@ -970,7 +1056,8 @@ static void layout_card(velum_context_t *c, velum_layout_t *L, const velum_theme
                        c->tabs[c->tab_n].w, tab_zh, VELUM_ZONE_PRIO_ROW);
         c->tab_n++;
     }
-    draw_rail_action(c, t, s, sx - pad * 0.3f, side_w - pad * 0.2f, L->y + L->h - pad * 0.9f, 0.0f);
+    float action_x = sx - pad * 0.3f, action_w = side_w - pad * 0.2f;
+    draw_rail_action(c, t, s, action_x, action_w, L->y + L->h - pad * 0.9f, rh, 1);
 
     float div_x = L->x + side_w + pad * 0.45f;
     velum_rect_fill(c, div_x, sy, 1.0f * s, L->h - pad * 1.6f, 0.5f * s, t->hairline);
@@ -982,15 +1069,20 @@ static void layout_card(velum_context_t *c, velum_layout_t *L, const velum_theme
     float page_t = velum_clampf(c->page_anim.x, 0.0f, 1.0f);
     float page_dy = (1.0f - page_t) * (float)c->page_dir * t->button_gap * s;
     float page_a = 0.15f + 0.85f * page_t;
-    int32_t title_start = c->cmd_n;
+    int32_t content_start = c->cmd_n;
     velum_text(c, L->content_x, sy, L->content_w, pt, 0, t->text_primary, 0);
-    velum_cmds_transform(c, title_start, 0.0f, 0.0f, 1.0f, 0.0f, page_dy, page_a, 0);
+    velum_cmds_transform(c, content_start, 0.0f, 0.0f, 1.0f, 0.0f, page_dy, page_a, 0);
 
     L->content_y = sy + t->type_title * s * 1.9f;
     L->content_h = L->y + L->h - pad * 0.9f - L->content_y;
     if (L->content_h < 0.0f) L->content_h = 0.0f;
 
     layout_page_body(c, L, t, page_dy, page_a);
+    /* The rail action owns the only full-strength focus: the page title and rows recede while
+     * the category column and its dimmed active bar stay as the page anchor. */
+    if (rail_f > 0.0f)
+        velum_cmds_transform(c, content_start, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f,
+                             1.0f - (1.0f - t->rail_dim) * rail_f, 0);
 
     /* The card rises a little and scales up from 0.96 about its own centre while it fades in.
      * The content clip is scaled with it, so nothing is cut at the edges. */

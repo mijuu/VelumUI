@@ -160,7 +160,7 @@ typedef struct {
     int stepper_last;
     int long_segmented;
     int edge;
-    int rail_action;        /* set a quit rail action (power icon at the rail's foot) */
+    int rail_action;        /* set a quit rail action (exit icon at the rail's foot) */
     const char *case_name;
     const char *state_name;   /* the --state name, for the panel */
     int toast;
@@ -590,7 +590,7 @@ static void apply_rail_action(const velum_api_t *api, velum_context_t *ui, int z
     ra.confirm_title = zh ? "退出游戏？" : "Quit the game?";
     ra.confirm_body = zh ? "未保存的进度会丢失。" : "Unsaved progress is lost.";
     ra.destructive = 1;
-    ra.icon = VELUM_RAIL_ICON_POWER;
+    ra.icon = VELUM_RAIL_ICON_EXIT;
     api->set_rail_action(ui, &ra);
 }
 
@@ -1097,7 +1097,7 @@ static NSPanel *g_panel = NULL;
 static NSPopUpButton *g_panel_scene, *g_panel_theme, *g_panel_layout, *g_panel_lang;
 static NSPopUpButton *g_panel_state, *g_panel_pad, *g_panel_anchor;
 static NSButton *g_panel_rail;
-static NSSlider *g_panel_tokens[6];
+static NSSlider *g_panel_tokens[8];
 static NSColorWell *g_panel_accent;
 static int g_panel_syncing = 0;
 
@@ -1115,6 +1115,8 @@ static const token_desc_t k_token_desc[] = {
     { "Shadow blur",   offsetof(velum_theme_t, shadow_blur),   0.0, 80.0 },
     { "Body size",     offsetof(velum_theme_t, type_body),    10.0, 32.0 },
     { "Row height",    offsetof(velum_theme_t, row_height),   30.0, 96.0 },
+    { "Rail content",  offsetof(velum_theme_t, rail_dim),      0.0, 1.0 },
+    { "Rail tab bar",  offsetof(velum_theme_t, rail_tab_dim),  0.0, 1.0 },
 };
 enum { PREVIEW_TOKEN_COUNT = (int)(sizeof k_token_desc / sizeof k_token_desc[0]) };
 
@@ -1778,7 +1780,7 @@ static void pad_poll(void) {
         preview_theme_fill(g_theme_idx, &g_theme);
         g_theme_ready = 1;
     }
-    NSRect pr = NSMakeRect(0, 0, 400, 600);
+    NSRect pr = NSMakeRect(0, 0, 400, 660);
     g_panel = [[NSPanel alloc] initWithContentRect:pr
                                         styleMask:NSWindowStyleMaskTitled |
                                                   NSWindowStyleMaskClosable |

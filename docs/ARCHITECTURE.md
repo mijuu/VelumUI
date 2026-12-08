@@ -438,7 +438,7 @@ The proof that the backends agree is mechanical, not a promise:
 | Command | What it shows |
 |---|---|
 | `make test` | logic, hit testing, springs and the attach-failure paths; no GPU, no font framework |
-| `make snapshot` | 45 frames through Metal, in `build/snapshots/` |
+| `make snapshot` | every row of `preview/shots.txt` through Metal, in `build/snapshots/` |
 | `make snapshot-vk` | the same scenarios through Vulkan/MoltenVK, in `build/snapshots_vk/` |
 | `make snapshot-vk-ft` | four of them again with FreeType instead of CoreText |
 | `preview/android/` | the same Vulkan host in a NativeActivity, presented on the device; touch drives the real hit zones |

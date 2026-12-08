@@ -199,6 +199,12 @@ typedef struct velum_theme_t {
      * back in, so the pillarbox stays soft at any value. 0 reads as "unset" unless
      * VELUM_THEME_LITERAL_BACKDROP is set. */
     float backdrop_blur;
+
+    /* Appended: the rail action's focus hierarchy (hosts must recompile). While the action at
+     * the foot of the category column holds focus, the active page's content fades to
+     * `rail_dim` and its tab/page indicator to `rail_tab_dim`, so the action is the only full
+     * focus at a time. 0 reads as unset and takes the defaults (0.50 and 0.28). */
+    float rail_dim, rail_tab_dim;
 } velum_theme_t;
 
 /* ---------------------------------------------------------------------------------------------
@@ -316,22 +322,26 @@ typedef struct velum_schema_t {
     uint32_t page_count;
 } velum_schema_t;
 
-/* The category rail's top-level action (appended: hosts must recompile): a round icon button at
- * the foot of the rail, apart from the categories, that opens the confirmation modal and reports
- * its id to on_action. Most hosts want exactly one (quit the game). The icon is drawn from theme
- * primitives, so no font or asset is involved; the label is drawn under the button while it has
- * focus. The button joins the gamepad focus order after the page's last row. */
+/* The category column's top-level action (appended: hosts must recompile): one top-level
+ * action at its foot, apart from the categories, that opens the confirmation modal and reports
+ * its id to on_action. Most hosts want exactly one (quit the game, usually destructive). The card sidebar draws the
+ * icon and label as a left-aligned row; the narrow drawer rail draws the icon alone and names
+ * the label in the hint bar while focused. The icon is drawn from theme primitives, so no font
+ * or asset is involved. The action joins the gamepad focus order after the page's last row;
+ * while it holds focus the active page stays visible but recedes, and L1/R1 leave it for the
+ * previous/next category. Left/Right are inert there: a rail action has no second level. */
 typedef enum velum_rail_icon_t {
-    VELUM_RAIL_ICON_POWER = 0
+    VELUM_RAIL_ICON_POWER = 0,  /* a power ring and stem */
+    VELUM_RAIL_ICON_EXIT  = 1   /* a door with an outward arrow: a game quit */
 } velum_rail_icon_t;
 
 typedef struct velum_rail_action_t {
     uint32_t struct_size;
     const char *id;            /* reported to on_action once the confirmation is accepted */
-    const char *label;         /* drawn under the button while it has focus */
+    const char *label;         /* the card row label; named in the drawer hint bar */
     const char *confirm_title; /* NULL: the chrome's confirmation title */
     const char *confirm_body;  /* NULL: no body */
-    int32_t destructive;       /* the confirmation opens on Cancel and tints its confirm button */
+    int32_t destructive;       /* Cancel-first confirmation and the destructive focus colour */
     velum_rail_icon_t icon;
 } velum_rail_action_t;
 

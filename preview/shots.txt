@@ -48,4 +48,6 @@ m|44_gunmetal_card_en.png|castle|gunmetal|card|en|default|-|1920x1080|1|-|-|0|1
 m|45_phosphor_drawer_en.png|castle|phosphor|drawer|en|default|-|2400x1080|1|-|-|0|1
 mv|46_rail_action_card_zh.png|castle|obsidian|card|zh|default|-|2400x1080|1|-|-|1|1
 mv|47_rail_action_focus_drawer_en.png|castle|slate|drawer|en|rail-focus|-|2400x1080|1|-|-|1|1
+mv|48_rail_action_card_focus_zh.png|castle|obsidian|card|zh|rail-focus|-|2400x1080|1|-|-|1|1
+mv|49_rail_action_drawer_rest_zh.png|castle|slate|drawer|zh|default|-|2400x1080|1|-|-|1|1
 v|01_ps5_drawer_zh_rp.png|castle|obsidian|drawer|zh|default|-|2400x1080|1|-|-|0|0

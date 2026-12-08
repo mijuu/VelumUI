@@ -22,6 +22,7 @@
 #include <string.h>
 #include <math.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <mach/mach_time.h>
 
 #include "velum.h"
@@ -161,6 +162,7 @@ typedef struct {
     int edge;
     int rail_action;        /* set a quit rail action (power icon at the rail's foot) */
     const char *case_name;
+    const char *state_name;   /* the --state name, for the panel */
     int toast;
     int long_labels;
     const char *pad_type;   /* auto | generic | xbox | playstation | switch: labels only */
@@ -178,6 +180,93 @@ typedef struct {
     const char *backend;    /* "metal" (default) or "vulkan": which renderer writes the PNG */
     int vk_dynamic;         /* 1 = ask for VK_KHR_dynamic_rendering, 0 = use a render pass */
 } opts_t;
+
+/* Named preview states. A state owns the menu content: which overlay, page, toast or edge case
+ * is on screen. Presentation (scene, theme, layout, language, pad family, anchor) stays
+ * orthogonal and is set separately by the flags or the interactive panel. */
+typedef struct {
+    const char *name;
+    int modal, dropdown, paged, changed, stepper, stepper_last;
+    const char *case_name;
+    int cheats_empty, cheats_loaded, cheats_detail, cheats_jump;
+    int toast, toast_stack, toast_combat;
+    int pad_test, pad_test_hold;
+    int edge;
+    int long_labels, long_segmented;
+} state_def_t;
+
+static const state_def_t k_states[] = {
+    { .name = "default" },
+    { "modal", .modal = 1 },
+    { "dropdown", .dropdown = 1 },
+    { "paged", .paged = 1 },
+    { "changed", .changed = 1 },
+    { "stepper", .stepper = 1 },
+    { "stepper-last", .stepper_last = 1 },
+    { "long", .long_labels = 1 },
+    { "long-segmented", .long_segmented = 1 },
+    { "toast", .toast = 1 },
+    { "toast-stack", .toast_stack = 1 },
+    { "toast-combat", .toast_combat = 1 },
+    { "cheats-empty", .cheats_empty = 1 },
+    { "cheats-loaded", .cheats_loaded = 1 },
+    { "cheats-detail", .cheats_detail = 1 },
+    { "cheats-jump", .cheats_jump = 1 },
+    { "pad-test", .pad_test = 1 },
+    { "pad-test-hold", .pad_test = 1, .pad_test_hold = 1 },
+    { "edge", .edge = 1 },
+    { "paged-mid", .case_name = "paged-mid" },
+    { "paged-last", .case_name = "paged-last" },
+    { "autopage-first", .case_name = "autopage-first" },
+    { "autopage-last", .case_name = "autopage-last" },
+    { "long-value", .case_name = "long-value" },
+    { "long-overlay", .case_name = "long-overlay" },
+    { "long-ticker", .case_name = "long-ticker" },
+    { "long-value-ticker", .case_name = "long-value-ticker" },
+    { "long-seg", .case_name = "long-seg" },
+    { "single", .case_name = "single" },
+    { "disabled", .case_name = "disabled" },
+    { "long-label", .case_name = "long-label" },
+    { "long-confirm", .case_name = "long-confirm" },
+    { "rail-focus", .case_name = "rail-focus" },
+};
+
+static const size_t k_state_count = sizeof k_states / sizeof k_states[0];
+
+static const state_def_t *state_find(const char *name) {
+    if (!name) return NULL;
+    for (size_t i = 0; i < k_state_count; ++i)
+        if (strcmp(k_states[i].name, name) == 0) return &k_states[i];
+    return NULL;
+}
+
+static void state_apply(opts_t *o, const state_def_t *d) {
+    o->modal = d->modal;
+    o->dropdown = d->dropdown;
+    o->paged = d->paged;
+    o->changed = d->changed;
+    o->stepper = d->stepper;
+    o->stepper_last = d->stepper_last;
+    o->case_name = d->case_name;
+    o->cheats_empty = d->cheats_empty;
+    o->cheats_loaded = d->cheats_loaded;
+    o->cheats_detail = d->cheats_detail;
+    o->cheats_jump = d->cheats_jump;
+    o->toast = d->toast;
+    o->toast_stack = d->toast_stack;
+    o->toast_combat = d->toast_combat;
+    o->pad_test = d->pad_test;
+    o->pad_test_hold = d->pad_test_hold;
+    o->edge = d->edge || d->case_name != NULL;
+    o->long_labels = d->long_labels;
+    o->long_segmented = d->long_segmented;
+}
+
+static void print_states(FILE *out) {
+    for (size_t i = 0; i < k_state_count; ++i)
+        fprintf(out, "%s%s", i ? " " : "", k_states[i].name);
+    fprintf(out, "\n");
+}
 
 /* ---------------------------------------------------------------------------------------------
  * Controller family and chrome labels
@@ -558,89 +647,9 @@ static void run_case(const velum_api_t *api, velum_context_t *ui, int64_t *now,
                                  !strcmp(cn, "long-value-ticker")) ? 120 : 75);
 }
 
-static int run_headless(const opts_t *o) {
-    @autoreleasepool {
-        int use_vk = o->backend && strcmp(o->backend, "vulkan") == 0;
-        if (o->backend && strcmp(o->backend, "metal") != 0 && !use_vk) {
-            fprintf(stderr, "velum preview: unknown --backend '%s' (metal|vulkan)\n", o->backend);
-            return 2;
-        }
-
-        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
-        if (!dev) { fprintf(stderr, "velum preview: no Metal device\n"); return 1; }
-
-        velum_scenario_zh = o->zh;
-        if (o->long_labels) velum_scenario_long_labels = "Bildwiederholungsrate und vertikale Synchronisation";
-        velum_scenario_long_segmented = o->long_segmented;
-        velum_scenario_edge = (o->edge || o->case_name != NULL) ? 1 : 0;
-        velum_scenario_cheats_legacy = o->paged ? 1 : 0;
-        velum_scenario_cheats_loaded = (o->cheats_loaded || o->cheats_detail || o->cheats_jump) ? 1 : 0;
-        velum_scenario_build();
-
-        velum_config_t cfg;
-        VELUM_INIT_STRUCT(&cfg);
-        cfg.backend = VELUM_BACKEND_METAL;
-        cfg.layout_preset = (o->preset && strcmp(o->preset, "card") == 0)
-                                ? VELUM_LAYOUT_CARD_CENTER : VELUM_LAYOUT_DRAWER_LEFT;
-        cfg.theme_preset = k_presets[theme_idx_from_name(o->theme)];
-        cfg.be.mtl.device = (void *)dev;
-        cfg.user_scale = 0;
-        cfg.locale = o->zh ? "zh-Hans" : "en";
-        cfg.font_path = o->font_path;
-        VELUM_INIT_STRUCT(&cfg.strings);
-
-        int W = o->w, H = o->h;
-
-        /* The game frame bytes are built once and handed to whichever backend renders, so the
-         * two PNGs differ only where the two menu renderers differ. */
-        uint8_t *game_px = make_game_pixels(1280, 720);
-        if (!game_px) { fprintf(stderr, "velum preview: out of memory\n"); return 1; }
-
-        vk_host *vk = NULL;
-        if (use_vk) {
-            vk = vk_host_create(W, H, o->srgb ? 1 : 0, o->vk_dynamic, game_px, 1280, 720);
-            free(game_px);
-            game_px = NULL;
-            if (!vk) { fprintf(stderr, "velum preview: Vulkan host creation failed\n"); return 1; }
-            vk_host_fill_config(vk, &cfg);
-            printf("velum preview: vulkan (%s)\n",
-                   vk_host_has_dynamic_rendering(vk) ? "dynamic rendering" : "render pass");
-        }
-        velum_gamepad_type_t label_type = VELUM_GAMEPAD_GENERIC;
-        if (o->pad_type) (void)parse_label_type(o->pad_type, &label_type);
-
-        const velum_api_t *api = velum_get_api(VELUM_API_VERSION);
-        velum_context_t *ui = api->create(&cfg);
-        if (!ui) {
-            fprintf(stderr, "velum preview: context creation failed\n");
-            if (vk) vk_host_destroy(vk);
-            return 1;
-        }
-        apply_chrome(api, ui, o->zh, o->long_labels, label_type);
-        api->set_schema(ui, &velum_scenario_schema);
-        if (o->rail_action) apply_rail_action(api, ui, o->zh);
-        /* Only touch the anchor when the command line asked for one, so the default snapshots
-         * exercise the library's own TOP_CENTER default with no host intervention. */
-        if (o->toast_anchor) {
-            velum_toast_anchor_t anchor = VELUM_TOAST_ANCHOR_TOP_CENTER;
-            (void)parse_toast_anchor(o->toast_anchor, &anchor);   /* validated in main */
-            api->set_toast_anchor(ui, anchor);
-        }
-        /* The host answers value changes; the library only reports them. */
-        api->set_on_change(ui, preview_on_change);
-
-        MTLTextureDescriptor *td = [[MTLTextureDescriptor alloc] init];
-        td.pixelFormat = o->srgb ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
-        td.width = (NSUInteger)W; td.height = (NSUInteger)H;
-        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
-        td.storageMode = MTLStorageModeShared;
-        id<MTLTexture> target = use_vk ? nil : [dev newTextureWithDescriptor:td];
-        [td release];
-
-        id<MTLTexture> game = use_vk ? nil : make_game_texture(dev, 1280, 720);
-        id<MTLCommandQueue> q = use_vk ? nil : [dev newCommandQueue];
-
-        int64_t now = 1000000000ll;
+static void apply_state(const velum_api_t *api, velum_context_t *ui, int64_t *now_in,
+                        const opts_t *o, velum_gamepad_type_t label_type) {
+    int64_t now = *now_in;
         /* A closed menu is the whole point of --toast-combat: nothing opens, and the notices are
          * the only thing the library draws. */
         if (!o->toast_combat) {
@@ -765,6 +774,94 @@ static int run_headless(const opts_t *o) {
             settle_frames(api, ui, &now, 65);
         }
 
+    *now_in = now;
+}
+
+static int run_headless(const opts_t *o) {
+    @autoreleasepool {
+        int use_vk = o->backend && strcmp(o->backend, "vulkan") == 0;
+        if (o->backend && strcmp(o->backend, "metal") != 0 && !use_vk) {
+            fprintf(stderr, "velum preview: unknown --backend '%s' (metal|vulkan)\n", o->backend);
+            return 2;
+        }
+
+        id<MTLDevice> dev = MTLCreateSystemDefaultDevice();
+        if (!dev) { fprintf(stderr, "velum preview: no Metal device\n"); return 1; }
+
+        velum_scenario_zh = o->zh;
+        if (o->long_labels) velum_scenario_long_labels = "Bildwiederholungsrate und vertikale Synchronisation";
+        velum_scenario_long_segmented = o->long_segmented;
+        velum_scenario_edge = (o->edge || o->case_name != NULL) ? 1 : 0;
+        velum_scenario_cheats_legacy = o->paged ? 1 : 0;
+        velum_scenario_cheats_loaded = (o->cheats_loaded || o->cheats_detail || o->cheats_jump) ? 1 : 0;
+        velum_scenario_build();
+
+        velum_config_t cfg;
+        VELUM_INIT_STRUCT(&cfg);
+        cfg.backend = VELUM_BACKEND_METAL;
+        cfg.layout_preset = (o->preset && strcmp(o->preset, "card") == 0)
+                                ? VELUM_LAYOUT_CARD_CENTER : VELUM_LAYOUT_DRAWER_LEFT;
+        cfg.theme_preset = k_presets[theme_idx_from_name(o->theme)];
+        cfg.be.mtl.device = (void *)dev;
+        cfg.user_scale = 0;
+        cfg.locale = o->zh ? "zh-Hans" : "en";
+        cfg.font_path = o->font_path;
+        VELUM_INIT_STRUCT(&cfg.strings);
+
+        int W = o->w, H = o->h;
+
+        /* The game frame bytes are built once and handed to whichever backend renders, so the
+         * two PNGs differ only where the two menu renderers differ. */
+        uint8_t *game_px = make_game_pixels(1280, 720);
+        if (!game_px) { fprintf(stderr, "velum preview: out of memory\n"); return 1; }
+
+        vk_host *vk = NULL;
+        if (use_vk) {
+            vk = vk_host_create(W, H, o->srgb ? 1 : 0, o->vk_dynamic, game_px, 1280, 720);
+            free(game_px);
+            game_px = NULL;
+            if (!vk) { fprintf(stderr, "velum preview: Vulkan host creation failed\n"); return 1; }
+            vk_host_fill_config(vk, &cfg);
+            printf("velum preview: vulkan (%s)\n",
+                   vk_host_has_dynamic_rendering(vk) ? "dynamic rendering" : "render pass");
+        }
+        velum_gamepad_type_t label_type = VELUM_GAMEPAD_GENERIC;
+        if (o->pad_type) (void)parse_label_type(o->pad_type, &label_type);
+
+        const velum_api_t *api = velum_get_api(VELUM_API_VERSION);
+        velum_context_t *ui = api->create(&cfg);
+        if (!ui) {
+            fprintf(stderr, "velum preview: context creation failed\n");
+            if (vk) vk_host_destroy(vk);
+            return 1;
+        }
+        apply_chrome(api, ui, o->zh, o->long_labels, label_type);
+        api->set_schema(ui, &velum_scenario_schema);
+        if (o->rail_action) apply_rail_action(api, ui, o->zh);
+        /* Only touch the anchor when the command line asked for one, so the default snapshots
+         * exercise the library's own TOP_CENTER default with no host intervention. */
+        if (o->toast_anchor) {
+            velum_toast_anchor_t anchor = VELUM_TOAST_ANCHOR_TOP_CENTER;
+            (void)parse_toast_anchor(o->toast_anchor, &anchor);   /* validated in main */
+            api->set_toast_anchor(ui, anchor);
+        }
+        /* The host answers value changes; the library only reports them. */
+        api->set_on_change(ui, preview_on_change);
+
+        MTLTextureDescriptor *td = [[MTLTextureDescriptor alloc] init];
+        td.pixelFormat = o->srgb ? MTLPixelFormatBGRA8Unorm_sRGB : MTLPixelFormatBGRA8Unorm;
+        td.width = (NSUInteger)W; td.height = (NSUInteger)H;
+        td.usage = MTLTextureUsageRenderTarget | MTLTextureUsageShaderRead;
+        td.storageMode = MTLStorageModeShared;
+        id<MTLTexture> target = use_vk ? nil : [dev newTextureWithDescriptor:td];
+        [td release];
+
+        id<MTLTexture> game = use_vk ? nil : make_game_texture(dev, 1280, 720);
+        id<MTLCommandQueue> q = use_vk ? nil : [dev newCommandQueue];
+
+        int64_t now = 1000000000ll;
+        apply_state(api, ui, &now, o, label_type);
+
         velum_frame_t f;
         VELUM_INIT_STRUCT(&f);
         f.width = (uint32_t)W;
@@ -835,6 +932,26 @@ static int run_headless(const opts_t *o) {
 @end
 
 @interface VelumApp : NSObject <NSApplicationDelegate, NSWindowDelegate>
+- (void)togglePanel:(id)sender;
+- (void)syncPanel;
+- (void)buildPanel;
+- (void)returnToPreview;
+- (NSTextField *)panelLabel:(NSString *)text x:(CGFloat)x y:(CGFloat)y width:(CGFloat)w;
+- (NSPopUpButton *)panelPopup:(NSView *)content title:(NSString *)title
+                        items:(NSArray *)items y:(CGFloat *)y action:(SEL)action;
+- (NSSlider *)panelSlider:(NSView *)content title:(NSString *)title
+                    index:(int)index y:(CGFloat *)y;
+- (void)sceneChanged:(id)sender;
+- (void)themeChanged:(id)sender;
+- (void)layoutChanged:(id)sender;
+- (void)languageChanged:(id)sender;
+- (void)stateChanged:(id)sender;
+- (void)padChanged:(id)sender;
+- (void)anchorChanged:(id)sender;
+- (void)railChanged:(id)sender;
+- (void)tokenChanged:(id)sender;
+- (void)accentChanged:(id)sender;
+- (void)resetTokens:(id)sender;
 @end
 
 static id<MTLDevice> g_dev;
@@ -872,6 +989,39 @@ static int g_quit_after_close = 0;
 static int g_shutting_down = 0;
 static const char *g_case = NULL;   /* interactive: scenario to apply after open */
 static int g_rail_action_opt;       /* interactive: the quit rail action is shown */
+
+/* Interactive hub state. The panel and the keyboard drive the same globals. */
+static int g_state_idx = 0;          /* index into k_states */
+static velum_theme_t g_theme;        /* preset plus any live token edits */
+static int g_theme_ready = 0;
+static NSPanel *g_panel = NULL;
+static NSPopUpButton *g_panel_scene, *g_panel_theme, *g_panel_layout, *g_panel_lang;
+static NSPopUpButton *g_panel_state, *g_panel_pad, *g_panel_anchor;
+static NSButton *g_panel_rail;
+static NSSlider *g_panel_tokens[6];
+static NSColorWell *g_panel_accent;
+static int g_panel_syncing = 0;
+
+typedef struct {
+    const char *label;
+    size_t offset;
+    double min_value, max_value;
+} token_desc_t;
+
+/* A curated slice of the theme, not all 80 tokens: the ones worth feeling live. */
+static const token_desc_t k_token_desc[] = {
+    { "Backdrop blur", offsetof(velum_theme_t, backdrop_blur), 0.0, 1.0 },
+    { "Panel radius",  offsetof(velum_theme_t, radius_panel),  0.0, 40.0 },
+    { "Row radius",    offsetof(velum_theme_t, radius_row),    0.0, 30.0 },
+    { "Shadow blur",   offsetof(velum_theme_t, shadow_blur),   0.0, 80.0 },
+    { "Body size",     offsetof(velum_theme_t, type_body),    10.0, 32.0 },
+    { "Row height",    offsetof(velum_theme_t, row_height),   30.0, 96.0 },
+};
+enum { PREVIEW_TOKEN_COUNT = (int)(sizeof k_token_desc / sizeof k_token_desc[0]) };
+
+static float *theme_token_ptr(velum_theme_t *t, int idx) {
+    return (float *)(void *)((char *)t + k_token_desc[idx].offset);
+}
 
 /* Real time base: g_epoch_ns at g_epoch_host (mach absolute). The case runner anchors the epoch
  * after its synthetic setup, so the first display-linked frame continues the same timeline. */
@@ -1018,7 +1168,7 @@ static CVReturn display_link_cb(CVDisplayLinkRef link, const CVTimeStamp *inNow,
 static void update_window_title(void) {
     if (!g_win) return;
     [g_win setTitle:[NSString stringWithFormat:
-        @"VelumUI — preview · WASD/Enter · [ ] page · %s", label_type_name(g_label_type)]];
+        @"VelumUI — preview · WASD/Enter · [ ] page · ` panel · %s", label_type_name(g_label_type)]];
 }
 
 static void apply_interactive_chrome(void) {
@@ -1027,6 +1177,61 @@ static void apply_interactive_chrome(void) {
     g_api->set_gamepad_name(g_ui, (g_pad_ctl && g_pad_ctl.vendorName.length)
                                      ? [g_pad_ctl.vendorName UTF8String]
                                      : NULL);
+    update_window_title();
+}
+
+/* Rebuild the whole interactive session for a language, layout, state or schema change.
+ * Theme and scene changes are live and do not come through here. */
+static void interactive_rebuild(void) {
+    if (!g_api || !g_dev) return;
+    opts_t o;
+    memset(&o, 0, sizeof o);
+    o.preset = g_layout_preset == VELUM_LAYOUT_CARD_CENTER ? "card" : "drawer";
+    o.theme = k_theme_names[g_theme_idx];
+    o.scene = velum_preview_scene_name(g_scene);
+    o.zh = velum_scenario_zh;
+    o.font_path = g_font_path;
+    o.rail_action = g_rail_action_opt;
+    o.toast_anchor = toast_anchor_name(g_toast_anchor);
+    state_apply(&o, &k_states[g_state_idx]);
+    if (g_de) o.long_labels = 1;
+    g_case = o.case_name;
+
+    velum_scenario_zh = o.zh;
+    velum_scenario_long_labels = o.long_labels
+        ? "Bildwiederholungsrate und vertikale Synchronisation" : NULL;
+    velum_scenario_long_segmented = o.long_segmented;
+    velum_scenario_edge = (o.edge || o.case_name) ? 1 : 0;
+    velum_scenario_cheats_legacy = o.paged;
+    velum_scenario_cheats_loaded = (o.cheats_loaded || o.cheats_detail || o.cheats_jump) ? 1 : 0;
+    velum_scenario_build();
+
+    if (g_ui) { g_api->destroy(g_ui); g_ui = NULL; }
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_METAL;
+    cfg.theme_preset = k_presets[g_theme_idx];
+    cfg.layout_preset = g_layout_preset;
+    cfg.be.mtl.device = (void *)g_dev;
+    cfg.locale = o.zh ? "zh-Hans" : "en";
+    cfg.font_path = g_font_path;
+    cfg.on_action = preview_on_action;
+    cfg.on_closed = preview_on_closed;
+    cfg.user = &g_ui;
+    g_ui = g_api->create(&cfg);
+    if (!g_ui) return;
+    g_api->set_schema(g_ui, &velum_scenario_schema);
+    g_api->set_on_change(g_ui, preview_on_change);
+    apply_interactive_chrome();
+    g_api->set_toast_anchor(g_ui, g_toast_anchor);
+    if (g_rail_action_opt) apply_rail_action(g_api, g_ui, o.zh);
+    if (g_theme_ready) g_api->set_theme(g_ui, &g_theme);
+
+    int64_t now = g_now > 0 ? g_now : 1000000000ll;
+    apply_state(g_api, g_ui, &now, &o, g_label_type);
+    g_now = now;
+    g_epoch_ns = now;
+    g_epoch_host = mach_absolute_time();
     update_window_title();
 }
 
@@ -1286,6 +1491,10 @@ static void pad_poll(void) {
     NSString *s = e.charactersIgnoringModifiers;
     if (![s length]) return;
     unichar c = [s characterAtIndex:0];
+    if (c == '`') {
+        [(VelumApp *)[NSApp delegate] togglePanel:nil];
+        return;
+    }
     uint32_t bit = 0;
     switch (c) {
         case NSUpArrowFunctionKey: case 'w': bit = VELUM_BTN_UP; break;
@@ -1321,6 +1530,7 @@ static void pad_poll(void) {
             g_api->set_toast_anchor(g_ui, g_toast_anchor);
             g_api->post_toast_ex(g_ui, toast_anchor_name(g_toast_anchor), VELUM_TOAST_ICON_INFO,
                                  2600);
+            [(VelumApp *)[NSApp delegate] syncPanel];
             return;
         }
         case '\t': {
@@ -1328,31 +1538,18 @@ static void pad_poll(void) {
              * family with it, so cycling onto Parchment turns the serif face on and cycling onto
              * Phosphor turns the fixed-pitch face on in one step. */
             g_theme_idx = (g_theme_idx + 1) % PREVIEW_THEME_COUNT;
-            velum_theme_t t;
-            preview_theme_fill(g_theme_idx, &t);
-            g_api->set_theme(g_ui, &t);
+            preview_theme_fill(g_theme_idx, &g_theme);
+            g_theme_ready = 1;
+            g_api->set_theme(g_ui, &g_theme);
+            [(VelumApp *)[NSApp delegate] syncPanel];
             return;
         }
         case 't': {
             /* Runtime layout swap: switch preset and keep the session state. */
             g_layout_flip = !g_layout_flip;
             g_layout_preset = g_layout_flip ? VELUM_LAYOUT_CARD_CENTER : VELUM_LAYOUT_DRAWER_LEFT;
-            g_api->destroy(g_ui);
-            velum_config_t cfg; VELUM_INIT_STRUCT(&cfg);
-            cfg.backend = VELUM_BACKEND_METAL;
-            cfg.theme_preset = k_presets[g_theme_idx];
-            cfg.font_path = g_font_path;
-            cfg.layout_preset = g_layout_preset;
-            cfg.be.mtl.device = (void *)g_dev;
-            cfg.on_action = preview_on_action;
-            cfg.on_closed = preview_on_closed;
-            cfg.user = &g_ui;
-            g_ui = g_api->create(&cfg);
-            g_api->set_schema(g_ui, &velum_scenario_schema);
-            g_api->set_on_change(g_ui, preview_on_change);
-            apply_interactive_chrome();   /* the new context starts at GENERIC with no strings */
-            g_api->set_toast_anchor(g_ui, g_toast_anchor);   /* ...and at the default anchor */
-            g_api->open(g_ui, g_now);
+            interactive_rebuild();
+            [(VelumApp *)[NSApp delegate] syncPanel];
             return;
         }
         default: return;
@@ -1428,6 +1625,312 @@ static void pad_poll(void) {
 @end
 
 @implementation VelumApp
+
+/* ---------------------------------------------------------------------------------------------
+ * Interactive preview hub
+ * ------------------------------------------------------------------------------------------- */
+
+- (NSTextField *)panelLabel:(NSString *)text x:(CGFloat)x y:(CGFloat)y width:(CGFloat)w {
+    NSTextField *l = [[NSTextField alloc] initWithFrame:NSMakeRect(x, y, w, 18)];
+    [l setStringValue:text];
+    [l setBezeled:NO];
+    [l setDrawsBackground:NO];
+    [l setEditable:NO];
+    [l setSelectable:NO];
+    [l setFont:[NSFont systemFontOfSize:12]];
+    return [l autorelease];
+}
+
+- (NSPopUpButton *)panelPopup:(NSView *)content title:(NSString *)title
+                        items:(NSArray *)items y:(CGFloat *)y action:(SEL)action {
+    NSTextField *l = [self panelLabel:title x:16 y:*y width:110];
+    [content addSubview:l];
+    NSPopUpButton *p = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(130, *y - 3, 240, 24)
+                                                  pullsDown:NO];
+    [p addItemsWithTitles:items];
+    [p setTarget:self];
+    [p setAction:action];
+    [p setFont:[NSFont systemFontOfSize:12]];
+    [content addSubview:p];
+    *y -= 30;
+    return [p autorelease];
+}
+
+- (NSSlider *)panelSlider:(NSView *)content title:(NSString *)title
+                    index:(int)index y:(CGFloat *)y {
+    NSTextField *l = [self panelLabel:title x:16 y:*y width:110];
+    [content addSubview:l];
+    NSSlider *s = [[NSSlider alloc] initWithFrame:NSMakeRect(130, *y - 3, 220, 20)];
+    [s setMinValue:k_token_desc[index].min_value];
+    [s setMaxValue:k_token_desc[index].max_value];
+    [s setDoubleValue:(double)*theme_token_ptr(&g_theme, index)];
+    [s setTag:index];
+    [s setTarget:self];
+    [s setAction:@selector(tokenChanged:)];
+    [s setContinuous:YES];
+    [content addSubview:s];
+    *y -= 28;
+    return [s autorelease];
+}
+
+- (void)buildPanel {
+    if (g_panel) return;
+    if (!g_theme_ready) {
+        preview_theme_fill(g_theme_idx, &g_theme);
+        g_theme_ready = 1;
+    }
+    NSRect pr = NSMakeRect(0, 0, 400, 600);
+    g_panel = [[NSPanel alloc] initWithContentRect:pr
+                                        styleMask:NSWindowStyleMaskTitled |
+                                                  NSWindowStyleMaskClosable |
+                                                  NSWindowStyleMaskUtilityWindow
+                                          backing:NSBackingStoreBuffered
+                                            defer:NO];
+    [g_panel setTitle:@"Preview hub"];
+    [g_panel setReleasedWhenClosed:NO];
+    [g_panel setHidesOnDeactivate:NO];
+    [g_panel setFloatingPanel:YES];
+    [g_panel setBecomesKeyOnlyIfNeeded:YES];
+    NSView *content = [[NSView alloc] initWithFrame:pr];
+    [g_panel setContentView:content];
+
+    NSMutableArray *themes = [NSMutableArray array];
+    for (int i = 0; i < PREVIEW_THEME_COUNT; ++i)
+        [themes addObject:[NSString stringWithUTF8String:k_theme_names[i]]];
+    NSMutableArray *states = [NSMutableArray array];
+    for (size_t i = 0; i < k_state_count; ++i)
+        [states addObject:[NSString stringWithUTF8String:k_states[i].name]];
+
+    CGFloat y = 566;
+    g_panel_scene = [self panelPopup:content title:@"Scene"
+                               items:@[@"Castle", @"Desert", @"Volcano", @"Orbit"]
+                                   y:&y action:@selector(sceneChanged:)];
+    g_panel_theme = [self panelPopup:content title:@"Theme" items:themes
+                                   y:&y action:@selector(themeChanged:)];
+    g_panel_layout = [self panelPopup:content title:@"Layout"
+                                items:@[@"Drawer", @"Card"]
+                                    y:&y action:@selector(layoutChanged:)];
+    g_panel_lang = [self panelPopup:content title:@"Language"
+                              items:@[@"English", @"中文"]
+                                  y:&y action:@selector(languageChanged:)];
+    g_panel_state = [self panelPopup:content title:@"State" items:states
+                                   y:&y action:@selector(stateChanged:)];
+    g_panel_pad = [self panelPopup:content title:@"Pad family"
+                             items:@[@"Generic", @"Xbox", @"PlayStation", @"Switch"]
+                                 y:&y action:@selector(padChanged:)];
+    g_panel_anchor = [self panelPopup:content title:@"Toast anchor"
+                                items:@[@"Top center", @"Top left", @"Top right",
+                                        @"Bottom center", @"Bottom left", @"Bottom right"]
+                                    y:&y action:@selector(anchorChanged:)];
+
+    NSButton *rail = [[NSButton alloc] initWithFrame:NSMakeRect(16, y, 368, 24)];
+    [rail setButtonType:NSButtonTypeSwitch];
+    [rail setTitle:@"Rail action (quit)"];
+    [rail setTarget:self];
+    [rail setAction:@selector(railChanged:)];
+    [content addSubview:rail];
+    g_panel_rail = rail;
+    [rail release];
+    y -= 30;
+
+    NSTextField *section = [self panelLabel:@"Theme tokens" x:16 y:y width:240];
+    [section setFont:[NSFont boldSystemFontOfSize:12]];
+    [content addSubview:section];
+    y -= 26;
+
+    for (int i = 0; i < PREVIEW_TOKEN_COUNT; ++i) {
+        g_panel_tokens[i] = [self panelSlider:content
+                                        title:[NSString stringWithUTF8String:k_token_desc[i].label]
+                                        index:i y:&y];
+    }
+
+    NSTextField *accent_label = [self panelLabel:@"Accent" x:16 y:y width:110];
+    [content addSubview:accent_label];
+    NSColorWell *well = [[NSColorWell alloc] initWithFrame:NSMakeRect(130, y - 3, 44, 24)];
+    [well setTarget:self];
+    [well setAction:@selector(accentChanged:)];
+    [well setContinuous:YES];
+    [content addSubview:well];
+    g_panel_accent = well;
+    [well release];
+    y -= 30;
+
+    NSButton *reset = [NSButton buttonWithTitle:@"Reset tokens"
+                                         target:self
+                                         action:@selector(resetTokens:)];
+    [reset setFrame:NSMakeRect(16, y, 140, 26)];
+    [content addSubview:reset];
+    y -= 30;
+
+    [content release];
+
+    if (g_win) {
+        NSRect wf = g_win.frame;
+        [g_panel setFrameTopLeftPoint:NSMakePoint(NSMaxX(wf) + 12.0, NSMaxY(wf))];
+    }
+    [self syncPanel];
+}
+
+- (void)syncPanel {
+    if (!g_panel) return;
+    if (g_state_idx < 0 || g_state_idx >= (int)k_state_count) g_state_idx = 0;
+    if (!g_theme_ready) {
+        preview_theme_fill(g_theme_idx, &g_theme);
+        g_theme_ready = 1;
+    }
+    g_panel_syncing = 1;
+    [g_panel_scene selectItemAtIndex:(NSInteger)g_scene];
+    [g_panel_theme selectItemAtIndex:g_theme_idx];
+    [g_panel_layout selectItemAtIndex:g_layout_preset == VELUM_LAYOUT_CARD_CENTER ? 1 : 0];
+    [g_panel_lang selectItemAtIndex:velum_scenario_zh ? 1 : 0];
+    [g_panel_state selectItemAtIndex:g_state_idx];
+    [g_panel_pad selectItemAtIndex:(NSInteger)g_label_type];
+    [g_panel_anchor selectItemAtIndex:(NSInteger)g_toast_anchor];
+    [g_panel_rail setState:g_rail_action_opt ? NSControlStateValueOn : NSControlStateValueOff];
+    for (int i = 0; i < PREVIEW_TOKEN_COUNT; ++i)
+        [g_panel_tokens[i] setDoubleValue:(double)*theme_token_ptr(&g_theme, i)];
+    [g_panel_accent setColor:[NSColor colorWithSRGBRed:(CGFloat)g_theme.accent.r
+                                                  green:(CGFloat)g_theme.accent.g
+                                                   blue:(CGFloat)g_theme.accent.b
+                                                  alpha:(CGFloat)g_theme.accent.a]];
+    g_panel_syncing = 0;
+}
+
+- (void)returnToPreview {
+    if (!g_win) return;
+    [g_win makeKeyAndOrderFront:nil];
+    [g_win makeFirstResponder:g_win.contentView];
+}
+
+- (void)togglePanel:(id)sender {
+    (void)sender;
+    if (!g_panel) [self buildPanel];
+    if ([g_panel isVisible]) {
+        [g_panel orderOut:nil];
+    } else {
+        [self syncPanel];
+        [g_panel orderFront:nil];
+    }
+}
+
+- (void)sceneChanged:(id)sender {
+    (void)sender;
+    if (g_panel_syncing) return;
+    g_scene = (velum_preview_scene_t)[g_panel_scene indexOfSelectedItem];
+    if (g_game) {
+        [g_game release];
+        g_game = make_game_texture(g_dev, 1280, 720);
+        g_rev++;
+    }
+    if (g_api && g_ui && g_api->lifecycle(g_ui) != VELUM_STATE_CLOSED) draw_once();
+    [self returnToPreview];
+}
+
+- (void)themeChanged:(id)sender {
+    (void)sender;
+    if (g_panel_syncing) return;
+    g_theme_idx = (int)[g_panel_theme indexOfSelectedItem];
+    preview_theme_fill(g_theme_idx, &g_theme);
+    g_theme_ready = 1;
+    if (g_api && g_ui) g_api->set_theme(g_ui, &g_theme);
+    [self syncPanel];
+    [self returnToPreview];
+}
+
+- (void)layoutChanged:(id)sender {
+    (void)sender;
+    if (g_panel_syncing) return;
+    g_layout_preset = [g_panel_layout indexOfSelectedItem] == 1
+                    ? VELUM_LAYOUT_CARD_CENTER : VELUM_LAYOUT_DRAWER_LEFT;
+    g_layout_flip = g_layout_preset == VELUM_LAYOUT_CARD_CENTER;
+    interactive_rebuild();
+    [self syncPanel];
+    [self returnToPreview];
+}
+
+- (void)languageChanged:(id)sender {
+    (void)sender;
+    if (g_panel_syncing) return;
+    velum_scenario_zh = [g_panel_lang indexOfSelectedItem] == 1;
+    interactive_rebuild();
+    [self syncPanel];
+    [self returnToPreview];
+}
+
+- (void)stateChanged:(id)sender {
+    (void)sender;
+    if (g_panel_syncing) return;
+    g_state_idx = (int)[g_panel_state indexOfSelectedItem];
+    if (k_states[g_state_idx].case_name &&
+        !strcmp(k_states[g_state_idx].case_name, "rail-focus")) {
+        /* The rail-focus state is only meaningful with the rail action present. */
+        g_rail_action_opt = 1;
+    }
+    interactive_rebuild();
+    [self syncPanel];
+    [self returnToPreview];
+}
+
+- (void)padChanged:(id)sender {
+    (void)sender;
+    if (g_panel_syncing) return;
+    g_label_type = (velum_gamepad_type_t)[g_panel_pad indexOfSelectedItem];
+    g_label_override_on = 1;
+    g_label_override = g_label_type;
+    if (g_api && g_ui) apply_interactive_chrome();
+    [self returnToPreview];
+}
+
+- (void)anchorChanged:(id)sender {
+    (void)sender;
+    if (g_panel_syncing) return;
+    g_toast_anchor = (velum_toast_anchor_t)[g_panel_anchor indexOfSelectedItem];
+    if (g_api && g_ui) g_api->set_toast_anchor(g_ui, g_toast_anchor);
+    [self returnToPreview];
+}
+
+- (void)railChanged:(id)sender {
+    (void)sender;
+    if (g_panel_syncing) return;
+    g_rail_action_opt = [g_panel_rail state] == NSControlStateValueOn;
+    if (g_api && g_ui) {
+        if (g_rail_action_opt) apply_rail_action(g_api, g_ui, velum_scenario_zh);
+        else g_api->set_rail_action(g_ui, NULL);
+    }
+    [self returnToPreview];
+}
+
+- (void)tokenChanged:(id)sender {
+    if (g_panel_syncing) return;
+    int idx = (int)[(NSSlider *)sender tag];
+    if (idx < 0 || idx >= PREVIEW_TOKEN_COUNT) return;
+    *theme_token_ptr(&g_theme, idx) = (float)[(NSSlider *)sender doubleValue];
+    if (idx == 0) g_theme.flags |= VELUM_THEME_LITERAL_BACKDROP;
+    if (idx == 1 || idx == 2) g_theme.flags |= VELUM_THEME_LITERAL_RADIUS;
+    if (idx == 3) g_theme.flags |= VELUM_THEME_LITERAL_SHADOW;
+    if (g_api && g_ui) g_api->set_theme(g_ui, &g_theme);
+}
+
+- (void)accentChanged:(id)sender {
+    (void)sender;
+    if (g_panel_syncing) return;
+    NSColor *c = [[g_panel_accent color] colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+    if (!c) return;
+    g_theme.accent.r = (float)[c redComponent];
+    g_theme.accent.g = (float)[c greenComponent];
+    g_theme.accent.b = (float)[c blueComponent];
+    g_theme.accent.a = (float)[c alphaComponent];
+    if (g_api && g_ui) g_api->set_theme(g_ui, &g_theme);
+}
+
+- (void)resetTokens:(id)sender {
+    (void)sender;
+    preview_theme_fill(g_theme_idx, &g_theme);
+    g_theme_ready = 1;
+    if (g_api && g_ui) g_api->set_theme(g_ui, &g_theme);
+    [self syncPanel];
+    [self returnToPreview];
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)n {
     (void)n;
     g_dev = MTLCreateSystemDefaultDevice();
@@ -1459,32 +1962,10 @@ static void pad_poll(void) {
     [NSApp activateIgnoringOtherApps:YES];
     g_dpr = g_win.backingScaleFactor;
 
-    velum_config_t cfg; VELUM_INIT_STRUCT(&cfg);
-    cfg.backend = VELUM_BACKEND_METAL;
-    cfg.theme_preset = k_presets[g_theme_idx];
-    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
-    cfg.be.mtl.device = (void *)g_dev;
-    cfg.font_path = g_font_path;
-    cfg.on_action = preview_on_action;
-    cfg.on_closed = preview_on_closed;
-    cfg.user = &g_ui;   /* never a stale context after the layout swap */
     g_api = velum_get_api(VELUM_API_VERSION);
-    g_ui = g_api->create(&cfg);
-    g_api->set_schema(g_ui, &velum_scenario_schema);
-    if (g_rail_action_opt) apply_rail_action(g_api, g_ui, velum_scenario_zh);
-    g_api->set_on_change(g_ui, preview_on_change);
-    apply_interactive_chrome();
-    g_api->set_toast_anchor(g_ui, g_toast_anchor);
-
-    g_now = 1000000000ll;
-    g_api->open(g_ui, g_now);
-
-    /* A requested scenario is built on a synthetic startup timeline, then the real clock is
-     * anchored to the end of that timeline so the first display-linked frame continues it. */
-    if (g_case) {
-        settle_frames(g_api, g_ui, &g_now, 120);
-        run_case(g_api, g_ui, &g_now, g_case);
-    }
+    preview_theme_fill(g_theme_idx, &g_theme);
+    g_theme_ready = 1;
+    interactive_rebuild();
 
     /* Real controllers: one main-queue handler per profile, and the most recently used pad
      * wins. Notifications may arrive before the app has finished launching, so also pick up
@@ -1631,6 +2112,21 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--preset") && i + 1 < argc) o.preset = argv[++i];
         else if (!strcmp(argv[i], "--theme") && i + 1 < argc) o.theme = argv[++i];
         else if (!strcmp(argv[i], "--scene") && i + 1 < argc) o.scene = argv[++i];
+        else if (!strcmp(argv[i], "--state") && i + 1 < argc) {
+            const char *state_name = argv[++i];
+            const state_def_t *state = state_find(state_name);
+            if (!state) {
+                fprintf(stderr, "velum preview: unknown --state '%s'\nstates: ", state_name);
+                print_states(stderr);
+                return 2;
+            }
+            o.state_name = state_name;
+            state_apply(&o, state);
+        }
+        else if (!strcmp(argv[i], "--list-states")) {
+            print_states(stdout);
+            return 0;
+        }
         else if (!strcmp(argv[i], "--font") && i + 1 < argc) o.font_path = argv[++i];
         else if (!strcmp(argv[i], "--lang") && i + 1 < argc) o.zh = !strcmp(argv[++i], "zh");
         else if (!strcmp(argv[i], "--srgb") && i + 1 < argc) o.srgb = atoi(argv[++i]);
@@ -1672,6 +2168,7 @@ int main(int argc, char **argv) {
             printf("usage:\n"
                    "  interactive: %s [--edge] [--case CASE] [window options]\n"
                    "  headless:    %s --headless --out p.png [--case CASE] [options]\n"
+                   "  --state NAME  menu state (--list-states prints every name)\n"
                    "options: --preset drawer|card --theme obsidian|slate|parchment|blackout|gunmetal|phosphor "
                    "--scene castle|desert|volcano|orbit --lang en|zh "
                    "--srgb 0|1 --modal --dropdown --paged --changed --stepper "
@@ -1742,6 +2239,23 @@ int main(int argc, char **argv) {
         velum_scenario_edge = (o.edge || o.case_name != NULL) ? 1 : 0;
         velum_scenario_zh = o.zh;
         g_theme_idx = theme_idx_from_name(o.theme);
+        g_layout_preset = (o.preset && !strcmp(o.preset, "card"))
+                        ? VELUM_LAYOUT_CARD_CENTER : VELUM_LAYOUT_DRAWER_LEFT;
+        g_layout_flip = g_layout_preset == VELUM_LAYOUT_CARD_CENTER;
+        g_state_idx = 0;
+        if (o.state_name) {
+            const state_def_t *st = state_find(o.state_name);
+            if (st) g_state_idx = (int)(st - k_states);
+        } else if (o.case_name) {
+            for (size_t si = 0; si < k_state_count; ++si)
+                if (k_states[si].case_name && !strcmp(k_states[si].case_name, o.case_name)) {
+                    g_state_idx = (int)si;
+                    break;
+                }
+        } else if (o.edge) {
+            for (size_t si = 0; si < k_state_count; ++si)
+                if (!strcmp(k_states[si].name, "edge")) { g_state_idx = (int)si; break; }
+        }
         g_font_path = o.font_path;
         g_toast_anchor = toast_anchor;
         g_de = o.long_labels;

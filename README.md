@@ -54,6 +54,9 @@ closed commercial product (NoesisGUI), or they cannot be reused across engines a
 hand-drawn menu). VelumUI is deliberately narrow:
 
 - **Schema driven** — a settings schema produces the whole menu; a new page or item is data.
+- **Language packs are data** — the schema keeps its source strings and each language is one
+  `source → localized` table plus optional chrome, selected live by `set_locale`. Adding a
+  language is a table, never a branch in a feature.
 - **Closed control set** — eight widget kinds: row, switch, segmented, slider, dropdown, paged
   list, action bar and picker. Plus confirmation/info modals, toasts and a read-only controller
   test.

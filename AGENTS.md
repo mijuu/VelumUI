@@ -99,6 +99,11 @@ per-button action to it.
 
 ## Internal contracts
 
+- Localization is data, never control flow: the schema writes its source strings, and each
+  language is one `velum_language_t` table of `source -> localized` pairs (plus optional
+  `velum_strings_t` chrome) registered with `set_languages`. Adding a language adds a table;
+  never add a per-feature `if (language)` branch, and never translate host-owned runtime text
+  (toasts, a host confirmation) inside the library.
 - Hit testing is a pure query: draw and hit share the same rectangles, and a hit test never
   changes page, focus, selection or ticker state.
 - Pointer and gamepad call the same semantic actions. Never add a parallel pointer state machine

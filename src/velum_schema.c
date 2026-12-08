@@ -1,10 +1,15 @@
-/* Schema ownership: cloning the host's descriptors, releasing them, and the two incremental
- * update calls that edit a live schema in place.
+/* Schema ownership: cloning the host's descriptors, releasing them, the two incremental update
+ * calls that edit a live schema in place, and the language packs that resolve its content
+ * strings per locale.
  *
  * Every string a host hands over is copied, because the host owns its memory and may free it the
  * moment set_schema returns. Every public descriptor is copied through velum_copy_struct, so a
  * host built against an older header passes a shorter struct and its appended fields read as
  * "not provided" instead of as garbage past its own end.
+ *
+ * For every translatable string the context keeps the source (the lookup key and the fallback)
+ * and the display copy for the active language, so set_locale re-resolves in place without
+ * asking the host for the schema again.
  *
  * This file never draws, never measures and never touches focus springs: core does that, and the
  * two incremental calls reach it through velum_internal.h.
@@ -50,27 +55,49 @@ static uint32_t elem_declared(const void *p) {
 }
 
 /* Deep copy one item from a host descriptor. `struct_size` is honoured, so a short descriptor
- * from an older header reads its appended fields as zero rather than past its own end. */
-static int32_t item_clone(const velum_context_t *c, velum_item_t *di, const void *si_raw) {
+ * from an older header reads its appended fields as zero rather than past its own end. Every
+ * translatable string is copied twice: the untranslated source into `src` (the lookup key and
+ * the fallback) and the display copy, resolved through the active language pack, onto the item. */
+static int32_t item_clone(velum_context_t *c, velum_item_t *di, const void *si_raw,
+                          velum_item_src_t *src) {
+    memset(src, 0, sizeof *src);
     velum_copy_struct(di, sizeof *di, si_raw, elem_declared(si_raw));
     di->struct_size = (uint32_t)sizeof *di;
     di->id = velum_dup_str(di->id);
-    di->label = velum_dup_str(di->label);
-    di->subtitle = velum_dup_str(di->subtitle);
     di->right_badge = velum_dup_str(di->right_badge);
     di->visible_if_id = velum_dup_str(di->visible_if_id);
-    di->confirm_title = velum_dup_str(di->confirm_title);
-    di->confirm_body = velum_dup_str(di->confirm_body);
-    di->detail_text = velum_dup_str(di->detail_text);
     di->value_format = velum_dup_str(di->value_format);
+#define CLONE_TR(field)                                                                \
+    do {                                                                               \
+        src->field = velum_dup_str(di->field);                                         \
+        di->field = velum_tr_dup(c, src->field);                                       \
+    } while (0)
+    CLONE_TR(label);
+    CLONE_TR(subtitle);
+    CLONE_TR(confirm_title);
+    CLONE_TR(confirm_body);
+    CLONE_TR(detail_text);
+#undef CLONE_TR
     if (di->options && di->option_count) {
         uint32_t option_count = di->option_count;
-        const char *const *option_src = di->options;
+        const char *const *option_host = di->options;
         const char **opts = (const char **)calloc(option_count, sizeof *opts);
-        if (opts) {
-            for (uint32_t o = 0; o < option_count; ++o) opts[o] = velum_dup_str(option_src[o]);
+        src->options = (char **)calloc(option_count, sizeof *src->options);
+        if (opts && src->options) {
+            for (uint32_t o = 0; o < option_count; ++o) {
+                src->options[o] = velum_dup_str(option_host[o]);
+                opts[o] = velum_tr_dup(c, src->options[o]);
+            }
+            src->option_count = option_count;
+            di->options = opts;
+        } else {
+            free(opts);
+            free(src->options);
+            src->options = NULL;
+            src->option_count = 0;
+            di->options = NULL;
+            di->option_count = 0;
         }
-        di->options = opts;
     } else {
         di->options = NULL;
         di->option_count = 0;
@@ -88,25 +115,34 @@ static int32_t item_clone(const velum_context_t *c, velum_item_t *di, const void
                       (int)VELUM_ACTION_BAR_MAX);
             n = VELUM_ACTION_BAR_MAX;
         }
-        const uint8_t *src = (const uint8_t *)di->actions;
-        size_t stride = velum_elem_stride(src, sizeof(velum_action_btn_t));
+        const uint8_t *raw = (const uint8_t *)di->actions;
+        size_t stride = velum_elem_stride(raw, sizeof(velum_action_btn_t));
         velum_action_btn_t *btns = (velum_action_btn_t *)calloc(n, sizeof *btns);
-        if (btns) {
+        src->actions = (velum_btn_src_t *)calloc(n, sizeof *src->actions);
+        if (btns && src->actions) {
             for (uint32_t b = 0; b < n; ++b) {
                 /* The array is strided by its first button's declared struct_size, so a host may
                  * append fields to a button without upgrading the whole array. Each button is
                  * then sanitised individually, because each one declares its own size. */
-                velum_copy_struct(&btns[b], sizeof btns[b], src + (size_t)b * stride,
-                                  elem_declared(src + (size_t)b * stride));
+                velum_copy_struct(&btns[b], sizeof btns[b], raw + (size_t)b * stride,
+                                  elem_declared(raw + (size_t)b * stride));
                 btns[b].struct_size = (uint32_t)sizeof btns[b];
                 btns[b].id = velum_dup_str(btns[b].id);
-                btns[b].label = velum_dup_str(btns[b].label);
-                btns[b].confirm_title = velum_dup_str(btns[b].confirm_title);
-                btns[b].confirm_body = velum_dup_str(btns[b].confirm_body);
+                src->actions[b].label = velum_dup_str(btns[b].label);
+                btns[b].label = velum_tr_dup(c, src->actions[b].label);
+                src->actions[b].confirm_title = velum_dup_str(btns[b].confirm_title);
+                btns[b].confirm_title = velum_tr_dup(c, src->actions[b].confirm_title);
+                src->actions[b].confirm_body = velum_dup_str(btns[b].confirm_body);
+                btns[b].confirm_body = velum_tr_dup(c, src->actions[b].confirm_body);
             }
+            src->action_count = n;
             di->actions = btns;
             di->action_count = n;
         } else {
+            free(btns);
+            free(src->actions);
+            src->actions = NULL;
+            src->action_count = 0;
             di->actions = NULL;
             di->action_count = 0;
         }
@@ -130,6 +166,29 @@ static int32_t item_clone(const velum_context_t *c, velum_item_t *di, const void
     return 1;
 }
 
+/* Releases one item's untranslated source strings. */
+static void item_src_free(velum_item_src_t *s) {
+    if (!s) return;
+    free(s->label);
+    free(s->subtitle);
+    free(s->confirm_title);
+    free(s->confirm_body);
+    free(s->detail_text);
+    if (s->options) {
+        for (uint32_t i = 0; i < s->option_count; ++i) free(s->options[i]);
+        free(s->options);
+    }
+    if (s->actions) {
+        for (uint32_t i = 0; i < s->action_count; ++i) {
+            free(s->actions[i].label);
+            free(s->actions[i].confirm_title);
+            free(s->actions[i].confirm_body);
+        }
+        free(s->actions);
+    }
+    memset(s, 0, sizeof *s);
+}
+
 void velum_schema_free(velum_context_t *c) {
     free(c->item_springs);
     c->item_springs = NULL;
@@ -137,6 +196,11 @@ void velum_schema_free(velum_context_t *c) {
         for (uint32_t i = 0; i < c->item_total; ++i) item_free_fields(&c->items[i]);
         free(c->items);
         c->items = NULL;
+    }
+    if (c->item_src) {
+        for (uint32_t i = 0; i < c->item_total; ++i) item_src_free(&c->item_src[i]);
+        free(c->item_src);
+        c->item_src = NULL;
     }
     /* A page's id, title and rail glyph are owned copies made by schema_replace(). */
     if (c->pages) {
@@ -148,6 +212,14 @@ void velum_schema_free(velum_context_t *c) {
         free(c->pages);
     }
     c->pages = NULL;
+    if (c->page_src) {
+        for (uint32_t p = 0; p < c->page_count; ++p) free(c->page_src[p].title);
+        free(c->page_src);
+        c->page_src = NULL;
+    }
+    free(c->src_title);
+    free(c->src_subtitle);
+    c->src_title = c->src_subtitle = NULL;
     c->item_total = 0;
     c->page_count = 0;
     free(c->snapshot);
@@ -161,11 +233,13 @@ void velum_schema_free(velum_context_t *c) {
  * array it pointed at. The cloned page never keeps that pointer: the context's flat item array
  * owns the items, so `dst->items` is always NULL on return. A count without an array describes
  * nothing and is cleared. */
-static void page_clone(velum_page_t *dst, const void *src_raw, const uint8_t **out_raw_items) {
+static void page_clone(velum_context_t *c, velum_page_t *dst, const void *src_raw,
+                       const uint8_t **out_raw_items, velum_page_src_t *src_out) {
     velum_copy_struct(dst, sizeof *dst, src_raw, elem_declared(src_raw));
     dst->struct_size = (uint32_t)sizeof *dst;
     dst->id = velum_dup_str(dst->id);
-    dst->title = velum_dup_str(dst->title);
+    src_out->title = velum_dup_str(dst->title);
+    dst->title = velum_tr_dup(c, src_out->title);
     dst->glyph = velum_dup_str(dst->glyph);
     if (!dst->items) dst->item_count = 0;
     if (out_raw_items) *out_raw_items = (const uint8_t *)dst->items;
@@ -272,8 +346,11 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s_raw) {
     }
 
     free(c->title); free(c->subtitle);
-    c->title = velum_dup_str(s.game_title);
-    c->subtitle = velum_dup_str(s.subtitle);
+    free(c->src_title); free(c->src_subtitle);
+    c->src_title = velum_dup_str(s.game_title);
+    c->src_subtitle = velum_dup_str(s.subtitle);
+    c->title = velum_tr_dup(c, c->src_title);
+    c->subtitle = velum_tr_dup(c, c->src_subtitle);
 
     /* The page array is strided by the first page's own struct_size, and each page is cloned
      * through velum_copy_struct, so both an older shorter descriptor and a newer longer one are
@@ -283,12 +360,15 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s_raw) {
                                                  : sizeof(velum_page_t);
     c->page_count = page_count;
     c->pages = (velum_page_t *)calloc(page_count ? page_count : 1, sizeof *c->pages);
+    c->page_src = (velum_page_src_t *)calloc(page_count ? page_count : 1, sizeof *c->page_src);
     /* Each page's raw item array, captured while the page is cloned: the clone never retains it. */
     const uint8_t **raw_items = (const uint8_t **)calloc(page_count ? page_count : 1,
                                                         sizeof *raw_items);
-    if (!c->pages || !raw_items) {
+    if (!c->pages || !c->page_src || !raw_items) {
         free(raw_items);
         c->page_count = 0;
+        free(c->title); free(c->subtitle);
+        c->title = c->subtitle = NULL;
         velum_schema_free(c);
         if (keep) { for (uint32_t i = 0; i < keep_n; ++i) free(keep[i].id); free(keep); }
         return;
@@ -296,17 +376,20 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s_raw) {
 
     uint32_t total = 0;
     for (uint32_t p = 0; p < page_count; ++p) {
-        page_clone(&c->pages[p], (const uint8_t *)s.pages + (size_t)p * page_stride,
-                   &raw_items[p]);
+        page_clone(c, &c->pages[p], (const uint8_t *)s.pages + (size_t)p * page_stride,
+                   &raw_items[p], &c->page_src[p]);
         total += c->pages[p].item_count;
     }
 
     c->item_total = total;
     c->items = (velum_item_t *)calloc(total ? total : 1, sizeof *c->items);
+    c->item_src = (velum_item_src_t *)calloc(total ? total : 1, sizeof *c->item_src);
     c->item_springs = (velum_spring_t *)calloc(total ? total : 1, sizeof *c->item_springs);
     c->item_hidden = (uint8_t *)calloc(total ? total : 1, sizeof *c->item_hidden);
-    if (!c->items || !c->item_springs || !c->item_hidden) {
+    if (!c->items || !c->item_src || !c->item_springs || !c->item_hidden) {
         free(raw_items);
+        free(c->title); free(c->subtitle);
+        c->title = c->subtitle = NULL;
         velum_schema_free(c);
         if (keep) { for (uint32_t i = 0; i < keep_n; ++i) free(keep[i].id); free(keep); }
         return;
@@ -322,7 +405,7 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s_raw) {
             /* An item from an older header may end before the appended fields. Everything is
              * read back from the sanitised copy, so a short descriptor is never read past its
              * declared end, and the array is stepped by its own stride. */
-            item_clone(c, &c->items[k], raw_items[p] + (size_t)i * item_stride);
+            item_clone(c, &c->items[k], raw_items[p] + (size_t)i * item_stride, &c->item_src[k]);
         }
     }
     free(raw_items);
@@ -422,6 +505,8 @@ void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t 
     }
 
     velum_item_t *items = (velum_item_t *)calloc(new_total ? new_total : 1, sizeof *items);
+    velum_item_src_t *srcs =
+        (velum_item_src_t *)calloc(new_total ? new_total : 1, sizeof *srcs);
     velum_spring_t *springs =
         (velum_spring_t *)calloc(new_total ? new_total : 1, sizeof *springs);
     /* Hidden flags are per session, not per page content: a replacement page shows its new rows,
@@ -430,14 +515,15 @@ void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t 
     velum_value_t *snap = NULL;
     if (c->snapshot_valid)
         snap = (velum_value_t *)calloc(new_total ? new_total : 1, sizeof *snap);
-    if (!items || !springs || !hidden || (c->snapshot_valid && !snap)) {
-        free(items); free(springs); free(hidden); free(snap); free(keep_id);
+    if (!items || !srcs || !springs || !hidden || (c->snapshot_valid && !snap)) {
+        free(items); free(srcs); free(springs); free(hidden); free(snap); free(keep_id);
         return;
     }
 
     /* Prefix: pages before this one, untouched. */
     for (uint32_t i = 0; i < old_first; ++i) {
         items[i] = c->items[i];
+        srcs[i] = c->item_src[i];
         springs[i] = c->item_springs[i];
         if (snap) snap[i] = c->snapshot[i];
         if (c->item_hidden) hidden[i] = c->item_hidden[i];
@@ -450,7 +536,7 @@ void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t 
     for (uint32_t i = 0; i < new_count; ++i) {
         uint32_t d = old_first + i;
         memset(&items[d], 0, sizeof items[d]);
-        item_clone(c, &items[d], (const uint8_t *)page.items + (size_t)i * item_stride);
+        item_clone(c, &items[d], (const uint8_t *)page.items + (size_t)i * item_stride, &srcs[d]);
         velum_spring_init_unit(&springs[d], c->theme.omega_widget, c->theme.zeta_widget,
                                velum_item_spring_target(&items[d]));
         /* A page swap is not a user edit: the new rows start unmodified. */
@@ -460,18 +546,24 @@ void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t 
     for (uint32_t i = old_first + old_count; i < c->item_total; ++i) {
         uint32_t d = (uint32_t)((int32_t)i + delta);
         items[d] = c->items[i];
+        srcs[d] = c->item_src[i];
         springs[d] = c->item_springs[i];
         if (snap) snap[d] = c->snapshot[i];
         if (c->item_hidden) hidden[d] = c->item_hidden[i];
     }
 
     /* Release only the slice that was actually replaced. */
-    for (uint32_t i = 0; i < old_count; ++i) item_free_fields(&c->items[old_first + i]);
+    for (uint32_t i = 0; i < old_count; ++i) {
+        item_free_fields(&c->items[old_first + i]);
+        item_src_free(&c->item_src[old_first + i]);
+    }
     free(c->items);
+    free(c->item_src);
     free(c->item_springs);
     free(c->snapshot);
     free(c->item_hidden);
     c->items = items;
+    c->item_src = srcs;
     c->item_springs = springs;
     c->snapshot = snap;
     c->item_hidden = hidden;
@@ -480,7 +572,9 @@ void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t 
 
     if (page.title) {
         free((void *)c->pages[target_p].title);
-        c->pages[target_p].title = velum_dup_str(page.title);
+        free(c->page_src[target_p].title);
+        c->page_src[target_p].title = velum_dup_str(page.title);
+        c->pages[target_p].title = velum_tr_dup(c, c->page_src[target_p].title);
     }
     if (page.glyph) {
         free((void *)c->pages[target_p].glyph);
@@ -641,3 +735,228 @@ void velum_set_item_hidden(velum_context_t *c, const char *item_id, int32_t hidd
     c->chrome_dirty = 1;
 }
 
+
+/* ---------------------------------------------------------------------------------------------
+ * Language packs
+ *
+ * A pack maps the schema's own source strings to one language; the menu keeps both copies, so
+ * selecting a locale re-resolves every display string in place. Nothing here parses a file or
+ * reads host state: the host loads its own data and hands over plain tables. Adding a language
+ * is therefore data, never a branch in a feature.
+ * ------------------------------------------------------------------------------------------- */
+
+static void lang_pack_free(velum_lang_pack_t *p) {
+    if (!p) return;
+    free(p->locale);
+    if (p->pairs) {
+        for (uint32_t i = 0; i < p->pair_count; ++i) {
+            free((void *)p->pairs[i].source);
+            free((void *)p->pairs[i].localized);
+        }
+        free(p->pairs);
+    }
+    velum_strings_free(&p->strings);
+    memset(p, 0, sizeof *p);
+}
+
+/* Replace one display string from its source. A failed allocation keeps the previous string. */
+static void replace_tr(velum_context_t *c, const char **dst, const char *source) {
+    char *next = velum_tr_dup(c, source);
+    if (!next && source) return;
+    free((void *)*dst);
+    *dst = next;
+}
+
+static void item_resolve(velum_context_t *c, velum_item_t *it, const velum_item_src_t *s) {
+    replace_tr(c, &it->label, s->label);
+    replace_tr(c, &it->subtitle, s->subtitle);
+    replace_tr(c, &it->confirm_title, s->confirm_title);
+    replace_tr(c, &it->confirm_body, s->confirm_body);
+    replace_tr(c, &it->detail_text, s->detail_text);
+    if (it->options && s->options) {
+        char **opts = (char **)it->options;   /* owned by the item */
+        for (uint32_t i = 0; i < s->option_count && i < it->option_count; ++i)
+            replace_tr(c, (const char **)&opts[i], s->options[i]);
+    }
+    if (it->actions && s->actions) {
+        velum_action_btn_t *btns = (velum_action_btn_t *)it->actions;   /* owned by the item */
+        for (uint32_t i = 0; i < s->action_count && i < it->action_count; ++i) {
+            replace_tr(c, &btns[i].label, s->actions[i].label);
+            replace_tr(c, &btns[i].confirm_title, s->actions[i].confirm_title);
+            replace_tr(c, &btns[i].confirm_body, s->actions[i].confirm_body);
+        }
+    }
+}
+
+/* The primary subtag, lowercased: "zh-Hant" -> "zh", "KO-kr" -> "ko". */
+static void primary_subtag(const char *tag, char out[16]) {
+    size_t n = 0;
+    out[0] = '\0';
+    if (!tag) return;
+    while (tag[n] && tag[n] != '-' && tag[n] != '_' && n < 15) {
+        char ch = tag[n];
+        if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+        out[n] = ch;
+        ++n;
+    }
+    out[n] = '\0';
+}
+
+/* A pack's locale selects a runtime tag when the primary subtags agree. Chinese is the one
+ * family where the script is the language: "zh-TW" must never pick a Simplified pack. */
+static int32_t lang_matches(const char *pack_locale, const char *tag) {
+    char a[16], b[16];
+    primary_subtag(pack_locale, a);
+    primary_subtag(tag, b);
+    if (!a[0] || strcmp(a, b) != 0) return 0;
+    if (strcmp(a, "zh") == 0) {
+        velum_chrome_lang_t la = velum_parse_lang(pack_locale);
+        velum_chrome_lang_t lb = velum_parse_lang(tag);
+        int32_t a_cjk = (la == VELUM_LANG_ZH_HANS || la == VELUM_LANG_ZH_HANT);
+        int32_t b_cjk = (lb == VELUM_LANG_ZH_HANS || lb == VELUM_LANG_ZH_HANT);
+        if (a_cjk && b_cjk && la != lb) return 0;
+    }
+    return 1;
+}
+
+static const char *lang_lookup(const velum_context_t *c, const char *source) {
+    if (!c || c->active_lang < 0 || !source) return NULL;
+    const velum_lang_pack_t *p = &c->langs[c->active_lang];
+    for (uint32_t i = 0; i < p->pair_count; ++i) {
+        const velum_translation_t *tr = &p->pairs[i];
+        if (tr->source && strcmp(tr->source, source) == 0)
+            return (tr->localized && *tr->localized) ? tr->localized : NULL;
+    }
+    return NULL;
+}
+
+char *velum_tr_dup(velum_context_t *c, const char *source) {
+    if (!source) return NULL;
+    const char *tr = lang_lookup(c, source);
+    return velum_dup_str(tr ? tr : source);
+}
+
+static int32_t lang_find(const velum_context_t *c) {
+    if (!c->locale || !*c->locale) return -1;
+    for (uint32_t i = 0; i < c->lang_count; ++i)
+        if (lang_matches(c->langs[i].locale, c->locale)) return (int32_t)i;
+    return -1;
+}
+
+/* Re-match the current locale and apply both halves of the language live: content through the
+ * pack's pairs, chrome through its strings. Page, focus, values, scroll and an open overlay are
+ * untouched; only text widths change, so the pill is re-measured on the next frame. */
+void velum_language_select(velum_context_t *c) {
+    if (!c) return;
+    c->active_lang = lang_find(c);
+    velum_strings_free(&c->lang_strings);
+    if (c->active_lang >= 0 && c->langs[c->active_lang].strings.struct_size)
+        velum_strings_dup(&c->lang_strings, &c->langs[c->active_lang].strings);
+
+    for (uint32_t i = 0; i < c->item_total; ++i)
+        item_resolve(c, &c->items[i], &c->item_src[i]);
+    for (uint32_t p = 0; p < c->page_count; ++p)
+        replace_tr(c, &c->pages[p].title, c->page_src[p].title);
+    replace_tr(c, (const char **)&c->title, c->src_title);
+    replace_tr(c, (const char **)&c->subtitle, c->src_subtitle);
+    if (c->rail_set) {
+        replace_tr(c, (const char **)&c->rail_label, c->rail_src_label);
+        replace_tr(c, (const char **)&c->rail_confirm_title, c->rail_src_confirm_title);
+        replace_tr(c, (const char **)&c->rail_confirm_body, c->rail_src_confirm_body);
+    }
+
+    /* A row-opened reading pane is a copy of that row's own text: refresh it in place so a
+     * language switch never leaves one surface in the old language. A host-opened pane has no
+     * source row and is left alone (its text belongs to the host). */
+    if (c->overlay == VELUM_OVERLAY_INFO && c->info.from_row) {
+        const velum_item_t *fit = velum_focused_item(c);
+        if (fit && fit->detail_text && *fit->detail_text) {
+            const char *title = (fit->label && *fit->label) ? fit->label
+                                                            : velum_str(c, VELUM_STR_SETTINGS);
+            char *nt = velum_dup_str(title);
+            char *nb = velum_dup_str(fit->detail_text);
+            if (nt && nb) {
+                free(c->info.title);
+                free(c->info.body);
+                c->info.title = nt;
+                c->info.body = nb;
+            } else {
+                free(nt);
+                free(nb);
+            }
+        }
+    }
+
+    c->focus_valid = 0;
+    velum_sync_focus_spring(c, 1);
+    velum_row_ticker_reset(c);
+    c->chrome_dirty = 1;
+}
+
+/* Replace the registered packs. Every string is copied; a pack without a locale or a pair
+ * without a source is dropped (a pack is data, and data can be wrong). */
+void velum_languages_set(velum_context_t *c, const velum_language_t *languages, uint32_t count) {
+    if (!c) return;
+    for (uint32_t i = 0; i < c->lang_count; ++i) lang_pack_free(&c->langs[i]);
+    free(c->langs);
+    c->langs = NULL;
+    c->lang_count = 0;
+
+    if (languages && count) {
+        size_t stride = velum_elem_stride(languages, sizeof(velum_language_t));
+        velum_lang_pack_t *packs = (velum_lang_pack_t *)calloc(count, sizeof *packs);
+        uint32_t kept = 0;
+        if (packs) {
+            for (uint32_t i = 0; i < count; ++i) {
+                const uint8_t *raw = (const uint8_t *)languages + (size_t)i * stride;
+                velum_language_t d;
+                velum_copy_struct(&d, sizeof d, raw, elem_declared(raw));
+                if (!d.locale || !*d.locale) {
+                    velum_log(c, VELUM_LOG_WARN,
+                              "set_languages: pack %u has no locale, dropped", (unsigned)i);
+                    continue;
+                }
+                velum_lang_pack_t *p = &packs[kept];
+                p->locale = velum_dup_str(d.locale);
+                if (!p->locale) continue;
+                if (d.pairs && d.pair_count) {
+                    size_t pstride = velum_elem_stride(d.pairs, sizeof(velum_translation_t));
+                    p->pairs = (velum_translation_t *)calloc(d.pair_count, sizeof *p->pairs);
+                    if (p->pairs) {
+                        uint32_t kept_pairs = 0;
+                        for (uint32_t j = 0; j < d.pair_count; ++j) {
+                            const uint8_t *praw = (const uint8_t *)d.pairs + (size_t)j * pstride;
+                            velum_translation_t t;
+                            velum_copy_struct(&t, sizeof t, praw, elem_declared(praw));
+                            if (!t.source || !*t.source) continue;
+                            velum_translation_t *slot = &p->pairs[kept_pairs];
+                            slot->struct_size = (uint32_t)sizeof *slot;
+                            slot->source = velum_dup_str(t.source);
+                            slot->localized = (t.localized && *t.localized)
+                                                  ? velum_dup_str(t.localized)
+                                                  : NULL;
+                            ++kept_pairs;
+                        }
+                        p->pair_count = kept_pairs;
+                    }
+                }
+                if (d.strings) velum_strings_dup(&p->strings, d.strings);
+                ++kept;
+            }
+            c->langs = packs;
+            c->lang_count = kept;
+        }
+    }
+    velum_language_select(c);
+}
+
+/* Drop every pack (the context is going away). */
+void velum_languages_free(velum_context_t *c) {
+    if (!c) return;
+    for (uint32_t i = 0; i < c->lang_count; ++i) lang_pack_free(&c->langs[i]);
+    free(c->langs);
+    c->langs = NULL;
+    c->lang_count = 0;
+    c->active_lang = -1;
+    velum_strings_free(&c->lang_strings);
+}

@@ -1069,6 +1069,7 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
     c->layout = c->cfg.layout_preset;
     c->panel.x = 0.0f; c->panel.target = 0.0f; c->panel.v = 0.0f;
     c->item = 0; c->page = 0; c->overlay = VELUM_OVERLAY_NONE;
+    c->active_lang = -1;
     c->state = VELUM_STATE_CLOSED;
     velum_mutex_init(&c->inq.mu);
 
@@ -1143,7 +1144,9 @@ static void ctx_destroy(velum_context_t *c) {
     free(c->title);
     free(c->subtitle);
     free(c->rail_id); free(c->rail_label); free(c->rail_confirm_title); free(c->rail_confirm_body);
+    free(c->rail_src_label); free(c->rail_src_confirm_title); free(c->rail_src_confirm_body);
     velum_host_confirm_free(c);
+    velum_languages_free(c);
     free(c->font_path);
     free(c->locale);
     velum_strings_free(&c->owned_strings);
@@ -1225,6 +1228,8 @@ void velum_set_locale(velum_context_t *c, const char *locale) {
     /* One string, two consumers: the chrome words and the glyph cascade. */
     c->lang = velum_parse_lang(c->locale);
     if (c->be.set_locale) c->be.set_locale(c->be.impl, c->locale, c->font_path);
+    /* And the content: the pack that matches the new tag is applied in place. */
+    velum_language_select(c);
     /* Every advance changed with the face, and the pill moved with the words. */
     c->focus_valid = 0;
     c->chrome_dirty = 1;
@@ -1350,15 +1355,20 @@ void velum_set_gamepad_name(velum_context_t *c, const char *name) {
 void velum_set_rail_action(velum_context_t *c, const velum_rail_action_t *a) {
     if (!c) return;
     free(c->rail_id); free(c->rail_label); free(c->rail_confirm_title); free(c->rail_confirm_body);
+    free(c->rail_src_label); free(c->rail_src_confirm_title); free(c->rail_src_confirm_body);
     c->rail_id = c->rail_label = c->rail_confirm_title = c->rail_confirm_body = NULL;
+    c->rail_src_label = c->rail_src_confirm_title = c->rail_src_confirm_body = NULL;
     c->rail_set = c->rail_destructive = c->rail_icon = 0;
     if (a && a->id && *a->id) {
         velum_rail_action_t d;
         velum_copy_struct(&d, sizeof d, a, a->struct_size);
         c->rail_id = velum_dup_str(d.id);
-        c->rail_label = velum_dup_str(d.label);
-        c->rail_confirm_title = velum_dup_str(d.confirm_title);
-        c->rail_confirm_body = velum_dup_str(d.confirm_body);
+        c->rail_src_label = velum_dup_str(d.label);
+        c->rail_src_confirm_title = velum_dup_str(d.confirm_title);
+        c->rail_src_confirm_body = velum_dup_str(d.confirm_body);
+        c->rail_label = velum_tr_dup(c, c->rail_src_label);
+        c->rail_confirm_title = velum_tr_dup(c, c->rail_src_confirm_title);
+        c->rail_confirm_body = velum_tr_dup(c, c->rail_src_confirm_body);
         c->rail_destructive = d.destructive != 0;
         c->rail_icon = (int32_t)d.icon;
         c->rail_set = c->rail_id != NULL;
@@ -1416,7 +1426,8 @@ static const velum_api_t g_api = {
     velum_set_item_hidden,
     velum_reset_all_defaults,
     velum_for_each_value,
-    velum_set_display_class
+    velum_set_display_class,
+    velum_languages_set
 };
 
 VELUM_EXPORT const velum_api_t *velum_get_api(uint32_t version) {

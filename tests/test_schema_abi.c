@@ -579,6 +579,10 @@ _Static_assert(offsetof(velum_api_t, for_each_value) == 296, "velum_api_t.for_ea
 _Static_assert(sizeof(((const velum_api_t *)0)->for_each_value) == 8, "velum_api_t.for_each_value changed width");
 _Static_assert(offsetof(velum_api_t, set_display_class) == 304, "velum_api_t.set_display_class moved");
 _Static_assert(sizeof(((const velum_api_t *)0)->set_display_class) == 8, "velum_api_t.set_display_class changed width");
+_Static_assert(offsetof(velum_api_t, set_languages) == 312, "velum_api_t.set_languages moved");
+_Static_assert(sizeof(((const velum_api_t *)0)->set_languages) == 8, "velum_api_t.set_languages changed width");
+_Static_assert(offsetof(velum_api_t, set_display_class) < offsetof(velum_api_t, set_languages),
+               "velum_api_t: set_display_class must precede set_languages");
 
 /* The tail may grow by appending; it may not shrink or be packed. */
 _Static_assert(sizeof(velum_color_t) >= 16, "velum_color_t is smaller than the v1 baseline");
@@ -592,6 +596,8 @@ _Static_assert(sizeof(velum_gamepad_t) >= 32, "velum_gamepad_t is smaller than t
 _Static_assert(sizeof(velum_pointer_t) >= 20, "velum_pointer_t is smaller than the v1 baseline");
 _Static_assert(sizeof(velum_theme_t) >= 584, "velum_theme_t is smaller than the v1 baseline");
 _Static_assert(sizeof(velum_strings_t) >= 168, "velum_strings_t is smaller than the v1 baseline");
+_Static_assert(sizeof(velum_translation_t) >= 24, "velum_translation_t is smaller than its baseline");
+_Static_assert(sizeof(velum_language_t) >= 40, "velum_language_t is smaller than its baseline");
 _Static_assert(sizeof(velum_config_t) >= 184, "velum_config_t is smaller than the v1 baseline");
 _Static_assert(sizeof(velum_frame_t) >= 120, "velum_frame_t is smaller than the v1 baseline");
 _Static_assert(sizeof(velum_api_t) >= 304, "velum_api_t is smaller than the v1 baseline");
@@ -2698,6 +2704,200 @@ static velum_context_t *locale_ctx(const char *locale, velum_gamepad_type_t type
     return c;
 }
 
+/* Language packs: content is data selected by locale at runtime. Adding a language is one
+ * table; switching is live and keeps page, focus, values and an open list where they were. */
+static void test_language_packs(void) {
+#define TR(src_, dst_) { .struct_size = (uint32_t)sizeof(velum_translation_t), \
+                         .source = (src_), .localized = (dst_) }
+    static const velum_translation_t k_zh[] = {
+        TR("Aetherfall", "苍岚纪行"),
+        TR("Super Resolution", "超分辨率"),
+        TR("Filter", "滤镜"),
+        TR("Low", "低"),
+        TR("High", "高"),
+        TR("Wipe", "清除"),
+        TR("Wipe everything?", "清除全部？"),
+        TR("Cannot be undone.", "无法撤销。"),
+        TR("Import Save", "导入存档"),
+        TR("Slot A", "存档 A"),
+        TR("Graphics", "画面"),
+        TR("Sharpness", "锐度"),
+        TR("Removes every cheat.", "删除所有金手指。"),
+        /* "build 1" is deliberately absent: a missing pair must keep the source. */
+    };
+    static const velum_translation_t k_hant[] = {
+        TR("Super Resolution", "超解析度"),
+    };
+#undef TR
+    static const velum_strings_t k_ko_strings = {
+        .struct_size = (uint32_t)sizeof(velum_strings_t),
+        .cancel = "취소",
+    };
+    static const velum_language_t k_langs[] = {
+        { .struct_size = (uint32_t)sizeof(velum_language_t), .locale = "zh-Hans",
+          .pairs = k_zh, .pair_count = (uint32_t)(sizeof k_zh / sizeof k_zh[0]) },
+        { .struct_size = (uint32_t)sizeof(velum_language_t), .locale = "zh-Hant",
+          .pairs = k_hant, .pair_count = (uint32_t)(sizeof k_hant / sizeof k_hant[0]) },
+        { .struct_size = (uint32_t)sizeof(velum_language_t), .locale = "ko",
+          .strings = &k_ko_strings },
+    };
+    static const char *const k_filter_opts[] = { "Low", "High" };
+    static velum_action_btn_t btns[1];
+    static velum_item_t it[4];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+
+    CHECK(VELUM_API_HAS(API(), set_languages), "the loaded library must expose set_languages");
+
+    memset(btns, 0, sizeof btns);
+    btns[0].struct_size = (uint32_t)sizeof btns[0];
+    btns[0].id = "slot_a"; btns[0].label = "Slot A";
+
+    memset(it, 0, sizeof it);
+    item(&it[0], "sr", "Super Resolution", VELUM_ITEM_SWITCH);
+    it[0].has_default = 1;
+    item(&it[1], "filter", "Filter", VELUM_ITEM_DROPDOWN);
+    it[1].options = k_filter_opts; it[1].option_count = 2;
+    it[1].has_default = 1;
+    item(&it[2], "wipe", "Wipe", VELUM_ITEM_ROW);
+    it[2].confirm_title = "Wipe everything?";
+    it[2].confirm_body = "Cannot be undone.";
+    it[2].detail_text = "Removes every cheat.";
+    item(&it[3], "import", "Import Save", VELUM_ITEM_PICKER);
+    it[3].actions = btns; it[3].action_count = 1;
+
+    memset(pg, 0, sizeof pg);
+    pg[0].struct_size = (uint32_t)sizeof pg[0];
+    pg[0].id = "graphics"; pg[0].title = "Graphics";
+    pg[0].items = it; pg[0].item_count = 4;
+    memset(&sc, 0, sizeof sc);
+    sc.struct_size = (uint32_t)sizeof sc;
+    sc.game_title = "Aetherfall"; sc.subtitle = "build 1";
+    sc.pages = pg; sc.page_count = 1;
+
+    /* Register the packs, then install the (source-language) schema: the active locale resolves
+     * every content string during the clone itself. */
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.locale = "zh-Hans";
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "a context with a locale must create");
+    if (!c) return;
+    API()->set_languages(c, k_langs, (uint32_t)(sizeof k_langs / sizeof k_langs[0]));
+    API()->set_schema(c, &sc);
+
+    CHECK(strcmp(c->title, "苍岚纪行") == 0, "the schema title must resolve, got %s", c->title);
+    CHECK(strcmp(c->items[0].label, "超分辨率") == 0, "an item label must resolve, got %s",
+          c->items[0].label);
+    CHECK(strcmp(c->items[1].options[0], "低") == 0, "an option must resolve, got %s",
+          c->items[1].options[0]);
+    CHECK(strcmp(c->items[2].confirm_title, "清除全部？") == 0,
+          "a confirm title must resolve, got %s", c->items[2].confirm_title);
+    CHECK(strcmp(c->items[3].actions[0].label, "存档 A") == 0,
+          "a picker verb must resolve, got %s", c->items[3].actions[0].label);
+    CHECK(strcmp(c->pages[0].title, "画面") == 0, "a page title must resolve, got %s",
+          c->pages[0].title);
+    CHECK(strcmp(c->subtitle, "build 1") == 0,
+          "a missing pair must keep the source, got %s", c->subtitle);
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "取消") == 0,
+          "with no pack chrome the built-in preset still answers");
+
+    /* A live switch keeps the menu where it is: same page, focus, value and open list. */
+    API()->open(c, g_now);
+    advance_ms(c, 700);
+    velum_value_t one; memset(&one, 0, sizeof one); one.i = 1;
+    API()->set_value(c, "sr", &one);
+    c->item = 1;
+    render_null(c, 1920, 1080);
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_LIST, "the filter list must open");
+    API()->set_locale(c, "ko");
+    CHECK(c->overlay == VELUM_OVERLAY_LIST && c->item == 1 && c->page == 0,
+          "a language switch must keep the open list, focus and page (overlay=%d item=%d)",
+          c->overlay, c->item);
+    CHECK(c->items[0].value.i == 1, "a language switch must keep the user's value");
+    CHECK(strcmp(c->items[0].label, "Super Resolution") == 0,
+          "a locale with no pairs must show the source, got %s", c->items[0].label);
+    CHECK(strcmp(c->items[1].options[0], "Low") == 0, "the open list must follow the switch");
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "취소") == 0,
+          "a pack's chrome must be used, got %s", velum_str(c, VELUM_STR_CANCEL));
+
+    /* Back to Chinese: the list is still open and its options resolve again. */
+    API()->set_locale(c, "zh-Hans");
+    CHECK(c->overlay == VELUM_OVERLAY_LIST && strcmp(c->items[1].options[1], "高") == 0,
+          "the open list must resolve on the way back");
+    advance_ms(c, 500);
+    render_null(c, 1920, 1080);
+    CHECK(find_text_cmd(c, "高", 1) != NULL,
+          "the open list must draw the translated option");
+    CHECK(find_text_cmd(c, "High", 1) == NULL,
+          "the source option must be gone from the draw list after the switch");
+
+    /* A row-opened reading pane follows the switch too. */
+    pad(c, VELUM_BTN_B); pad(c, 0);          /* close the filter list */
+    c->item = 2;
+    render_null(c, 1920, 1080);
+    pad(c, VELUM_BTN_Y); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_INFO, "Y must open the row's detail");
+    CHECK(c->info.body && strcmp(c->info.body, "删除所有金手指。") == 0,
+          "the reading pane must open in the active language, got %s",
+          c->info.body ? c->info.body : "(null)");
+    API()->set_locale(c, "ko");
+    CHECK(c->overlay == VELUM_OVERLAY_INFO && c->info.body &&
+              strcmp(c->info.body, "Removes every cheat.") == 0,
+          "a row's reading pane must follow the switch, got %s",
+          c->info.body ? c->info.body : "(null)");
+    pad(c, VELUM_BTN_B); pad(c, 0);
+
+    /* Traditional Chinese is a different pack, not a fallback of Simplified. */
+    API()->set_locale(c, "zh-TW");
+    CHECK(strcmp(c->items[0].label, "超解析度") == 0,
+          "zh-TW must select the Hant pack, got %s", c->items[0].label);
+    API()->set_locale(c, "zh-Hans");
+    CHECK(strcmp(c->items[0].label, "超分辨率") == 0,
+          "zh-Hans must select the Hans pack, got %s", c->items[0].label);
+
+    /* A runtime badge is state, not content: it must not be translated or reset. */
+    API()->set_item_state(c, "sr", -1, "5 / 9");
+    API()->set_locale(c, "zh-Hant");
+    CHECK(c->items[0].right_badge && strcmp(c->items[0].right_badge, "5 / 9") == 0,
+          "a runtime badge must survive a language switch");
+
+    /* A host string still wins over the pack's chrome. */
+    velum_strings_t host;
+    VELUM_INIT_STRUCT(&host);
+    host.cancel = "HostCancel";
+    API()->set_strings(c, &host);
+    API()->set_locale(c, "ko");
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "HostCancel") == 0,
+          "set_strings must win over the pack, got %s", velum_str(c, VELUM_STR_CANCEL));
+
+    /* set_page resolves the new rows too, and their sources survive the next switch. */
+    static velum_item_t new_items[1];
+    static velum_page_t new_page;
+    item(&new_items[0], "sharp", "Sharpness", VELUM_ITEM_SWITCH);
+    memset(&new_page, 0, sizeof new_page);
+    new_page.struct_size = (uint32_t)sizeof new_page;
+    new_page.id = "graphics"; new_page.title = "Graphics";
+    new_page.items = new_items; new_page.item_count = 1;
+    API()->set_locale(c, "zh-Hans");
+    API()->set_page(c, "graphics", &new_page);
+    CHECK(strcmp(c->items[0].label, "锐度") == 0,
+          "set_page must resolve through the active pack, got %s", c->items[0].label);
+    API()->set_locale(c, "en");
+    CHECK(strcmp(c->items[0].label, "Sharpness") == 0,
+          "a replaced page's source must survive the next switch, got %s", c->items[0].label);
+
+    /* Dropping the packs returns the menu to its source strings. */
+    API()->set_languages(c, NULL, 0);
+    CHECK(c->lang_count == 0 && strcmp(c->items[0].label, "Sharpness") == 0,
+          "clearing the packs must return to the source strings");
+
+    API()->destroy(c);
+}
+
 static void test_locale_chrome(void) {
     /* Primary subtag, region and script must all land on the right preset. The boundary cases
      * matter: "zha" is Zhuang, not Chinese, and must not steal a preset. */
@@ -3640,6 +3840,7 @@ void run_suite_schema_abi(void) {
     test_helpers_macros();
     test_picker_keeps_every_verb();
     test_helpers_loader();
+    test_language_packs();
     test_locale_chrome();
     layout_user_scale_test();
     locale_runtime_test();

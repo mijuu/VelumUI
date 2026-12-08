@@ -385,7 +385,11 @@ only inside a multi-page overlay; `L2 / R2` still page), and `pick` (reserved: a
 family-aware when left NULL (`Hold ○ to exit` on PlayStation, `Hold A to exit` on Switch,
 `Hold B to exit` otherwise) so a host that only sets `gamepad_type` still gets the right glyph.
 Content strings — labels, subtitles, badges, option names — are never in this table; they are the
-host's schema. Fields appended after a host's header version are read as NULL, so a config built
+host's schema, localized by a `velum_language_t` pack that maps each source string to the selected
+language. A missing pair draws the source; switching is live (no page, focus, value, scroll or open
+list moves; only text widths re-lay out); and adding a language is one data table, never a
+per-feature branch. Pack chrome sits under the host's `set_strings` and over the built-in preset.
+Fields appended after a host's header version are read as NULL, so a config built
 from an old struct falls back to the built-in preset rather than reading past its end.
 
 Four more fields were appended after those, for the detail path and the section jump:

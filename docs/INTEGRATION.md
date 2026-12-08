@@ -121,7 +121,7 @@ VELUM_INIT_STRUCT(&cfg);
 cfg.backend       = VELUM_BACKEND_VULKAN;
 cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
 cfg.theme_preset  = VELUM_THEME_CONSOLE_OBSIDIAN;
-cfg.locale        = "zh-Hans";          /* font cascade + chrome preset, BCP 47 */
+cfg.locale        = "zh-Hans";          /* font cascade, chrome preset + language pack, BCP 47 */
 cfg.user_scale    = 1.0f;               /* multiplies the theme's dp scale */
 cfg.on_action     = on_action;
 cfg.on_sfx        = on_sfx;
@@ -155,8 +155,8 @@ cfg.be.mtl.device = (__bridge void *)device;   /* id<MTLDevice> */
 | `layout_preset` | `VELUM_LAYOUT_DRAWER_LEFT` or `VELUM_LAYOUT_CARD_CENTER` |
 | `theme_preset` | One of the six built-ins, or `VELUM_THEME_CUSTOM` + `custom_theme` |
 | `user_scale` | Multiplies the theme's dp scale; `0` = 1.0 |
-| `locale` | BCP 47 hint: selects the CJK font cascade **and** a built-in chrome preset (`en`/`zh-Hans`/`zh-Hant`/`ja`), e.g. `"ja"`, `"zh-Hans"`; copied |
-| `strings` | Pointer to per-field chrome overrides, or `NULL` to use the locale preset; see §7 |
+| `locale` | BCP 47 hint: selects the CJK font cascade, a built-in chrome preset (`en`/`zh-Hans`/`zh-Hant`/`ja`) and the matching language pack for content, e.g. `"ja"`, `"zh-Hans"`; copied |
+| `strings` | Pointer to per-field chrome overrides, or `NULL` to use the locale preset / active pack; see §7 |
 | `on_action` / `on_sfx` / `on_closed` / `on_change` / `on_open` | Callbacks, with `user` passed back; `on_open` fires once per open, after the internal reset |
 | `be.mtl.*` / `be.vk.*` | Backend handles; see the two snippets above |
 | `font_path` | Optional first face of the glyph chain; copied |
@@ -578,7 +578,7 @@ Dynamic updates are all optional:
 | `open_gamepad_test(ui, now)` | Read-only controller surface; ignored while the menu is closed |
 | `set_theme` / `theme_preset` | Live theme override / fill a preset to start a custom theme |
 | `set_gamepad_type` / `set_gamepad_name` | Hint labels / device name for the test surface |
-| `set_layout_preset` / `set_user_scale` / `set_locale` | The runtime twin of the three config fields: switch drawer↔card, rescale, change language (chrome words **and** glyph cascade). Page, focus, values and the restart baseline are kept |
+| `set_layout_preset` / `set_user_scale` / `set_locale` | The runtime twin of the three config fields: switch drawer↔card, rescale, change language (glyph cascade, chrome words **and** the active language pack's content). Page, focus, values, scroll and an open list are kept |
 | `open_page(ui, page_id, now)` | Open the menu on a named page in one call, or navigate an open menu to it. `on_open` fires only in the first case |
 | `open_confirm_modal(ui, id, title, body, destructive, now)` | A confirmation for a verb that has no schema row (a purchase, a wipe). Confirming reports `id` through `on_action`, cancelling reports nothing, and `destructive` starts the cursor on Cancel |
 | `set_item_hidden(ui, id, hidden)` | Session visibility, independent of `visible_if_id`. Survives `set_page` on another page; hides from layout, focus and hit testing without touching the value |
@@ -627,8 +627,56 @@ sync yourself. Precedence is per field: a non-NULL field in `cfg.strings` / `set
 a NULL field keeps the active locale preset, so overriding one word still inherits the rest. Use
 `set_strings(ui, NULL)` to drop overrides and return to the preset.
 
-Any other language is yours to supply through `velum_strings_t`; the fields you leave NULL then
-fall back to the English defaults.
+Any other language's **chrome** can come from a language pack's `strings` (see below); a field
+left NULL still falls back to the built-in English defaults.
+
+### Content language packs
+
+Chrome is the library's own words. The menu's content — labels, options, page titles, confirm
+text — is the game's, and a language pack keeps it out of the code: one table maps each source
+string to its translation, and the host registers every language once. Adding a language is then
+one data file, never a branch in a feature.
+
+```c
+static const velum_translation_t k_zh[] = {
+    { .struct_size = sizeof(velum_translation_t), .source = "Graphics Mode", .localized = "画面模式" },
+    { .struct_size = sizeof(velum_translation_t), .source = "Scaling Filter", .localized = "缩放滤镜" },
+};
+static const velum_strings_t k_ko_chrome = {
+    .struct_size = sizeof(velum_strings_t), .cancel = "취소",
+};
+static const velum_language_t k_langs[] = {
+    { .struct_size = sizeof(velum_language_t), .locale = "zh-Hans",
+      .pairs = k_zh, .pair_count = VELUM_ARRAY_COUNT(k_zh) },
+    { .struct_size = sizeof(velum_language_t), .locale = "ko",
+      .strings = &k_ko_chrome },                 /* chrome only, no content pairs yet */
+};
+
+g_api->set_languages(ui, k_langs, VELUM_ARRAY_COUNT(k_langs));  /* copied */
+g_api->set_schema(ui, &k_schema);                                /* source strings, usually English */
+g_api->set_locale(ui, "zh-Hans");                                /* live: content + chrome together */
+```
+
+The rules:
+
+- The schema keeps its natural source strings; they are the lookup key and the fallback. A
+  missing pair keeps the source, so a partial translation is safe to ship.
+- `locale` matches by primary subtag (`"ko-KR"` finds `"ko"`); Simplified and Traditional
+  Chinese are distinct packs, never fallbacks of each other.
+- Translated: item `label`, `subtitle`, `options`, `confirm_title`, `confirm_body`,
+  `detail_text`, page titles, `game_title`/`subtitle`, static heading/note text, the rail
+  action's label/confirm, and a picker's verbs and their confirms. `id`, `glyph`,
+  `right_badge` and `value_format` are not content: a badge is state ("3 / 12"), so a pack never
+  rewrites it.
+- Chrome precedence is per field: host `set_strings` > the active pack's `strings` > the
+  built-in preset > English. A pack's `strings` is how a language the presets do not cover
+  (Korean) gets all of its words.
+- The switch is live: page, focus, values, scroll and an open option list stay where they are.
+  Only text widths change, so the menu re-lays out on the next frame.
+- Pairs match the source exactly. The same English text in two different roles translates the
+  same way; write different source strings when the meanings differ.
+- Dynamic text the host builds itself (a toast, `open_confirm_modal`'s title/body, an info body)
+  is translated by the host before the call; packs resolve what the schema declares.
 
 Fonts: `cfg.font_path` optionally names a `.ttf`/`.otf`/`.ttc` on the device as the first face of
 the chain; the platform cascade still follows it, so a partial face never turns CJK or the
@@ -693,8 +741,8 @@ keep its revision stable while the menu is open.
 6. `dpi` and `safe_insets` are display-correct, and the target is in the orientation you draw.
 7. The pad is submitted as a held-state snapshot; confirm is mapped to `VELUM_BTN_A`; game input
    is swallowed while `is_capturing_input` is true.
-8. Nothing in the schema, `cfg.strings`, `cfg.locale`, `cfg.font_path` or `set_strings` must stay
-alive: the library copies all of it.
+8. Nothing in the schema, `cfg.strings`, `cfg.locale`, `cfg.font_path`, `set_strings` or
+   `set_languages` must stay alive: the library copies all of it.
 9. On restart-required settings, `needs_restart` is read when the restart prompt is shown.
 10. No non-recursive host lock is held across `want_frame` (or any call that can fire a
     callback), and `destroy` is never called from inside one; see §6.

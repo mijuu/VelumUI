@@ -2,7 +2,7 @@
  *
  * Module map (one compilation unit each, all inside the single libvelum):
  *   core     context, lifecycle, focus/value motion, the exported table
- *   schema   owned copies of the host's schema and the incremental page/item updates
+ *   schema   owned copies of the host's schema, language packs, and the incremental updates
  *   input    gamepad/pointer queues and the root semantics; overlay input is delegated
  *   layout   hit zones, row planning, the two presets, the hit test
  *   canvas   draw primitives: rects, text, clips, paragraphs, measure, panel chrome
@@ -404,6 +404,38 @@ typedef struct velum_surface_ops_t {
 } velum_surface_ops_t;
 
 /* ---------------------------------------------------------------------------------------------
+ * Language packs
+ *
+ * Content localization keeps two copies of every translatable string: the host's source (the
+ * lookup key and the fallback) and the display copy for the active language. Only the display
+ * copy lives on the item, so a language switch re-resolves in place without asking the host for
+ * the schema again. Chrome gets a third layer: host strings > active pack > built-in preset.
+ * ------------------------------------------------------------------------------------------- */
+
+typedef struct velum_btn_src_t {
+    char *label, *confirm_title, *confirm_body;
+} velum_btn_src_t;
+
+typedef struct velum_item_src_t {
+    char *label, *subtitle, *confirm_title, *confirm_body, *detail_text;
+    char **options;
+    uint32_t option_count;
+    velum_btn_src_t *actions;
+    uint32_t action_count;
+} velum_item_src_t;
+
+typedef struct velum_page_src_t {
+    char *title;
+} velum_page_src_t;
+
+typedef struct velum_lang_pack_t {
+    char *locale;
+    velum_translation_t *pairs;   /* owned: source and localized are copies */
+    uint32_t pair_count;
+    velum_strings_t strings;      /* owned copy; struct_size 0 when the pack has no chrome */
+} velum_lang_pack_t;
+
+/* ---------------------------------------------------------------------------------------------
  * Context
  * ------------------------------------------------------------------------------------------- */
 
@@ -470,8 +502,20 @@ struct velum_context_t {
     uint32_t page_count;
     uint32_t item_total;
     char *title, *subtitle;     /* owned copies */
+    /* The same pages, items and titles with the host's untranslated strings: what a language
+     * switch re-resolves from. item_src is parallel to `items`, page_src to `pages`. */
+    velum_item_src_t *item_src;
+    velum_page_src_t *page_src;
+    char *src_title, *src_subtitle;
     velum_value_t *snapshot;    /* values at open, for needs_restart */
     int snapshot_valid;
+
+    /* Registered language packs and the one the current locale selected, plus its chrome layer.
+     * `active_lang` is -1 when no pack matches (content stays at its source strings). */
+    velum_lang_pack_t *langs;
+    uint32_t lang_count;
+    int32_t active_lang;
+    velum_strings_t lang_strings;
 
     int32_t page;               /* current page index */
     int32_t item;               /* index among the page's visible focusable items */
@@ -529,6 +573,8 @@ struct velum_context_t {
      * owns no schema entry and survives page changes. `rail_confirm` marks an open confirmation
      * as the button's; the fading surface reads `overlay_closing_rail` instead. */
     char *rail_id, *rail_label, *rail_confirm_title, *rail_confirm_body;
+    /* The rail action's source strings, for a live language switch. */
+    char *rail_src_label, *rail_src_confirm_title, *rail_src_confirm_body;
     int32_t rail_set, rail_destructive, rail_icon;
     int32_t rail_focus;
     int32_t rail_confirm;
@@ -636,6 +682,14 @@ void  velum_set_item_state(velum_context_t *c, const char *item_id, int32_t disa
                            const char *right_badge);
 /* Programmatic visibility, independent of `visible_if_id`: survives set_page on another page. */
 void  velum_set_item_hidden(velum_context_t *c, const char *item_id, int32_t hidden);
+
+/* schema.c — language packs. `set_languages` replaces the table; `select` re-matches the
+ * current locale and applies content and chrome live. `tr_dup` returns an owned copy of `source`
+ * translated through the active pack, or an owned copy of the source when there is no pair. */
+void  velum_languages_set(velum_context_t *c, const velum_language_t *langs, uint32_t count);
+void  velum_language_select(velum_context_t *c);
+void  velum_languages_free(velum_context_t *c);
+char *velum_tr_dup(velum_context_t *c, const char *source);
 
 /* core.c — schema and focus */
 void velum_page_span(const velum_context_t *c, uint32_t page, uint32_t *first, uint32_t *count);

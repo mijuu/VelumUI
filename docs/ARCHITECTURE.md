@@ -442,6 +442,13 @@ version 1.
   now that the row is a plain button), completed from the locale preset when a host leaves it
   NULL, and `set_item_state` can
   now patch a picker's verbs by button id exactly as it patches a strip's.
+- Language packs are the latest append. `velum_translation_t` and `velum_language_t` are new,
+  `struct_size`-guarded structs (pairs strided by the first pair's size), and `set_languages` is
+  the last entry point in `velum_api_t`. The context keeps the host's source strings beside the
+  resolved display strings (`item_src`/`page_src`, the title/subtitle and the rail sources), so
+  `set_locale` re-resolves content in place without a new schema and without touching
+  `velum_item_t`; the active pack's `velum_strings_t` becomes a chrome layer under the host's
+  own `set_strings`. A language is therefore data end to end — a table, not a code path.
 - Host **arrays** are strided by each element's own `struct_size`, not by the size this library
   was built with (`velum_elem_stride`): `velum_schema_t::pages`, `velum_page_t::items` and
   `velum_item_t::actions`. A host compiled against an older, shorter descriptor is therefore read

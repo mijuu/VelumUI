@@ -582,8 +582,13 @@ static const char *string_field(const velum_strings_t *s, velum_string_kind_t ki
  * "provided field or NULL", so this reads per field and never needs to know the host's
  * struct_size. */
 const char *velum_str(const velum_context_t *c, velum_string_kind_t kind) {
+    /* Host strings win, then the active language pack's chrome, then the built-in preset. */
     if (c && c->owned_strings.struct_size >= (uint32_t)sizeof(velum_strings_t)) {
         const char *v = string_field(&c->owned_strings, kind);
+        if (v && *v) return v;
+    }
+    if (c && c->lang_strings.struct_size >= (uint32_t)sizeof(velum_strings_t)) {
+        const char *v = string_field(&c->lang_strings, kind);
         if (v && *v) return v;
     }
     return velum_locale_string(c ? c->lang : VELUM_LANG_EN,

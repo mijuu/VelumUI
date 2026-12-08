@@ -608,6 +608,34 @@ typedef struct velum_strings_t {
 } velum_strings_t;
 
 /* ---------------------------------------------------------------------------------------------
+ * Language packs
+ * ------------------------------------------------------------------------------------------- */
+
+/* One translated content string. `source` is the exact string the schema uses: it is the lookup
+ * key and the fallback when the active language does not carry this string. `localized` is what
+ * the menu draws; NULL or empty keeps the source. */
+typedef struct velum_translation_t {
+    uint32_t struct_size;
+    const char *source;
+    const char *localized;
+} velum_translation_t;
+
+/* One language: its content pairs, plus optional chrome for a language the built-in presets do
+ * not cover. Register every language once with api->set_languages; the context copies all
+ * strings. `locale` is what cfg.locale / api->set_locale selects, matched by primary subtag
+ * ("ko-KR" finds "ko"), with Simplified and Traditional Chinese kept distinct. `strings` fields
+ * a pack leaves NULL fall back to the built-in preset, and a host string set through
+ * api->set_strings still wins over both. Adding a language is one data file, never a code path
+ * in the menu. */
+typedef struct velum_language_t {
+    uint32_t struct_size;
+    const char *locale;
+    const velum_translation_t *pairs;  /* `pair_count` descriptors, strided by the first one */
+    uint32_t pair_count;
+    const velum_strings_t *strings;    /* optional chrome; NULL = the built-in preset */
+} velum_language_t;
+
+/* ---------------------------------------------------------------------------------------------
  * Configuration
  * ------------------------------------------------------------------------------------------- */
 
@@ -618,8 +646,10 @@ typedef struct velum_config_t {
     velum_theme_preset_t theme_preset;
     const velum_theme_t *custom_theme;    /* when theme_preset == VELUM_THEME_CUSTOM */
     float user_scale;                     /* multiplies ui_scale; 0 = 1.0 */
-    /* BCP 47 hint for glyph fallback and for the built-in chrome, e.g. "zh-Hans". NULL = the
-     * platform default (English chrome). Copied. */
+    /* BCP 47 hint for glyph fallback, the built-in chrome and the language pack that localizes
+     * content, e.g. "zh-Hans". A pack registered with set_languages that matches this tag
+     * supplies the menu's strings; with none, content stays as the schema wrote it. NULL = the
+     * platform default (source content, English chrome). Copied. */
     const char *locale;
 
     /* Localized chrome, or NULL for the built-in defaults. Copied, so the struct and every
@@ -874,10 +904,13 @@ typedef struct velum_api_t {
      * <= 0 or non-finite restore the default 1.0. */
     void (*set_user_scale)(velum_context_t *ctx, float user_scale);
 
-    /* Change the language at runtime. This updates both halves of what `locale` controls: the
-     * built-in chrome preset (words) and the glyph cascade (the CJK faces). Chrome strings a host
-     * set through set_strings still win per field. The string is copied. NULL restores English
-     * chrome and the platform's default face ordering. */
+    /* Change the language at runtime. This updates every half of what `locale` controls: the
+     * glyph cascade (the CJK faces), the built-in chrome preset (words), the active language
+     * pack's content, and that pack's chrome overrides. The switch is live: page, focus, values,
+     * scroll and an open option list stay where they are. A language with no registered pack
+     * keeps the schema's source strings. Chrome strings a host set through set_strings still win
+     * per field. The string is copied. NULL restores the platform's default face ordering,
+     * source content and English chrome. */
     void (*set_locale)(velum_context_t *ctx, const char *locale);
 
     /* Open the menu on a named page, in one call: no window in which the wrong page is visible.
@@ -916,6 +949,16 @@ typedef struct velum_api_t {
      * are rescaled so the list stays where the player left it. An out-of-range value is treated
      * as VELUM_DISPLAY_AUTO. */
     void (*set_display_class)(velum_context_t *ctx, velum_display_class_t display_class);
+
+    /* Replace the registered language packs (appended: hosts must recompile). All strings are
+     * copied. The current locale is re-matched at once: the menu's content and the pack's chrome
+     * switch live, keeping the page, focus, values, scroll and an open option list where they
+     * are; a missing pair keeps the schema's source string. NULL/0 drops every pack and returns
+     * content to its source strings (chrome to the built-in preset). Pass every language the
+     * game ships, once; a language is added by adding data, not a branch. Call from the render
+     * thread, like set_theme. */
+    void (*set_languages)(velum_context_t *ctx, const velum_language_t *languages,
+                          uint32_t count);
 } velum_api_t;
 
 /* The only exported symbol needed for dlopen use. Returns NULL for an unknown version. */

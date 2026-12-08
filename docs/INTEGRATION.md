@@ -100,6 +100,7 @@ cfg.be.mtl.device = (__bridge void *)device;   /* id<MTLDevice> */
 | `on_action` / `on_sfx` / `on_closed` / `on_change` | Callbacks, with `user` passed back |
 | `be.mtl.*` / `be.vk.*` | Backend handles; see the two snippets above |
 | `font_path` | Optional first face of the glyph chain; copied |
+| `on_log` | Optional diagnostics sink; `NULL` keeps warnings silent |
 
 The custom theme is copied, and so is `font_path`, `locale` and every string in `*cfg.strings`.
 The context owns all of them, so the descriptor and the strings it points at may be freed or
@@ -111,6 +112,26 @@ header keeps working with a newer library.
 
 For tests and headless hosts, `VELUM_BACKEND_NULL` needs no GPU at all: layout, focus, hit testing
 and values still run, text is measured with the deterministic estimator, and nothing is drawn.
+
+### Diagnostics
+
+`cfg.on_log` is off by default. When set, the library reports the mistakes that would otherwise
+show up as "my menu looks wrong": a slider whose `max_f` is not above its `min_f`, a chooser with no
+options, a duplicate item id, a `visible_if_id` that matches nothing, a page whose every row is
+static, and a backend that could not attach. Nothing is reported from a shipped build unless you
+ask for it, and nothing is *fixed*: every one of those schemas is still accepted and drawn.
+
+```c
+static void on_log(void *user, velum_log_level_t level, const char *message) {
+    static const char *const k_name[] = { "error", "warn", "info" };
+    fprintf(stderr, "velum %s: %s\n", k_name[level], message);
+}
+cfg.on_log = on_log;
+```
+
+The message is a short, already-formatted line with no trailing newline, valid only for the
+duration of the call. Backend attach errors still reach `stderr` when no callback is installed, so a
+broken integration is never silent.
 
 ## 3. Register the schema
 
@@ -354,6 +375,7 @@ Callbacks:
 | `on_change(user, id, value)` | The **user** changed a control; never from `set_value` |
 | `on_sfx(user, cue)` | The UI wants a short sound; the host plays it |
 | `on_closed(user)` | The close animation finished; the game may resume |
+| `on_log(user, level, message)` | A diagnostic: an invalid slider range, an unknown id, a backend that could not attach |
 
 Values:
 

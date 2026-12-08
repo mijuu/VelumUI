@@ -50,7 +50,7 @@ static uint32_t elem_declared(const void *p) {
 
 /* Deep copy one item from a host descriptor. `struct_size` is honoured, so a short descriptor
  * from an older header reads its appended fields as zero rather than past its own end. */
-static int32_t item_clone(velum_item_t *di, const void *si_raw) {
+static int32_t item_clone(const velum_context_t *c, velum_item_t *di, const void *si_raw) {
     velum_copy_struct(di, sizeof *di, si_raw, elem_declared(si_raw));
     di->struct_size = (uint32_t)sizeof *di;
     di->id = velum_dup_str(di->id);
@@ -75,7 +75,16 @@ static int32_t item_clone(velum_item_t *di, const void *si_raw) {
     }
     if (di->actions && di->action_count) {
         uint32_t n = di->action_count;
-        if (n > VELUM_ACTION_BAR_MAX) n = VELUM_ACTION_BAR_MAX;
+        if (n > VELUM_ACTION_BAR_MAX) {
+            /* A strip of five verbs has no honest layout, so the extra buttons are dropped
+             * rather than squeezed: say so, because the host lost an action. */
+            velum_log(c, VELUM_LOG_WARN,
+                      "item '%s': action_count %u exceeds the %d-button limit; the rest are "
+                      "dropped",
+                      (di->id && *di->id) ? di->id : "(no id)", (unsigned)di->action_count,
+                      (int)VELUM_ACTION_BAR_MAX);
+            n = VELUM_ACTION_BAR_MAX;
+        }
         const uint8_t *src = (const uint8_t *)di->actions;
         size_t stride = velum_elem_stride(src, sizeof(velum_action_btn_t));
         velum_action_btn_t *btns = (velum_action_btn_t *)calloc(n, sizeof *btns);
@@ -155,6 +164,70 @@ static void page_clone(velum_page_t *dst, const void *src_raw, const uint8_t **o
     if (!dst->items) dst->item_count = 0;
     if (out_raw_items) *out_raw_items = (const uint8_t *)dst->items;
     dst->items = NULL;   /* the flat item array owns the items */
+}
+
+/* Reports the schema mistakes that a host would otherwise only notice as "my menu looks wrong".
+ * Runs only when a host asked for diagnostics, so a shipped build pays nothing for it, and it
+ * never changes the schema: every case below is accepted and drawn, just reported.
+ *
+ * Findings are deliberately one line each and name the item id, because the host's own log is the
+ * only place a developer will see them. */
+static void schema_validate(const velum_context_t *c) {
+    for (uint32_t i = 0; i < c->item_total; ++i) {
+        const velum_item_t *it = &c->items[i];
+        const char *id = (it->id && *it->id) ? it->id : "(no id)";
+
+        if (it->kind == VELUM_ITEM_SLIDER) {
+            if (it->max_f <= it->min_f)
+                velum_log(c, VELUM_LOG_WARN,
+                          "item '%s': slider max (%.3g) must be above min (%.3g)",
+                          id, (double)it->max_f, (double)it->min_f);
+            if (it->step_f < 0.0f)
+                velum_log(c, VELUM_LOG_WARN, "item '%s': slider step is negative (%.3g)",
+                          id, (double)it->step_f);
+        }
+
+        if (!it->is_static &&
+            (it->kind == VELUM_ITEM_SEGMENTED || it->kind == VELUM_ITEM_DROPDOWN ||
+             it->kind == VELUM_ITEM_PAGED_LIST) &&
+            it->option_count == 0) {
+            velum_log(c, VELUM_LOG_WARN, "item '%s': no options to choose from", id);
+        }
+        if (!it->is_static && it->kind == VELUM_ITEM_ACTION_BAR && it->action_count == 0)
+            velum_log(c, VELUM_LOG_WARN, "item '%s': action bar has no buttons", id);
+
+        /* A later item with the same id shadows the earlier one for set_value and for
+         * visible_if_id, which is never what a host meant. */
+        for (uint32_t j = i + 1; it->id && *it->id && j < c->item_total; ++j) {
+            if (c->items[j].id && strcmp(c->items[j].id, it->id) == 0)
+                velum_log(c, VELUM_LOG_WARN, "item '%s': duplicate id (also at row %u)",
+                          it->id, (unsigned)j);
+        }
+
+        if (it->visible_if_id && *it->visible_if_id) {
+            uint32_t k = 0;
+            for (; k < c->item_total; ++k)
+                if (c->items[k].id && strcmp(c->items[k].id, it->visible_if_id) == 0) break;
+            if (k == c->item_total)
+                velum_log(c, VELUM_LOG_WARN,
+                          "item '%s': visible_if_id '%s' matches no item, so it never shows",
+                          id, it->visible_if_id);
+        }
+    }
+
+    /* A page whose every row is a heading or a note can be opened and never focused into: the
+     * user sees a dead page and the back button is the only way out. */
+    uint32_t first = 0;
+    for (uint32_t p = 0; p < c->page_count; ++p) {
+        uint32_t count = c->pages[p].item_count;
+        uint32_t focusable = 0;
+        for (uint32_t i = 0; i < count; ++i)
+            if (!c->items[first + i].is_static) ++focusable;
+        if (count > 0 && focusable == 0)
+            velum_log(c, VELUM_LOG_WARN, "page '%s': every item is static, so nothing is focusable",
+                      (c->pages[p].id && *c->pages[p].id) ? c->pages[p].id : "(no id)");
+        first += count;
+    }
 }
 
 static void schema_replace(velum_context_t *c, const velum_schema_t *s_raw) {
@@ -240,11 +313,12 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s_raw) {
             /* An item from an older header may end before the appended fields. Everything is
              * read back from the sanitised copy, so a short descriptor is never read past its
              * declared end, and the array is stepped by its own stride. */
-            item_clone(&c->items[k], raw_items[p] + (size_t)i * item_stride);
+            item_clone(c, &c->items[k], raw_items[p] + (size_t)i * item_stride);
         }
     }
     free(raw_items);
     velum_clamp_focus(c);
+    if (c->cfg.on_log) schema_validate(c);
     if (c->state != VELUM_STATE_CLOSED) velum_snapshot_take(c);
 
     /* Re-apply every edited value onto the freshly built schema, matched by id. */
@@ -314,7 +388,10 @@ void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t 
     for (uint32_t p = 0; p < c->page_count; ++p) {
         if (c->pages[p].id && strcmp(c->pages[p].id, page_id) == 0) { target_p = (int32_t)p; break; }
     }
-    if (target_p < 0) return;
+    if (target_p < 0) {
+        velum_log(c, VELUM_LOG_WARN, "set_page: unknown page id '%s'", page_id);
+        return;
+    }
 
     /* Sanitised through the declared prefix, exactly as schema_replace does, so a page
      * descriptor from an older header never reads past its own end. */
@@ -360,7 +437,7 @@ void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t 
     for (uint32_t i = 0; i < new_count; ++i) {
         uint32_t d = old_first + i;
         memset(&items[d], 0, sizeof items[d]);
-        item_clone(&items[d], (const uint8_t *)page.items + (size_t)i * item_stride);
+        item_clone(c, &items[d], (const uint8_t *)page.items + (size_t)i * item_stride);
         velum_spring_init_unit(&springs[d], c->theme.omega_widget, c->theme.zeta_widget,
                                velum_item_spring_target(&items[d]));
         /* A page swap is not a user edit: the new rows start unmodified. */
@@ -449,29 +526,33 @@ void velum_set_item_state(velum_context_t *c, const char *item_id, int32_t disab
     if (!found) {
         /* A button id is not an item id: a strip is patched through its own buttons, so the
          * host can grey out one verb ("Disable all" with nothing enabled) without rebuilding
-         * the page it is drawing. */
-        if (!*item_id || disabled < 0) return;
-        for (uint32_t i = 0; i < c->item_total; ++i) {
-            velum_item_t *bar = &c->items[i];
-            if (bar->kind != VELUM_ITEM_ACTION_BAR || !bar->actions) continue;
-            uint32_t n = bar->action_count;
-            if (n > VELUM_ACTION_BAR_MAX) n = VELUM_ACTION_BAR_MAX;
-            for (uint32_t b = 0; b < n; ++b) {
-                velum_action_btn_t *btn = (velum_action_btn_t *)&bar->actions[b];
-                if (!btn->id || strcmp(btn->id, item_id) != 0) continue;
-                int32_t d = disabled ? 1 : 0;
-                if (btn->disabled == d) return;
-                btn->disabled = d;
-                /* A selection may not sit on a button that can no longer fire. */
-                if (d && bar->value.i == (int32_t)b) {
-                    int32_t next = velum_action_bar_next(bar, -1, 1, n);
-                    if (next >= 0) bar->value.i = next;
-                    velum_sync_item_spring(c, bar, 0);
+         * the page it is drawing. A badge belongs to the row, not to a button, so a badge-only
+         * patch has nothing to look for here. */
+        if (!*item_id) return;
+        if (disabled >= 0) {
+            for (uint32_t i = 0; i < c->item_total; ++i) {
+                velum_item_t *bar = &c->items[i];
+                if (bar->kind != VELUM_ITEM_ACTION_BAR || !bar->actions) continue;
+                uint32_t n = bar->action_count;
+                if (n > VELUM_ACTION_BAR_MAX) n = VELUM_ACTION_BAR_MAX;
+                for (uint32_t b = 0; b < n; ++b) {
+                    velum_action_btn_t *btn = (velum_action_btn_t *)&bar->actions[b];
+                    if (!btn->id || strcmp(btn->id, item_id) != 0) continue;
+                    int32_t d = disabled ? 1 : 0;
+                    if (btn->disabled == d) return;
+                    btn->disabled = d;
+                    /* A selection may not sit on a button that can no longer fire. */
+                    if (d && bar->value.i == (int32_t)b) {
+                        int32_t next = velum_action_bar_next(bar, -1, 1, n);
+                        if (next >= 0) bar->value.i = next;
+                        velum_sync_item_spring(c, bar, 0);
+                    }
+                    c->chrome_dirty = 1;
+                    return;
                 }
-                c->chrome_dirty = 1;
-                return;
             }
         }
+        velum_log(c, VELUM_LOG_WARN, "set_item_state: unknown item id '%s'", item_id);
         return;
     }
     velum_item_t *it = (velum_item_t *)found;

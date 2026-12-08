@@ -9,6 +9,7 @@
 
 #include "velum_internal.h"
 
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
@@ -27,6 +28,32 @@ char *velum_dup_str(const char *s) {
 
 void velum_sfx(velum_context_t *c, velum_sfx_t id) {
     if (c->cfg.on_sfx) c->cfg.on_sfx(c->cfg.user, id);
+}
+
+/* One message at a time is enough: the buffer lives on the caller's stack, so no lock and no
+ * allocation. 256 bytes is longer than every diagnostic the library emits (the longest is a
+ * backend entry-point name plus its sentence) and short enough to stay off the heap path. */
+enum { VELUM_LOG_BUF = 256 };
+
+void velum_log(const velum_context_t *c, velum_log_level_t level, const char *fmt, ...) {
+    /* A NULL context means no callback was ever offered, so only an error is worth printing, and
+     * stderr is the only place left. INFO is a request to be told, so it needs a listener. Doing
+     * this before formatting keeps the common silent path free of any work. */
+    int32_t to_cb = c && c->cfg.on_log;
+    if (!to_cb && level != VELUM_LOG_ERROR) return;
+
+    va_list ap;
+    char buf[VELUM_LOG_BUF];
+    va_start(ap, fmt);
+    int32_t n = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (n < 0) return;
+
+    if (to_cb) {
+        c->cfg.on_log(c->cfg.user, level, buf);
+        return;
+    }
+    fprintf(stderr, "velum: %s\n", buf);
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -771,7 +798,10 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
 void velum_set_value(velum_context_t *c, const char *item_id, const velum_value_t *value) {
     if (!c || !value) return;
     const velum_item_t *found = velum_find_item(c, item_id, NULL, NULL);
-    if (!found) return;
+    if (!found) {
+        velum_log(c, VELUM_LOG_WARN, "set_value: unknown item id '%s'", item_id ? item_id : "");
+        return;
+    }
     velum_value_set(c, (velum_item_t *)found, *value);
 }
 
@@ -877,10 +907,17 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
     c->cfg.custom_theme = have_custom ? &c->custom_theme : NULL;
 
     /* The optional primary face is copied for the same reason: the backend may open it long
-     * after the host's config went out of scope. */
+     * after the host's config went out of scope. A path that cannot be opened is a host mistake
+     * that would otherwise surface as "my font is ignored", so it is reported. */
     if (c->cfg.font_path && *c->cfg.font_path) {
         c->font_path = velum_dup_str(c->cfg.font_path);
         c->cfg.font_path = c->font_path;
+        FILE *probe = fopen(c->font_path, "rb");
+        if (probe) {
+            fclose(probe);
+        } else {
+            velum_log(c, VELUM_LOG_WARN, "font_path is not readable: %s", c->font_path);
+        }
     }
 
     c->layout = c->cfg.layout_preset;
@@ -931,6 +968,7 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
         int attached = 0;
 #endif
         if (!attached) {
+            velum_log(c, VELUM_LOG_ERROR, "the Metal backend could not attach to the host's device");
             free(c->locale);
             free(c->font_path);
             velum_strings_free(&c->owned_strings);

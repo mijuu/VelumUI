@@ -439,6 +439,12 @@ Consequences worth knowing:
 - `VELUM_API_HAS(api, field)` answers "does the loaded library have this entry point" from the
   table's own `struct_size`, so a host built against a newer header can degrade gracefully against
   an older `.so` instead of calling through a NULL.
+- Diagnostics are a config field, not an API append: `velum_log_fn on_log` is the last member of
+  `velum_config_t`, so a host built against an older header simply declares nothing and stays
+  silent. `velum_log` is an internal funnel — one `vsnprintf` into a 256-byte stack buffer, routed
+  to the callback when there is one, and to `stderr` for ERROR only when there is not. Every
+  backend already reports its attach failures through it, which is why `src/vk/` no longer touches
+  `stdio` at all.
 - The single full-featured library is a deliberate boundary: there are no build-time feature
   flags and no plugin ABI. A capability that a host does not use costs a few KB of text and zero
   frames while idle (`want_frame` is a spring check, not a timer), which is far cheaper than

@@ -451,6 +451,21 @@ typedef void (*velum_change_fn)(void *user, const char *item_id, velum_value_t v
 typedef void (*velum_sfx_fn)(void *user, velum_sfx_t cue);
 typedef void (*velum_close_fn)(void *user);   /* the menu finished closing; unfreeze the game */
 
+/* Diagnostics. The library reports what a host got wrong instead of failing silently: an unknown
+ * id, an invalid slider range, an empty option list, a backend that could not attach. `level`
+ * orders them; `message` is a short, already formatted, NUL-terminated line with no trailing
+ * newline. It is only valid for the duration of the call -- copy it if you keep it.
+ *
+ * The callback is optional and off by default: a shipped build stays silent unless a host asks.
+ * Hosts should print these in their own log rather than shipping them to players. */
+typedef enum velum_log_level_t {
+    VELUM_LOG_ERROR = 0,   /* something the host asked for did not happen */
+    VELUM_LOG_WARN  = 1,   /* accepted, but almost certainly not what was meant */
+    VELUM_LOG_INFO  = 2    /* a fact worth knowing while integrating */
+} velum_log_level_t;
+
+typedef void (*velum_log_fn)(void *user, velum_log_level_t level, const char *message);
+
 /* ---------------------------------------------------------------------------------------------
  * Localized chrome
  * ------------------------------------------------------------------------------------------- */
@@ -538,6 +553,11 @@ typedef struct velum_config_t {
      * never turns CJK or the controller glyphs into boxes. NULL = platform fonts only. The
      * string is copied. */
     const char *font_path;
+
+    /* Optional diagnostics sink, reported through `user`. NULL (the default) keeps the library
+     * silent except for backend attach errors, which still reach stderr so a broken integration is
+     * not a mystery. See velum_log_fn for the contract. */
+    velum_log_fn on_log;
 } velum_config_t;
 
 /* ---------------------------------------------------------------------------------------------

@@ -1329,6 +1329,216 @@ static void test_config_on_change(void) {
     API()->destroy(n);
 }
 
+/* Diagnostics: the library reports a host mistake instead of failing silently, but only when the
+ * host asked for it, and it never changes what the schema does. Each case checks both halves --
+ * that the right level and text arrive, and that the same call is silent with no callback. */
+
+enum { LOG_CAP = 32 };
+
+static struct {
+    int32_t n;
+    velum_log_level_t level[LOG_CAP];
+    char msg[LOG_CAP][192];
+    int32_t user_ok;
+    void *expect_user;
+} g_log;
+
+static void log_sink(void *user, velum_log_level_t level, const char *message) {
+    if (user != g_log.expect_user) g_log.user_ok = 0;
+    if (g_log.n < LOG_CAP) {
+        g_log.level[g_log.n] = level;
+        snprintf(g_log.msg[g_log.n], sizeof g_log.msg[0], "%s", message ? message : "");
+    }
+    ++g_log.n;
+}
+
+static void log_reset(void *expect_user) {
+    g_log.n = 0;
+    g_log.user_ok = 1;
+    g_log.expect_user = expect_user;
+}
+
+/* How many captured messages contain `needle`. */
+static int32_t log_count(const char *needle) {
+    int32_t hits = 0;
+    for (int32_t i = 0; i < g_log.n && i < LOG_CAP; ++i)
+        if (strstr(g_log.msg[i], needle) != NULL) ++hits;
+    return hits;
+}
+
+static int32_t log_count_level(velum_log_level_t level) {
+    int32_t hits = 0;
+    for (int32_t i = 0; i < g_log.n && i < LOG_CAP; ++i)
+        if (g_log.level[i] == level) ++hits;
+    return hits;
+}
+
+static void test_log_diagnostics(void) {
+    /* 1. A backend that cannot attach reports an error through the callback, with `user`. */
+    {
+        velum_config_t cfg;
+        vk_cfg_with_handles(&cfg, fake_gipa_null);
+        cfg.on_log = log_sink;
+        cfg.user = &g_log;
+        log_reset(&g_log);
+        CHECK(API()->create(&cfg) == NULL, "the attach must still fail");
+        CHECK(log_count_level(VELUM_LOG_ERROR) >= 1,
+              "an attach failure must report an error, got %d messages", g_log.n);
+        CHECK(log_count("vkGetDeviceProcAddr") >= 1,
+              "the error must name what the host did not supply, got '%s'",
+              g_log.n > 0 ? g_log.msg[0] : "");
+        CHECK(g_log.user_ok == 1, "the log callback must receive cfg.user");
+    }
+
+    /* 2. An unreadable font path warns but still creates the context: the platform cascade
+     * follows it, so this is a warning and not a failure. */
+    {
+        log_reset(&g_log);
+        velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+        CHECK(c != NULL, "a NULL-backend context for the font case");
+        if (c) API()->destroy(c);
+    }
+    {
+        velum_config_t cfg;
+        VELUM_INIT_STRUCT(&cfg);
+        cfg.backend = VELUM_BACKEND_NULL;
+        cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+        cfg.on_log = log_sink;
+        cfg.user = &g_log;
+        cfg.font_path = "/nonexistent/velum-test-face.ttf";
+        log_reset(&g_log);
+        velum_context_t *c = API()->create(&cfg);
+        CHECK(c != NULL, "an unreadable font_path must not fail create");
+        CHECK(log_count("font_path") == 1, "an unreadable font_path must warn once, got %d",
+              log_count("font_path"));
+        CHECK(log_count_level(VELUM_LOG_WARN) == 1, "and it must be a warning");
+        if (c) API()->destroy(c);
+    }
+
+    /* 3. A schema full of the mistakes a host actually makes. Each one is accepted (the context
+     * still builds and still draws) and reported once. */
+    {
+        static velum_item_t bad[6];
+        static velum_page_t bad_page[1];
+        static velum_schema_t bad_schema;
+
+        memset(bad, 0, sizeof bad);
+        for (int i = 0; i < 6; ++i) bad[i].struct_size = (uint32_t)sizeof bad[i];
+
+        /* duplicate id */
+        bad[0].id = "dup"; bad[0].label = "First"; bad[0].kind = VELUM_ITEM_SWITCH;
+        bad[1].id = "dup"; bad[1].label = "Second"; bad[1].kind = VELUM_ITEM_SWITCH;
+        /* dangling visible_if_id */
+        bad[2].id = "orphan"; bad[2].label = "Orphan"; bad[2].kind = VELUM_ITEM_SWITCH;
+        bad[2].visible_if_id = "nothing-defines-this";
+        /* inverted slider range */
+        bad[3].id = "range"; bad[3].label = "Range"; bad[3].kind = VELUM_ITEM_SLIDER;
+        bad[3].min_f = 10.0f; bad[3].max_f = 0.0f; bad[3].step_f = 1.0f;
+        /* a chooser with nothing to choose */
+        bad[4].id = "empty"; bad[4].label = "Empty"; bad[4].kind = VELUM_ITEM_DROPDOWN;
+        /* an action bar with no verbs */
+        bad[5].id = "verbs"; bad[5].label = "Verbs"; bad[5].kind = VELUM_ITEM_ACTION_BAR;
+
+        memset(bad_page, 0, sizeof bad_page);
+        bad_page[0].struct_size = (uint32_t)sizeof bad_page[0];
+        bad_page[0].id = "bad"; bad_page[0].title = "Bad";
+        bad_page[0].items = bad; bad_page[0].item_count = 6;
+        memset(&bad_schema, 0, sizeof bad_schema);
+        bad_schema.struct_size = (uint32_t)sizeof bad_schema;
+        bad_schema.pages = bad_page; bad_schema.page_count = 1;
+
+        velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+        CHECK(c != NULL, "a NULL-backend context for the validation case");
+        if (c) {
+            /* No callback: validation must not run at all, and nothing may reach stderr. */
+            log_reset(&g_log);
+            API()->set_schema(c, &bad_schema);
+            CHECK(g_log.n == 0, "validation must not run without on_log, got %d", g_log.n);
+            CHECK(c->item_total == 6, "a bad schema is still accepted, got %u", c->item_total);
+            API()->destroy(c);
+        }
+
+        velum_config_t cfg;
+        VELUM_INIT_STRUCT(&cfg);
+        cfg.backend = VELUM_BACKEND_NULL;
+        cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+        cfg.on_log = log_sink;
+        cfg.user = &g_log;
+        log_reset(&g_log);
+        velum_context_t *v = API()->create(&cfg);
+        CHECK(v != NULL, "create with on_log must succeed");
+        if (v) {
+            log_reset(&g_log);
+            API()->set_schema(v, &bad_schema);
+            CHECK(log_count("duplicate id") >= 1, "a duplicate id must be reported");
+            CHECK(log_count("visible_if_id") == 1, "a dangling visible_if_id must be reported");
+            CHECK(log_count("slider max") == 1, "an inverted slider range must be reported");
+            CHECK(log_count("no options") == 1, "an empty option list must be reported");
+            CHECK(log_count("no buttons") == 1, "an empty action bar must be reported");
+            CHECK(log_count_level(VELUM_LOG_ERROR) == 0,
+                  "a bad schema is a warning, not an error, got %d errors",
+                  log_count_level(VELUM_LOG_ERROR));
+
+            /* The same context, a good schema: nothing to say. */
+            log_reset(&g_log);
+            API()->set_schema(v, &g_schema);
+            CHECK(g_log.n == 0, "a valid schema must be silent, got %d messages", g_log.n);
+
+            /* 4. Unknown ids in the incremental calls. */
+            velum_value_t val;
+            memset(&val, 0, sizeof val);
+            val.i = 0;
+            log_reset(&g_log);
+            API()->set_page(v, "no-such-page", &bad_page[0]);
+            API()->set_value(v, "no-such-item", &val);
+            API()->set_item_state(v, "no-such-item", 1, NULL);
+            CHECK(log_count("set_page") == 1, "an unknown page id must be reported");
+            CHECK(log_count("set_value") == 1, "an unknown item id in set_value must be reported");
+            CHECK(log_count("set_item_state") == 1,
+                  "an unknown item id in set_item_state must be reported");
+            CHECK(log_count_level(VELUM_LOG_WARN) == 3, "all three are warnings, got %d",
+                  log_count_level(VELUM_LOG_WARN));
+            API()->destroy(v);
+        }
+    }
+
+    /* 5. A page that is all static is a dead page: accepted, reported. */
+    {
+        static velum_item_t dead[2];
+        static velum_page_t dead_page[1];
+        static velum_schema_t dead_schema;
+        memset(dead, 0, sizeof dead);
+        for (int i = 0; i < 2; ++i) dead[i].struct_size = (uint32_t)sizeof dead[i];
+        dead[0].id = "h"; dead[0].label = "Heading"; dead[0].kind = VELUM_ITEM_ROW;
+        dead[0].is_static = 1; dead[0].static_style = VELUM_STATIC_SECTION;
+        dead[1].id = "n"; dead[1].label = "Note"; dead[1].kind = VELUM_ITEM_ROW;
+        dead[1].is_static = 1; dead[1].static_style = VELUM_STATIC_NOTE;
+        memset(dead_page, 0, sizeof dead_page);
+        dead_page[0].struct_size = (uint32_t)sizeof dead_page[0];
+        dead_page[0].id = "dead"; dead_page[0].title = "Deadly";
+        dead_page[0].items = dead; dead_page[0].item_count = 2;
+        memset(&dead_schema, 0, sizeof dead_schema);
+        dead_schema.struct_size = (uint32_t)sizeof dead_schema;
+        dead_schema.pages = dead_page; dead_schema.page_count = 1;
+
+        velum_config_t cfg;
+        VELUM_INIT_STRUCT(&cfg);
+        cfg.backend = VELUM_BACKEND_NULL;
+        cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+        cfg.on_log = log_sink;
+        cfg.user = &g_log;
+        log_reset(&g_log);
+        velum_context_t *v = API()->create(&cfg);
+        if (v) {
+            log_reset(&g_log);
+            API()->set_schema(v, &dead_schema);
+            CHECK(log_count("every item is static") == 1,
+                  "a page with no focusable row must be reported, got %d", g_log.n);
+            API()->destroy(v);
+        }
+    }
+}
+
 void run_suite_schema_abi(void) {
     test_schema_lifecycle_cleanup();
     test_language_switch_keeps_values();
@@ -1344,6 +1554,7 @@ void run_suite_schema_abi(void) {
     test_packed_truncated_items();
     test_api_has();
     test_config_on_change();
+    test_log_diagnostics();
     test_vk_attach_guards();
     test_dlopen();
 }

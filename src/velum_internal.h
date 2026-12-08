@@ -116,6 +116,28 @@ void velum_strings_free(velum_strings_t *s);
 size_t velum_elem_stride(const void *base, size_t elem_size);
 
 /* ---------------------------------------------------------------------------------------------
+ * Diagnostics
+ *
+ * One funnel for everything the library wants to tell a host about its own input. `c` may be NULL
+ * (a failure before a context exists); in that case only ERROR is reported, straight to stderr,
+ * because there is no callback to reach. With a context, ERROR/WARN/INFO reach cfg.on_log when the
+ * host set one, and ERROR also reaches stderr when it did not -- a backend that failed to attach
+ * must never be silent.
+ *
+ * The format is printf-shaped and checked by the compiler, so no call site can drift.
+ * ------------------------------------------------------------------------------------------- */
+
+#if defined(__GNUC__) || defined(__clang__)
+#define VELUM_PRINTF_ATTR(fmt_idx, arg_idx) \
+    __attribute__((format(printf, fmt_idx, arg_idx)))
+#else
+#define VELUM_PRINTF_ATTR(fmt_idx, arg_idx)
+#endif
+
+void velum_log(const velum_context_t *c, velum_log_level_t level, const char *fmt, ...)
+    VELUM_PRINTF_ATTR(3, 4);
+
+/* ---------------------------------------------------------------------------------------------
  * Localized chrome
  * ------------------------------------------------------------------------------------------- */
 

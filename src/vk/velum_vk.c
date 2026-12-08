@@ -25,7 +25,6 @@
  */#include "velum_vk_internal.h"
 #include "velum_vk_spv.h"
 
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -421,7 +420,10 @@ static int vk_render(void *impl, velum_context_t *c, const velum_frame_t *f) {
 #define VK_LOAD_DEV(name) \
     do { \
         m->name = (PFN_vk##name)m->GetDeviceProcAddr(m->dev, "vk" #name); \
-        if (!m->name) { fprintf(stderr, "velum vk: missing entry point vk%s\n", #name); goto fail; } \
+        if (!m->name) { \
+            velum_log(c, VELUM_LOG_ERROR, "missing entry point vk%s", #name); \
+            goto fail; \
+        } \
     } while (0)
 
 static void vk_impl_destroy(vk_impl *m);
@@ -438,13 +440,14 @@ int velum_vk_attach(velum_context_t *c) {
     PFN_vkGetDeviceProcAddr gdpa = (PFN_vkGetDeviceProcAddr)c->cfg.be.vk.get_device_proc_addr;
 
     if (!dev || !phys || !inst || !gipa) {
-        fprintf(stderr, "velum vk: the Vulkan backend needs instance, physical_device, device "
-                        "and get_instance_proc_addr\n");
+        velum_log(c, VELUM_LOG_ERROR,
+                  "the Vulkan backend needs instance, physical_device, device and "
+                  "get_instance_proc_addr");
         return -1;
     }
     if (!gdpa) gdpa = (PFN_vkGetDeviceProcAddr)gipa((VkInstance)inst, "vkGetDeviceProcAddr");
     if (!gdpa) {
-        fprintf(stderr, "velum vk: the host did not provide vkGetDeviceProcAddr\n");
+        velum_log(c, VELUM_LOG_ERROR, "the host did not provide vkGetDeviceProcAddr");
         return -1;
     }
 
@@ -463,7 +466,8 @@ int velum_vk_attach(velum_context_t *c) {
         (PFN_vkGetPhysicalDeviceFormatProperties)gipa((VkInstance)inst,
                                                       "vkGetPhysicalDeviceFormatProperties");
     if (!gpdmp || !m->GetFormatProperties) {
-        fprintf(stderr, "velum vk: the host's vkGetInstanceProcAddr cannot resolve device queries\n");
+        velum_log(c, VELUM_LOG_ERROR,
+                  "the host's vkGetInstanceProcAddr cannot resolve device queries");
         free(m);
         return -1;
     }
@@ -525,8 +529,9 @@ int velum_vk_attach(velum_context_t *c) {
         if (!m->CmdEndRendering)
             m->CmdEndRendering = (PFN_vkCmdEndRendering)gdpa(m->dev, "vkCmdEndRenderingKHR");
         if (!m->CmdBeginRendering || !m->CmdEndRendering) {
-            fprintf(stderr, "velum vk: dynamic rendering was declared but is not resolvable; "
-                            "falling back to a render pass\n");
+            velum_log(c, VELUM_LOG_WARN,
+                      "dynamic rendering was declared but is not resolvable; falling back to a "
+                      "render pass");
             m->has_dynamic_rendering = 0;
         }
     }
@@ -742,8 +747,8 @@ int velum_vk_attach(velum_context_t *c) {
         VkFormatFeatureFlags need = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
                                     VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
         if ((fp.optimalTilingFeatures & need) != need) {
-            fprintf(stderr, "velum vk: the device cannot render to RGBA16F; "
-                            "the backdrop blur needs it\n");
+            velum_log(c, VELUM_LOG_ERROR,
+                      "the device cannot render to RGBA16F; the backdrop blur needs it");
             goto fail;
         }
     }
@@ -754,7 +759,8 @@ int velum_vk_attach(velum_context_t *c) {
     if (!velum_atlas_init(&m->glyph_atlas, c->cfg.locale, c->cfg.font_path, vk_atlas_upload, m))
         goto fail;
     if (!m->glyph_atlas.font)
-        fprintf(stderr, "velum vk: no glyph rasterizer available; text will be measured only\n");
+        velum_log(c, VELUM_LOG_WARN,
+                  "no glyph rasterizer available; text will be measured only");
 
     c->be.impl = m;
     c->be.render = vk_render;

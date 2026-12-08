@@ -331,6 +331,15 @@ therefore override one word (`confirm`, a brand term) and still inherit the rest
 translation. An explicit English string is the way to force English chrome inside a localized
 context.
 
+Two snapshots keep the Japanese and Traditional Chinese presets honest, because prose about a
+translation is not evidence that it renders: `50_preset_ja_drawer.png` (Japanese chrome on a
+PlayStation-family hint bar) and `51_preset_zh_hant_card.png` (Traditional Chinese chrome on a
+Switch hint bar), both in `preview/shots.txt`. Both frames deliberately keep the scenario's
+**English** content: the host passes only a locale tag and contributes no translated string at
+all, so every localized word on screen can only have come from the built-in preset. That split is
+also why the two Chinese presets have different vocabulary rather than a transliteration — the
+words are authored per preset, not converted at runtime.
+
 
 ## 3. Color (Console Obsidian — default)
 
@@ -818,6 +827,10 @@ the direction the player meant, not whichever axis crossed first.
   `cfg.disable_stick_nav` is 1, for a host that binds the stick to something else.
 - The stick adds no new semantic action and no new hit shape: it only ever produces those four
   bits, so a host that also quantizes the stick itself neither gains nor loses anything.
+- The `stick-nav` case in the headless previewer (`--case stick-nav`) is the proof that this path
+  works with no button bits at all: it moves focus twice and then steps a slider using only
+  `lx`/`ly`, so a frame that shows the moved focus and the changed value cannot have come from a
+  D-pad press.
 
 ### Per widget
 

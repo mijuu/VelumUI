@@ -179,6 +179,7 @@ typedef struct {
     int w, h;
     const char *backend;    /* "metal" (default) or "vulkan": which renderer writes the PNG */
     int vk_dynamic;         /* 1 = ask for VK_KHR_dynamic_rendering, 0 = use a render pass */
+    const char *locale;     /* BCP 47 tag handed to the library; NULL derives it from `zh` */
 } opts_t;
 
 /* Named preview states. A state owns the menu content: which overlay, page, toast or edge case
@@ -229,6 +230,7 @@ static const state_def_t k_states[] = {
     { "long-label", .case_name = "long-label" },
     { "long-confirm", .case_name = "long-confirm" },
     { "rail-focus", .case_name = "rail-focus" },
+    { "stick-nav", .case_name = "stick-nav" },
 };
 
 static const size_t k_state_count = sizeof k_states / sizeof k_states[0];
@@ -402,6 +404,28 @@ static int parse_label_type(const char *name, velum_gamepad_type_t *out) {
     return -1;
 }
 
+/* Split a manifest/CLI language token into the two things it actually decides.
+ *
+ * `locale` is the BCP 47 tag handed to the library, which selects a built-in *chrome* preset
+ * (SPEC §3c). `content_zh` picks the scenario's own strings, and those only exist in English and
+ * Simplified Chinese — the scenario is demo content, not part of the library. Keeping the two
+ * apart is what lets a `ja` snapshot prove the thing worth proving: the chrome is Japanese while
+ * the host contributes no translated string at all, so the words can only have come from the
+ * preset. A Traditional Chinese tag therefore leaves the content English on purpose: pairing it
+ * with Simplified content would look like a translation bug rather than the preset working. */
+static void lang_split(const char *tag, int *content_zh, const char **locale) {
+    *content_zh = 0;
+    *locale = (tag && *tag) ? tag : "en";
+    if (!strcmp(*locale, "zh") || !strcmp(*locale, "zh-Hans")) {
+        *content_zh = 1;
+        *locale = "zh-Hans";
+    } else if (!strcmp(*locale, "zh-Hant") || !strcmp(*locale, "zh-TW") ||
+               !strcmp(*locale, "zh-HK") || !strcmp(*locale, "zh-MO")) {
+        *locale = "zh-Hant";
+    }
+    /* en, ja and anything else: chrome from the tag, content English. */
+}
+
 /* -1 = unknown, so an interactive typo fails loudly instead of silently using the default. */
 static int parse_toast_anchor(const char *name, velum_toast_anchor_t *out) {
     if (!name || !*name) return 0;
@@ -423,6 +447,21 @@ static const char *toast_anchor_name(velum_toast_anchor_t anchor) {
         case VELUM_TOAST_ANCHOR_BOTTOM_RIGHT:  return "bottom-right";
         case VELUM_TOAST_ANCHOR_TOP_CENTER:
         default:                               return "top-center";
+    }
+}
+
+/* One stick nudge: the axis is held for a frame and released on the next, so the fold sees an
+ * enter and a release exactly like a tap of the matching D-pad bit. No button bit is ever set. */
+static void stick_tap(const velum_api_t *api, velum_context_t *ui, int64_t *now,
+                      float lx, float ly) {
+    for (int phase = 0; phase < 2; ++phase) {
+        velum_gamepad_t pad;
+        VELUM_INIT_STRUCT(&pad);
+        pad.lx = phase == 0 ? lx : 0.0f;
+        pad.ly = phase == 0 ? ly : 0.0f;
+        api->submit_gamepad(ui, &pad, *now);
+        *now += 16000000ll;
+        (void)api->want_frame(ui, *now);
     }
 }
 
@@ -571,7 +610,7 @@ static void run_cheats_scene(const velum_api_t *api, velum_context_t *ui, int64_
 static const char *const k_cases[] = {
     "paged-mid", "paged-last", "autopage-first", "autopage-last",
     "long-value", "long-overlay", "long-ticker", "long-value-ticker", "long-seg", "single",
-    "disabled", "long-label", "long-confirm", "rail-focus"
+    "disabled", "long-label", "long-confirm", "rail-focus", "stick-nav"
 };
 
 static int case_known(const char *name) {
@@ -605,6 +644,17 @@ static void run_case(const velum_api_t *api, velum_context_t *ui, int64_t *now,
     int open = 0;
     if (!strcmp(cn, "rail-focus")) {
         press_n(api, ui, now, VELUM_BTN_DOWN, 5);   /* page 0 holds five rows: the fifth Down is the rail action (the next would wrap) */
+        settle_frames(api, ui, now, 75);
+        return;
+    }
+    if (!strcmp(cn, "stick-nav")) {
+        /* Page 0 (Graphics) is where the menu opens and focus starts on its first row. Two Down
+         * nudges put focus on Sharpness, which only exists while Super Resolution is on; one
+         * Right nudge then steps it 55 -> 60. `pad.buttons` is never set, so every pixel of focus
+         * and value movement here came from `lx`/`ly` through the same fold a D-pad press uses. */
+        stick_tap(api, ui, now, 0.0f, 0.90f);
+        stick_tap(api, ui, now, 0.0f, 0.90f);
+        stick_tap(api, ui, now, 0.90f, 0.0f);
         settle_frames(api, ui, now, 75);
         return;
     }
@@ -805,7 +855,7 @@ static int run_headless(const opts_t *o) {
         cfg.theme_preset = k_presets[theme_idx_from_name(o->theme)];
         cfg.be.mtl.device = (void *)dev;
         cfg.user_scale = 0;
-        cfg.locale = o->zh ? "zh-Hans" : "en";
+        cfg.locale = o->locale ? o->locale : (o->zh ? "zh-Hans" : "en");
         cfg.font_path = o->font_path;
 
         int W = o->w, H = o->h;
@@ -983,7 +1033,7 @@ static int run_shots(const char *path, char target, const char *outdir) {
         memset(&o, 0, sizeof o);
         o.preset = field[4];
         o.theme = field[3];
-        o.zh = !strcmp(field[5], "zh");
+        lang_split(field[5], &o.zh, &o.locale);
         o.srgb = atoi(field[9]);
         o.pad_type = strcmp(field[10], "-") ? field[10] : NULL;
         o.toast_anchor = strcmp(field[11], "-") ? field[11] : NULL;
@@ -1057,6 +1107,7 @@ static int run_shots(const char *path, char target, const char *outdir) {
 static id<MTLDevice> g_dev;
 static int g_theme_idx = 0;          /* index into k_theme_names; Tab cycles it */
 static const char *g_font_path = NULL;   /* --font, carried across layout swaps */
+static const char *g_locale = NULL;      /* --locale, carried across layout swaps */
 static int g_layout_flip = 0;
 static velum_toast_anchor_t g_toast_anchor = VELUM_TOAST_ANCHOR_TOP_CENTER;
 static velum_layout_preset_t g_layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
@@ -1315,7 +1366,7 @@ static void interactive_rebuild(void) {
     cfg.theme_preset = k_presets[g_theme_idx];
     cfg.layout_preset = g_layout_preset;
     cfg.be.mtl.device = (void *)g_dev;
-    cfg.locale = o.zh ? "zh-Hans" : "en";
+    cfg.locale = g_locale ? g_locale : (o.zh ? "zh-Hans" : "en");
     cfg.font_path = g_font_path;
     cfg.on_action = preview_on_action;
     cfg.on_closed = preview_on_closed;
@@ -1394,7 +1445,9 @@ static void pad_debug_state(const char *note) {
 
 /* Re-read the whole input state on the main queue. Physical to semantic mapping is the host's
  * job; Switch prints A on the right and B at the bottom, so that pair (and X/Y) swaps.
- * Left/right sticks are deliberately not mapped: the core has no stick navigation yet.
+ * Left/right sticks are forwarded raw, with y negated to the library's y-down convention: the
+ * core folds the left stick into the four direction bits itself (unless cfg.disable_stick_nav is
+ * set), so a stick press and a D-pad press are one path and neither needs a second state machine.
  *
  * Two paths are read and OR-ed. The legacy extendedGamepad profile is what older macOS exposes,
  * but for some HID-emulated pads (e.g. Stadia appearing as a synthetic Xbox controller) that
@@ -1955,6 +2008,9 @@ static void pad_poll(void) {
     (void)sender;
     if (g_panel_syncing) return;
     velum_scenario_zh = [g_panel_lang indexOfSelectedItem] == 1;
+    /* The popup is the two content languages, so picking one clears any --locale the session
+     * started with: otherwise choosing English would still draw Japanese chrome. */
+    g_locale = NULL;
     interactive_rebuild();
     [self syncPanel];
     [self returnToPreview];
@@ -2237,7 +2293,8 @@ int main(int argc, char **argv) {
             return 0;
         }
         else if (!strcmp(argv[i], "--font") && i + 1 < argc) o.font_path = argv[++i];
-        else if (!strcmp(argv[i], "--lang") && i + 1 < argc) o.zh = !strcmp(argv[++i], "zh");
+        else if (!strcmp(argv[i], "--lang") && i + 1 < argc) lang_split(argv[++i], &o.zh, &o.locale);
+        else if (!strcmp(argv[i], "--locale") && i + 1 < argc) o.locale = argv[++i];
         else if (!strcmp(argv[i], "--srgb") && i + 1 < argc) o.srgb = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--modal")) o.modal = 1;
         else if (!strcmp(argv[i], "--dropdown")) o.dropdown = 1;
@@ -2280,7 +2337,7 @@ int main(int argc, char **argv) {
                    "  --state NAME  menu state (--list-states prints every name)\n"
                    "  --shots FILE --target metal|vk|ft --shots-out DIR  render a shot manifest\n"
                    "options: --preset drawer|card --theme obsidian|slate|parchment|blackout|gunmetal|phosphor "
-                   "--scene castle|desert|volcano|orbit --lang en|zh "
+                   "--scene castle|desert|volcano|orbit --lang en|zh|zh-Hant|ja --locale TAG "
                    "--srgb 0|1 --modal --dropdown --paged --changed --stepper "
                    "--stepper-last --long-segmented --toast --long --size WxH\n"
                    "  --font PATH  optional primary face file (falls back to the platform chain)\n"
@@ -2364,6 +2421,7 @@ int main(int argc, char **argv) {
         g_rail_action_opt = o.rail_action;
         velum_scenario_edge = (o.edge || o.case_name != NULL) ? 1 : 0;
         velum_scenario_zh = o.zh;
+        g_locale = o.locale;
         g_theme_idx = theme_idx_from_name(o.theme);
         g_layout_preset = (o.preset && !strcmp(o.preset, "card"))
                         ? VELUM_LAYOUT_CARD_CENTER : VELUM_LAYOUT_DRAWER_LEFT;

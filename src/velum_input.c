@@ -335,10 +335,7 @@ static void pointer_activate(velum_context_t *c, const velum_press_t *pr) {
                 break;
             }
             case VELUM_ZONE_ROW:
-                /* A picker's whole row is its button, like a ROW's: a tap anywhere opens the
-                 * list. Every other kind only focuses from the label. */
-                if (it->kind == VELUM_ITEM_PICKER) velum_open_option_overlay(c, it);
-                else pointer_activate_row(c, it);
+                pointer_activate_row(c, it);
                 break;
             default:   /* slider track/knob: DOWN/MOVE already did the work */
                 break;

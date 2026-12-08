@@ -69,6 +69,19 @@ if (!VELUM_API_HAS(g_api, set_rail_action)) { /* use the older path, or disable 
 
 ## 2. Create the context
 
+### Pre-release upgrade note
+
+`VELUM_API_VERSION` is 1, but nothing built against v1 has been published yet, so the current
+header is the first and canonical v1 shape. If you have a prototype host built against an earlier
+draft of v1, **recompile it against this header**; do not swap only the library. Two drafts differ
+in ways the version check cannot catch: `velum_item_t::focusable` is now `is_static` (opposite
+sense, so an old `focusable = 1` would turn a row into a presentation item), and
+`velum_config_t::strings` is a pointer to a `velum_strings_t` rather than an embedded struct,
+which moved every callback and `be` field below it. Recompiling is the whole migration.
+
+From this baseline the layout is frozen and strictly append-only, so a host built today keeps
+working against every later v1 build: swap the library, keep the binary.
+
 Every descriptor starts with `VELUM_INIT_STRUCT`, which fills `struct_size` and zeroes the rest.
 Never hand-set `struct_size` to a size smaller than the struct you actually declare, and never
 leave it zero unless you mean "the whole struct" (the config and theme readers accept both).

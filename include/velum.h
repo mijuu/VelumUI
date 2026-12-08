@@ -20,6 +20,15 @@
 extern "C" {
 #endif
 
+/* Canonical v1 ABI. No v1 binary has shipped, so the pre-1.0 draft was allowed to change its
+ * shape once; this is the frozen result of that: `velum_item_t::is_static` (not `focusable`),
+ * `velum_config_t::strings` as a pointer (not an embedded struct), `velum_config_t::on_change`,
+ * and `pages`/`items`/`actions` arrays strided by each element's own `struct_size`.
+ *
+ * From here v1 is strictly append-only. A new field goes at the end of its struct, a new entry
+ * point goes at the end of `velum_api_t`, and nothing before it moves or changes meaning, so
+ * `VELUM_API_VERSION` stays 1 and a host built against this header keeps working against every
+ * later v1 library. A change that cannot be expressed that way needs version 2, not a renumber. */
 #define VELUM_API_VERSION 1u
 
 /* A Windows host that builds its own DLL must not re-export the entry point; define

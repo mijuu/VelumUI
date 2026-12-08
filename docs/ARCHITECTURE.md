@@ -373,6 +373,15 @@ Consequences worth knowing:
 
 ### 8.6 ABI compatibility
 
+The rules below apply from the canonical pre-1.0 v1 baseline: `VELUM_API_VERSION` is 1, no v1
+binary has ever been published, and the layout described in this section is the frozen starting
+point. A prototype host built against an earlier draft of v1 (with `velum_item_t::focusable`, an
+embedded `velum_config_t::strings`, or no `on_change`) must be recompiled against this header;
+swapping only the library would have it read the old field meanings. There is nothing to support
+in the field, so this is a one-way door closed behind us: from here v1 is strictly append-only,
+and a change that cannot be expressed as an append needs version 2 rather than a new shape at
+version 1.
+
 - Public structs are append-only: new fields go at the end, `struct_size` records the host's
   struct, and hosts rebuild against a new header.
 - Every descriptor that crosses the boundary is copied with `velum_copy_struct`, which reads only
@@ -434,14 +443,17 @@ Consequences worth knowing:
 - `velum_item_t::focusable` became `is_static`, with the opposite sense: `0` (a zero-initialized
   descriptor) is an ordinary focusable control, and `1` marks a presentation item. A zeroed
   descriptor being usable is the whole point; the old polarity made every hand-written schema
-  silently unfocusable if it forgot one field. The field sits at the same offset with the same
-  width, so the bytes are compatible for a host that already set it explicitly.
+  silently unfocusable if it forgot one field. This is part of the canonical v1 shape above, not a
+  compatibility shim: a host that declares `focusable = 1` against the current header does not
+  compile, and one that compiled against the draft is recompiled, not hot-swapped. `is_static`
+  stays where the draft put it and is never renamed or re-sensed again.
 - `VELUM_API_HAS(api, field)` answers "does the loaded library have this entry point" from the
   table's own `struct_size`, so a host built against a newer header can degrade gracefully against
   an older `.so` instead of calling through a NULL.
-- Diagnostics are a config field, not an API append: `velum_log_fn on_log` is the last member of
-  `velum_config_t`, so a host built against an older header simply declares nothing and stays
-  silent. `velum_log` is an internal funnel — one `vsnprintf` into a 256-byte stack buffer, routed
+- Diagnostics are a config field, not an API append: `velum_log_fn on_log` is a member of
+  `velum_config_t` (appended at the time, with `on_open` and `disable_stick_nav` after it since),
+  so a host built against an older header simply declares nothing and stays silent. `velum_log`
+  is an internal funnel — one `vsnprintf` into a 256-byte stack buffer, routed
   to the callback when there is one, and to `stderr` for ERROR only when there is not. Every
   backend already reports its attach failures through it, which is why `src/vk/` no longer touches
   `stdio` at all.

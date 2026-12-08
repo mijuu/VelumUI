@@ -887,6 +887,8 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
     } else {
         c->cfg.locale = NULL;
     }
+    /* One decision from one string: the built-in chrome preset used under the host's own strings. */
+    c->lang = velum_parse_lang(c->locale);
 
     /* The callbacks then live on the context, so set_on_change can replace one at runtime. */
     c->on_change = c->cfg.on_change;

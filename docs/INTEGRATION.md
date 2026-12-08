@@ -79,7 +79,7 @@ VELUM_INIT_STRUCT(&cfg);
 cfg.backend       = VELUM_BACKEND_VULKAN;
 cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
 cfg.theme_preset  = VELUM_THEME_CONSOLE_OBSIDIAN;
-cfg.locale        = "zh-Hans";          /* glyph fallback hint, BCP 47 */
+cfg.locale        = "zh-Hans";          /* font cascade + chrome preset, BCP 47 */
 cfg.user_scale    = 1.0f;               /* multiplies the theme's dp scale */
 cfg.on_action     = on_action;
 cfg.on_sfx        = on_sfx;
@@ -113,8 +113,8 @@ cfg.be.mtl.device = (__bridge void *)device;   /* id<MTLDevice> */
 | `layout_preset` | `VELUM_LAYOUT_DRAWER_LEFT` or `VELUM_LAYOUT_CARD_CENTER` |
 | `theme_preset` | One of the six built-ins, or `VELUM_THEME_CUSTOM` + `custom_theme` |
 | `user_scale` | Multiplies the theme's dp scale; `0` = 1.0 |
-| `locale` | BCP 47 hint for glyph fallback and the built-in chrome, e.g. `"ja"`, `"zh-Hans"`; copied |
-| `strings` | Pointer to localized chrome, or `NULL` for the built-in defaults; see §7 |
+| `locale` | BCP 47 hint: selects the CJK font cascade **and** a built-in chrome preset (`en`/`zh-Hans`/`zh-Hant`/`ja`), e.g. `"ja"`, `"zh-Hans"`; copied |
+| `strings` | Pointer to per-field chrome overrides, or `NULL` to use the locale preset; see §7 |
 | `on_action` / `on_sfx` / `on_closed` / `on_change` | Callbacks, with `user` passed back |
 | `be.mtl.*` / `be.vk.*` | Backend handles; see the two snippets above |
 | `font_path` | Optional first face of the glyph chain; copied |
@@ -464,6 +464,31 @@ strings.confirm    = "确定";
 strings.hint_back  = "B  返回";
 g_api->set_strings(ui, &strings);   /* copied: `strings` may go out of scope now */
 ```
+
+You usually do not need that block at all. `cfg.locale` selects a **built-in chrome preset**:
+
+| `cfg.locale` | Preset |
+|---|---|
+| `"en"`, unrecognized, `NULL` | English |
+| `"zh"`, `"zh-Hans"`, `"zh-CN"`, `"zh-SG"` | Simplified Chinese |
+| `"zh-Hant"`, `"zh-TW"`, `"zh-HK"`, `"zh-MO"` | Traditional Chinese |
+| `"ja"`, `"ja-JP"` | Japanese |
+
+So a Chinese menu is one config field:
+
+```c
+cfg.locale = "zh-Hans";   /* chrome words AND the CJK font cascade */
+```
+
+The presets carry words only; the button glyphs are composed with `set_gamepad_type` at lookup
+time. Call `set_gamepad_type` (or let the host detect the pad) and Simplified Chinese prints
+`✕  选择` on a PlayStation pad and `B  选择` on a Switch pad — you never keep four hint tables in
+sync yourself. Precedence is per field: a non-NULL field in `cfg.strings` / `set_strings` wins, and
+a NULL field keeps the active locale preset, so overriding one word still inherits the rest. Use
+`set_strings(ui, NULL)` to drop overrides and return to the preset.
+
+Any other language is yours to supply through `velum_strings_t`; the fields you leave NULL then
+fall back to the English defaults.
 
 Fonts: `cfg.font_path` optionally names a `.ttf`/`.otf`/`.ttc` on the device as the first face of
 the chain; the platform cascade still follows it, so a partial face never turns CJK or the

@@ -1684,6 +1684,125 @@ static void test_helpers_loader(void) {
     CHECK(velum_load_library(lib_path, NULL) == 0, "a NULL out-pointer must be refused");
 }
 
+/* One context per (locale, family) is the composition the presets exist for: the words come from
+ * the language, the glyphs from the controller, and neither table knows about the other. */
+static velum_context_t *locale_ctx(const char *locale, velum_gamepad_type_t type) {
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.locale = locale;
+    velum_context_t *c = API()->create(&cfg);
+    if (c) API()->set_gamepad_type(c, type);
+    return c;
+}
+
+static void test_locale_chrome(void) {
+    /* Primary subtag, region and script must all land on the right preset. The boundary cases
+     * matter: "zha" is Zhuang, not Chinese, and must not steal a preset. */
+    CHECK(velum_parse_lang(NULL) == VELUM_LANG_EN, "no locale means English");
+    CHECK(velum_parse_lang("") == VELUM_LANG_EN, "an empty locale means English");
+    CHECK(velum_parse_lang("en") == VELUM_LANG_EN, "en");
+    CHECK(velum_parse_lang("en-US") == VELUM_LANG_EN, "en-US");
+    CHECK(velum_parse_lang("de-DE") == VELUM_LANG_EN, "an unlocalized language falls back to English");
+    CHECK(velum_parse_lang("zha") == VELUM_LANG_EN, "zha is Zhuang, not Chinese");
+    CHECK(velum_parse_lang("zh") == VELUM_LANG_ZH_HANS, "bare zh means Simplified");
+    CHECK(velum_parse_lang("zh-Hans") == VELUM_LANG_ZH_HANS, "zh-Hans");
+    CHECK(velum_parse_lang("zh_CN") == VELUM_LANG_ZH_HANS, "zh_CN");
+    CHECK(velum_parse_lang("zh-Hant") == VELUM_LANG_ZH_HANT, "zh-Hant");
+    CHECK(velum_parse_lang("zh-TW") == VELUM_LANG_ZH_HANT, "zh-TW");
+    CHECK(velum_parse_lang("zh-HK") == VELUM_LANG_ZH_HANT, "zh-HK");
+    CHECK(velum_parse_lang("zh-MO") == VELUM_LANG_ZH_HANT, "zh-MO");
+    CHECK(velum_parse_lang("ja") == VELUM_LANG_JA, "ja");
+    CHECK(velum_parse_lang("ja-JP") == VELUM_LANG_JA, "ja-JP");
+    CHECK(velum_parse_lang("JA-jp") == VELUM_LANG_JA, "the tag is case-insensitive");
+
+    /* Simplified on a generic pad: words and glyphs both from the preset. */
+    velum_context_t *c = locale_ctx("zh-Hans", VELUM_GAMEPAD_GENERIC);
+    CHECK(c != NULL, "create with a zh-Hans locale");
+    if (c) {
+        CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "取消") == 0,
+              "zh-Hans cancel, got %s", velum_str(c, VELUM_STR_CANCEL));
+        CHECK(strcmp(velum_str(c, VELUM_STR_SETTINGS), "设置") == 0, "zh-Hans settings");
+        CHECK(strcmp(velum_str(c, VELUM_STR_RESTART_BADGE), "需重启") == 0, "zh-Hans badge");
+        CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "A  选择") == 0,
+              "zh-Hans select keeps the generic glyph, got %s",
+              velum_str(c, VELUM_STR_HINT_SELECT));
+        CHECK(strcmp(velum_str(c, VELUM_STR_HINT_CATEGORY), "L1 / R1  分类") == 0,
+              "zh-Hans category");
+        /* Switching family localizes the glyph, never the word. */
+        API()->set_gamepad_type(c, VELUM_GAMEPAD_PLAYSTATION);
+        CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "✕  选择") == 0,
+              "a PlayStation pad prints its own glyph, got %s",
+              velum_str(c, VELUM_STR_HINT_SELECT));
+        CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SECTION), "L2 / R2  跳转") == 0,
+              "the section hint follows the family");
+        CHECK(strcmp(velum_str(c, VELUM_STR_PADTEST_HOLD_EXIT), "按住 ○ 退出") == 0,
+              "the hold-to-exit hint names the pad's own button");
+        API()->destroy(c);
+    }
+
+    /* Traditional is a different vocabulary, not a transliteration of the same one. */
+    c = locale_ctx("zh-TW", VELUM_GAMEPAD_XBOX);
+    if (c) {
+        CHECK(strcmp(velum_str(c, VELUM_STR_HINT_RESET), "X  重設") == 0,
+              "zh-Hant reset, got %s", velum_str(c, VELUM_STR_HINT_RESET));
+        CHECK(strcmp(velum_str(c, VELUM_STR_SETTINGS), "設定") == 0, "zh-Hant settings");
+        CHECK(strcmp(velum_str(c, VELUM_STR_RESET_TOAST), "已重設為預設值") == 0,
+              "zh-Hant reset toast");
+        CHECK(strcmp(velum_str(c, VELUM_STR_PADTEST_TITLE), "手把測試") == 0,
+              "zh-Hant padtest title");
+        CHECK(strcmp(velum_str(c, VELUM_STR_HINT_CATEGORY), "LB / RB  分類") == 0,
+              "zh-Hant category on an Xbox pad");
+        API()->destroy(c);
+    }
+
+    c = locale_ctx("ja-JP", VELUM_GAMEPAD_SWITCH);
+    if (c) {
+        CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "B  決定") == 0,
+              "ja select on a Switch pad, got %s", velum_str(c, VELUM_STR_HINT_SELECT));
+        CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "キャンセル") == 0, "ja cancel");
+        CHECK(strcmp(velum_str(c, VELUM_STR_CONFIRM), "決定") == 0, "ja confirm");
+        CHECK(strcmp(velum_str(c, VELUM_STR_PADTEST_HOLD_EXIT), "A 長押しで終了") == 0,
+              "ja hold-to-exit names the Switch button");
+        API()->destroy(c);
+    }
+
+    /* English must be untouched by all of this: the preset is additive. */
+    c = locale_ctx("en-US", VELUM_GAMEPAD_XBOX);
+    if (c) {
+        CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Cancel") == 0, "en cancel is unchanged");
+        CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "A  Select") == 0,
+              "en select is unchanged");
+        API()->destroy(c);
+    }
+
+    /* A host field wins over the preset; an unset field still gets the preset, which is what makes
+     * a single override (a brand word, a longer translation) cheap. */
+    velum_strings_t over;
+    VELUM_INIT_STRUCT(&over);
+    over.cancel = "Abbrechen";
+    over.confirm = "OK";
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.locale = "zh-Hans";
+    cfg.strings = &over;
+    c = API()->create(&cfg);
+    if (c) {
+        CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Abbrechen") == 0,
+              "a host field must beat the preset");
+        CHECK(strcmp(velum_str(c, VELUM_STR_CONFIRM), "OK") == 0, "a second host field");
+        CHECK(strcmp(velum_str(c, VELUM_STR_SETTINGS), "设置") == 0,
+              "an unset field must keep the locale preset, got %s",
+              velum_str(c, VELUM_STR_SETTINGS));
+        CHECK(strcmp(velum_str(c, VELUM_STR_HINT_SELECT), "A  选择") == 0,
+              "an unset hint must keep the locale preset");
+        API()->destroy(c);
+    }
+}
+
 void run_suite_schema_abi(void) {
     test_schema_lifecycle_cleanup();
     test_language_switch_keeps_values();
@@ -1702,6 +1821,7 @@ void run_suite_schema_abi(void) {
     test_log_diagnostics();
     test_helpers_macros();
     test_helpers_loader();
+    test_locale_chrome();
     test_vk_attach_guards();
     test_dlopen();
 }

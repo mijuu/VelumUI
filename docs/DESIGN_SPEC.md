@@ -278,10 +278,9 @@ only inside a multi-page overlay; `L2 / R2` still page). `padtest_title`, `padte
 `padtest_hold_exit` and `padtest_hint` belong to the controller test; `padtest_hold_exit` is
 family-aware when left NULL (`Hold ○ to exit` on PlayStation, `Hold A to exit` on Switch,
 `Hold B to exit` otherwise) so a host that only sets `gamepad_type` still gets the right glyph.
-Content strings — labels, subtitles, badges, option names —
-are never in this table; they are the host's schema. The controller-test fields and `hint_page`
-were appended to `velum_strings_t`, so a host must recompile against the new header; a config
-built from the old struct falls back to English chrome rather than reading past its end.
+Content strings — labels, subtitles, badges, option names — are never in this table; they are the
+host's schema. Fields appended after a host's header version are read as NULL, so a config built
+from an old struct falls back to the built-in preset rather than reading past its end.
 
 Four more fields were appended after those, for the detail path and the section jump:
 
@@ -300,6 +299,36 @@ claims an action that would do nothing. `hint_detail` is also the source of the 
 detail cue (§3b): the row splits it at the first run of whitespace and draws the key part as its
 keycap and the rest as the borderless verb, so the bar and the row always advertise the same key
 in the same words. A host that localizes only the verb therefore localizes both places at once.
+
+### Built-in locale presets
+
+`cfg.locale` (BCP 47) also selects a **built-in chrome preset**, so a host that localizes nothing
+still gets a menu whose words are in the player's language:
+
+| Preset | Selected by | Notes |
+|---|---|---|
+| English | `en`, anything unrecognized, `NULL` | the historical defaults, so nothing changes for an existing host |
+| Simplified Chinese | `zh`, `zh-Hans`, `zh-CN`, `zh-SG` | bare `zh` means Simplified; the larger audience |
+| Traditional Chinese | `zh-Hant`, `zh-TW`, `zh-HK`, `zh-MO` | a different vocabulary (`重設`, `設定`), not a transliteration |
+| Japanese | `ja`, `ja-JP` | |
+
+Only the primary subtag plus the script or region that decides Chinese is read; the match is
+case-insensitive and requires a subtag boundary, so `zha` (Zhuang) is English, not Chinese. The
+parser is allocation-free and total, and a locale this library cannot localize costs one `strcmp`
+worth of work rather than a table.
+
+The presets hold **words only**, never glyphs. Every controller hint is composed at lookup time
+from the language's word and the active `gamepad_type`, so Simplified Chinese on a PlayStation pad
+prints `✕  选择` while the same language on a Switch pad prints `B  选择` — the word follows the
+locale, the printed button follows the pad actually in the player's hands. This composition is the
+point of the presets: a host that translated the hints itself had to keep four variants of every
+hint in sync with `set_gamepad_type`, which nobody does correctly.
+
+Precedence is per field, not per struct: a non-NULL field in `cfg.strings` or `set_strings` wins,
+and a NULL field falls back to the **active locale preset** rather than to English. A host can
+therefore override one word (`confirm`, a brand term) and still inherit the rest of the
+translation. An explicit English string is the way to force English chrome inside a localized
+context.
 
 
 ## 3. Color (Console Obsidian — default)
@@ -1011,10 +1040,11 @@ The library never plays audio: it calls `on_sfx` and the host decides.
 
 ## 11. Text and localization
 
-Content and chrome strings are UTF-8 and owned by the host; the core stores no locale. Glyphs are
-rasterized on demand through the platform font cascade, so the library ships no font and no
-pre-baked atlas. A `locale` hint (BCP 47) in the config selects the right CJK variant for shared
-Han characters; leaving it NULL uses the platform default.
+Content and chrome strings are UTF-8. Chrome is owned by the library and selected by `cfg.locale`
+(the four built-in presets of §3c); content (labels, subtitles, badges, option names) is owned by
+the host. Glyphs are rasterized on demand through the platform font cascade, so the library ships
+no font and no pre-baked atlas. The same `locale` hint (BCP 47) selects the right CJK variant for
+shared Han characters; leaving it NULL uses the platform default.
 
 ### Font family (`font_style`)
 

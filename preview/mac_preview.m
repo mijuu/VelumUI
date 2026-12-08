@@ -835,7 +835,9 @@ static int run_headless(const opts_t *o) {
             if (vk) vk_host_destroy(vk);
             return 1;
         }
-        apply_chrome(api, ui, o->zh, o->long_labels, label_type);
+        /* Chinese comes from the library's built-in zh-Hans preset, selected by cfg.locale above;
+         * only the German long-label scenario still needs the host to compose its own strings. */
+        apply_chrome(api, ui, 0, o->long_labels, label_type);
         api->set_schema(ui, &velum_scenario_schema);
         if (o->rail_action) apply_rail_action(api, ui, o->zh);
         /* Only touch the anchor when the command line asked for one, so the default snapshots

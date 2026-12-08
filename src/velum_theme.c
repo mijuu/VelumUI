@@ -574,15 +574,187 @@ static const char *string_field(const velum_strings_t *s, velum_string_kind_t ki
     return NULL;
 }
 
-/* Host string if it provided one, otherwise the family default. velum_strings_dup already
- * normalised a short incoming struct to "provided field or NULL", so this reads per field and
- * never needs to know the host's struct_size. */
+/* Host string if it provided one, otherwise the built-in preset for the context's language,
+ * otherwise the family default. velum_strings_dup already normalised a short incoming struct to
+ * "provided field or NULL", so this reads per field and never needs to know the host's
+ * struct_size. */
 const char *velum_str(const velum_context_t *c, velum_string_kind_t kind) {
     if (c && c->owned_strings.struct_size >= (uint32_t)sizeof(velum_strings_t)) {
         const char *v = string_field(&c->owned_strings, kind);
         if (v && *v) return v;
     }
-    return velum_type_string(c ? c->gamepad_type : VELUM_GAMEPAD_GENERIC, kind);
+    return velum_locale_string(c ? c->lang : VELUM_LANG_EN,
+                               c ? c->gamepad_type : VELUM_GAMEPAD_GENERIC, kind);
+}
+
+/* Position semantics, not printed labels: the bottom face button is always confirm, the right
+ * one always back, the left one always reset. Switch prints B/A/Y because that is what is
+ * moulded on those physical buttons; PlayStation prints its shapes.
+ *
+ * The tables below are indexed by gamepad family, so a locale preset localizes the *words* and
+ * keeps the glyphs correct for whatever controller the player is holding. That composition is the
+ * whole point: a host that translated the hints itself had to keep four variants of every hint in
+ * sync with set_gamepad_type, which nobody does correctly.
+ *
+ * Order inside each row: select, back, reset, category, detail, section, padtest hold-exit. */
+#define VELUM_HINT_KINDS 7
+
+static const char *const k_zh_hans[4][VELUM_HINT_KINDS] = {
+    { "A  选择", "B  返回", "X  重置", "L1 / R1  分类", "Y  说明", "L2 / R2  跳转",
+      "按住 B 退出" },
+    { "A  选择", "B  返回", "X  重置", "LB / RB  分类", "Y  说明", "LT / RT  跳转",
+      "按住 B 退出" },
+    { "✕  选择", "○  返回", "□  重置", "L1 / R1  分类", "△  说明", "L2 / R2  跳转",
+      "按住 ○ 退出" },
+    { "B  选择", "A  返回", "Y  重置", "L / R  分类", "X  说明", "ZL / ZR  跳转",
+      "按住 A 退出" },
+};
+
+static const char *const k_zh_hant[4][VELUM_HINT_KINDS] = {
+    { "A  選擇", "B  返回", "X  重設", "L1 / R1  分類", "Y  說明", "L2 / R2  跳轉",
+      "按住 B 退出" },
+    { "A  選擇", "B  返回", "X  重設", "LB / RB  分類", "Y  說明", "LT / RT  跳轉",
+      "按住 B 退出" },
+    { "✕  選擇", "○  返回", "□  重設", "L1 / R1  分類", "△  說明", "L2 / R2  跳轉",
+      "按住 ○ 退出" },
+    { "B  選擇", "A  返回", "Y  重設", "L / R  分類", "X  說明", "ZL / ZR  跳轉",
+      "按住 A 退出" },
+};
+
+static const char *const k_ja[4][VELUM_HINT_KINDS] = {
+    { "A  決定", "B  戻る", "X  リセット", "L1 / R1  カテゴリ", "Y  詳細", "L2 / R2  移動",
+      "B 長押しで終了" },
+    { "A  決定", "B  戻る", "X  リセット", "LB / RB  カテゴリ", "Y  詳細", "LT / RT  移動",
+      "B 長押しで終了" },
+    { "✕  決定", "○  戻る", "□  リセット", "L1 / R1  カテゴリ", "△  詳細", "L2 / R2  移動",
+      "○ 長押しで終了" },
+    { "B  決定", "A  戻る", "Y  リセット", "L / R  カテゴリ", "X  詳細", "ZL / ZR  移動",
+      "A 長押しで終了" },
+};
+
+/* Everything that is not a controller hint: cancel, confirm, restart badge, settings title,
+ * confirm title, reset toast, page counter, paging hint, padtest title, padtest close,
+ * padtest hint, info close, info scroll. */
+typedef struct {
+    const char *cancel, *confirm, *restart, *settings, *confirm_title;
+    const char *reset_toast, *counter_fmt, *hint_page;
+    const char *padtest_title, *padtest_close, *padtest_hint;
+    const char *info_close, *info_scroll;
+} chrome_words_t;
+
+static const chrome_words_t k_words_en = {
+    "Cancel", "Confirm", "RESTART", "Settings", "Confirm",
+    "Reset to default", "%d / %d", "← / →  Page",
+    "Controller Test", "Close", "Press any button or move a stick",
+    "Close", "↑ / ↓  Scroll"
+};
+
+static const chrome_words_t k_words_zh_hans = {
+    "取消", "确认", "需重启", "设置", "确认",
+    "已重置为默认值", "%d / %d", "← / →  翻页",
+    "手柄测试", "关闭", "按任意键或推动摇杆",
+    "关闭", "↑ / ↓  滚动"
+};
+
+static const chrome_words_t k_words_zh_hant = {
+    "取消", "確認", "需重啟", "設定", "確認",
+    "已重設為預設值", "%d / %d", "← / →  翻頁",
+    "手把測試", "關閉", "按任意鍵或推動搖桿",
+    "關閉", "↑ / ↓  捲動"
+};
+
+static const chrome_words_t k_words_ja = {
+    "キャンセル", "決定", "要再起動", "設定", "決定",
+    "初期値に戻しました", "%d / %d", "← / →  ページ",
+    "コントローラーテスト", "閉じる", "いずれかのボタンかスティック",
+    "閉じる", "↑ / ↓  スクロール"
+};
+
+velum_chrome_lang_t velum_parse_lang(const char *locale) {
+    if (!locale) return VELUM_LANG_EN;
+    /* A tiny, allocation-free comparison: enough for a BCP 47 primary subtag plus the script or
+     * region that decides Chinese. A full parser would accept things this library cannot localize
+     * anyway, so it would only add weight. */
+    char p[16];
+    size_t n = 0;
+    while (locale[n] && n < sizeof p - 1) {
+        char ch = locale[n];
+        if (ch >= 'A' && ch <= 'Z') ch = (char)(ch - 'A' + 'a');
+        p[n] = ch;
+        ++n;
+    }
+    p[n] = '\0';
+    if (n < 2) return VELUM_LANG_EN;
+
+    if (p[0] == 'j' && p[1] == 'a' && (n == 2 || p[2] == '-' || p[2] == '_'))
+        return VELUM_LANG_JA;
+    if (p[0] == 'z' && p[1] == 'h' && (n == 2 || p[2] == '-' || p[2] == '_')) {
+        /* The script or region decides which side of the strait the word for "reset" comes from;
+         * a bare "zh" means Simplified, which is the larger audience. */
+        if (strstr(p, "hant") || strstr(p, "-tw") || strstr(p, "_tw") ||
+            strstr(p, "-hk") || strstr(p, "_hk") || strstr(p, "-mo") || strstr(p, "_mo"))
+            return VELUM_LANG_ZH_HANT;
+        return VELUM_LANG_ZH_HANS;
+    }
+    return VELUM_LANG_EN;
+}
+
+static const chrome_words_t *words_for(velum_chrome_lang_t lang) {
+    switch (lang) {
+        case VELUM_LANG_ZH_HANS: return &k_words_zh_hans;
+        case VELUM_LANG_ZH_HANT: return &k_words_zh_hant;
+        case VELUM_LANG_JA:      return &k_words_ja;
+        default:                 return &k_words_en;
+    }
+}
+
+static const char *hint_for(velum_chrome_lang_t lang, velum_gamepad_type_t type,
+                           velum_string_kind_t kind) {
+    int row = ((int)type >= 0 && (int)type <= 3) ? (int)type : 0;
+    int col;
+    switch (kind) {
+        case VELUM_STR_HINT_SELECT:         col = 0; break;
+        case VELUM_STR_HINT_BACK:           col = 1; break;
+        case VELUM_STR_HINT_RESET:          col = 2; break;
+        case VELUM_STR_HINT_CATEGORY:       col = 3; break;
+        case VELUM_STR_HINT_DETAIL:         col = 4; break;
+        case VELUM_STR_HINT_SECTION:        col = 5; break;
+        case VELUM_STR_PADTEST_HOLD_EXIT:   col = 6; break;
+        default:                            return NULL;
+    }
+    switch (lang) {
+        case VELUM_LANG_ZH_HANS: return k_zh_hans[row][col];
+        case VELUM_LANG_ZH_HANT: return k_zh_hant[row][col];
+        case VELUM_LANG_JA:      return k_ja[row][col];
+        default:                 return NULL;   /* English is built by velum_type_string */
+    }
+}
+
+const char *velum_locale_string(velum_chrome_lang_t lang, velum_gamepad_type_t type,
+                                velum_string_kind_t kind) {
+    const char *hint = hint_for(lang, type, kind);
+    if (hint) return hint;
+
+    const chrome_words_t *w = words_for(lang);
+    switch (kind) {
+        case VELUM_STR_CANCEL:        return w->cancel;
+        case VELUM_STR_CONFIRM:       return w->confirm;
+        case VELUM_STR_RESTART_BADGE: return w->restart;
+        case VELUM_STR_SETTINGS:      return w->settings;
+        case VELUM_STR_CONFIRM_TITLE: return w->confirm_title;
+        case VELUM_STR_RESET_TOAST:   return w->reset_toast;
+        case VELUM_STR_COUNTER_FMT:   return w->counter_fmt;
+        case VELUM_STR_HINT_PAGE:     return w->hint_page;
+        case VELUM_STR_PADTEST_TITLE: return w->padtest_title;
+        case VELUM_STR_PADTEST_CLOSE: return w->padtest_close;
+        case VELUM_STR_PADTEST_HINT:  return w->padtest_hint;
+        case VELUM_STR_INFO_CLOSE:    return w->info_close;
+        case VELUM_STR_INFO_SCROLL:   return w->info_scroll;
+        default:                      break;
+    }
+    /* The seven hint kinds are the only ones hint_for() answers, and it answered for every
+     * language above. Falling back keeps this total for a kind appended later. */
+    return velum_type_string(type, kind);
 }
 
 /* Position semantics, not printed labels: the bottom face button is always confirm, the right

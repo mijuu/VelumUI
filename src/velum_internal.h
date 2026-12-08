@@ -172,6 +172,33 @@ const char *velum_default_string(velum_string_kind_t kind);
 const char *velum_type_string(velum_gamepad_type_t type, velum_string_kind_t kind);
 
 /* ---------------------------------------------------------------------------------------------
+ * Built-in chrome languages
+ *
+ * A host should not have to translate "Cancel" and "L2 / R2  Jump" to ship a Chinese or Japanese
+ * menu, and it should not have to re-derive the button glyphs per family either -- the two are
+ * orthogonal, and composing them by hand is where every localization bug lives. cfg.locale picks
+ * one of these presets; a host string still wins field by field.
+ *
+ * `velum_locale_string` is the whole fallback chain below `velum_str`: language, then controller
+ * family, then kind. Each preset is a complete table, so a missing translation is a build-time
+ * omission rather than a runtime fallback to English.
+ * ------------------------------------------------------------------------------------------- */
+
+typedef enum velum_chrome_lang_t {
+    VELUM_LANG_EN = 0,
+    VELUM_LANG_ZH_HANS,
+    VELUM_LANG_ZH_HANT,
+    VELUM_LANG_JA
+} velum_chrome_lang_t;
+
+/* BCP 47 prefix matching, case-insensitive: "zh-Hans", "zh_CN" and plain "zh" are Simplified;
+ * "zh-Hant", "zh-TW", "zh-HK" and "zh-MO" are Traditional; "ja" and "ja-JP" are Japanese;
+ * anything else, including NULL, is English. */
+velum_chrome_lang_t velum_parse_lang(const char *locale);
+const char *velum_locale_string(velum_chrome_lang_t lang, velum_gamepad_type_t type,
+                                velum_string_kind_t kind);
+
+/* ---------------------------------------------------------------------------------------------
  * Hit zones
  *
  * The layout emits one draw list plus a flat set of hit zones built from the same rectangles.
@@ -421,6 +448,8 @@ struct velum_context_t {
      * free its own struct (and every string in it) as soon as the call returns. */
     velum_strings_t owned_strings;
     char *locale;                       /* owned copy of cfg.locale, or NULL */
+    /* Derived once from `locale`: the chrome preset used under the host's own strings. */
+    velum_chrome_lang_t lang;
 
     velum_item_t *items;        /* owned flat copy of every page's items */
     velum_page_t *pages;        /* owned; items[i].items points into `items` */

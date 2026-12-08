@@ -307,6 +307,10 @@ Call `want_frame` every frame, including while the menu is closed: it advances s
 input queue and lets the library's own Menu-button toggle open the menu. It is a cheap check, not
 a repaint request.
 
+It is also where most callbacks come from. Because it drains input and advances lifecycle, it can
+fire `on_open`, `on_closed`, `on_action`, `on_change`, `on_sfx` and `on_log` before it returns —
+so never hold a host lock across it (§6, "Callback threading, locking, and re-entrancy").
+
 ```c
 static int64_t monotonic_ns(void);   /* CLOCK_MONOTONIC, nanoseconds */
 
@@ -462,6 +466,50 @@ Callbacks:
 | `on_closed(user)` | The close animation finished; the game may resume |
 | `on_log(user, level, message)` | A diagnostic: an invalid slider range, an unknown id, a backend that could not attach |
 
+### Callback threading, locking, and re-entrancy
+
+Every callback runs **synchronously on the thread that made the API call**, before that call
+returns. There is no callback thread, no queue and no later delivery, so there is nothing to
+synchronize with and no ordering to reason about beyond the call itself.
+
+Which call can fire which callback:
+
+| Call | Callbacks it can fire |
+|---|---|
+| `want_frame` | Any of them: it drains input and advances lifecycle, so `on_open`, `on_closed`, `on_action`, `on_change`, `on_sfx`, `on_log` |
+| `open`, `open_page` (on a closed menu) | `on_open`, and `on_log` for an unknown page id |
+| `create`, `set_schema`, `set_page`, `set_value`, `set_item_state`, `set_item_hidden` | `on_log` only; never `on_change` or `on_action` |
+| `for_each_value` | The visitor, once per value-bearing item, in schema order |
+
+**Never hold a non-recursive host mutex across `want_frame`.** This is the one mistake that hangs
+a host outright, and it is easy to make: wrap the frame in a `lock()`/`unlock()`, have `on_closed`
+unfreeze the game by taking the same mutex, and the thread deadlocks inside the library with no
+message. The usual shape is:
+
+```c
+/* Wrong: on_closed takes h->lock, and want_frame called it while we hold it. */
+lock(&h->lock);
+int drew = api->want_frame(ui, now);
+unlock(&h->lock);
+
+/* Right: the callback sees an unlocked host, and the work happens inline. */
+int drew = api->want_frame(ui, now);
+```
+
+If a callback's work genuinely must not run inside the frame, have it record the request (a flag
+or a small queue) and act on it after the call returns. `render` itself fires no callbacks, so the
+locking rule applies to `want_frame` and every call in the table above.
+
+**Re-entering the library from a callback is supported.** A callback may replace the schema
+(`set_schema`, `set_page`) or a single row's state, patch a value (`set_value`, `reset_all_defaults`,
+`set_item_hidden`), post a toast, navigate (`open`, `open_page`, `request_close`) and change chrome
+(`set_strings`, `set_locale`, `set_theme`, `set_gamepad_type`). `on_open` pushing a fresh schema is
+the intended use.
+
+**`destroy` is the one exception.** The API call that fired the callback is still using the
+context, so destroying it there is a use-after-free. Defer it: set a flag, and destroy after the
+call returns.
+
 Values:
 
 - `set_value(ui, id, &value)` patches a control without firing `on_change`.
@@ -598,7 +646,9 @@ keep its revision stable while the menu is open.
 8. Nothing in the schema, `cfg.strings`, `cfg.locale`, `cfg.font_path` or `set_strings` must stay
 alive: the library copies all of it.
 9. On restart-required settings, `needs_restart` is read when the restart prompt is shown.
-10. Present happens after `render`, using the target the library handed back.
+10. No non-recursive host lock is held across `want_frame` (or any call that can fire a
+    callback), and `destroy` is never called from inside one; see §6.
+11. Present happens after `render`, using the target the library handed back.
 
 ## 10. Where to look next
 

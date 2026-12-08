@@ -462,6 +462,30 @@ typedef enum velum_sfx_t {
  * Host callbacks
  * ------------------------------------------------------------------------------------------- */
 
+/* Threading, locking and re-entrancy -- the contract every callback below obeys.
+ *
+ * Synchronous, on the caller's thread. A callback runs before the API call that caused it
+ * returns, on that same thread. Nothing is ever queued or delivered later, so there is no
+ * callback thread to synchronize with.
+ *
+ * Which calls can fire one: want_frame drains input and advances lifecycle, so it can fire
+ * on_open, on_closed, on_action, on_change, on_sfx and on_log; open and open_page can fire
+ * on_open; create, set_schema, set_page, set_value, set_item_state and set_item_hidden can fire
+ * on_log; for_each_value drives the visitor, once per value-bearing item, in schema order.
+ *
+ * Locking. Never hold a non-recursive lock across want_frame (or any other call that can fire a
+ * callback) if your callback can take that same lock: it re-enters on the same thread and
+ * deadlocks immediately, with no diagnostic and no timeout. Either release the lock around the
+ * call, or have the callback record its work and act on it after the call returns. This is the
+ * single most common way to hang a host.
+ *
+ * Re-entrancy. A callback may call back into the library. Replacing the schema (set_schema,
+ * set_page), patching a value or a row (set_value, set_item_state, set_item_hidden), posting a
+ * toast, opening or closing (open, open_page, request_close), and changing chrome
+ * (set_strings, set_locale, set_theme, set_gamepad_type) are all safe from inside a callback.
+ * destroy is NOT: the call that fired the callback is still using the context. Defer it to
+ * after the API call returns. */
+
 /* A ROW's action fired (after any confirmation). `id` is the item's id. */
 typedef void (*velum_action_fn)(void *user, const char *item_id);
 

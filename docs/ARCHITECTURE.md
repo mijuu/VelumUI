@@ -58,20 +58,20 @@ Android `.so` has no shader compiler, no C++, and no `-lvulkan`.
 
 ## 2. Frame contract
 
-The host calls, once per menu frame:
+The host calls `api->want_frame()` every frame and `api->render()` when it returns true:
 
 ```c
-if (velum_want_frame(ui, now)) {
-    velum_frame_desc_t f = {0};
+if (api->want_frame(ui, now)) {
+    velum_frame_t f;
     VELUM_INIT_STRUCT(&f);
     f.width = w; f.height = h; f.dpi = dpi; f.target_is_srgb = 1;
     f.safe_insets[0] = left; /* ... */
     f.backdrop_uv_rect[0] = u0; /* ... v1 < v0 for bottom-up frames */
     f.backdrop_revision = frame_serial;
-    f.mtl.cmd_buffer = cb;
-    f.mtl.target_texture = target;
-    f.mtl.backdrop_texture = game_frame;
-    velum_render(ui, now, &f);
+    f.be.mtl.cmd_buffer = cb;
+    f.be.mtl.target_texture = target;
+    f.be.mtl.backdrop_texture = game_frame;
+    api->render(ui, now, &f);
 }
 ```
 
@@ -171,7 +171,7 @@ ordering, visibility, focus and editing.
   never strand the cursor.
 - `apply_mode` distinguishes a live setting from one that needs a restart;
   `velum_needs_restart()` reports whether any restart-required item changed.
-- `has_default` + `default_val` give `X` a meaning and give the UI a "modified" marker.
+- `has_default` + `default_value` give `X` a meaning and give the UI a "modified" marker.
 - A `ROW` may carry `confirm_title` / `confirm_body` / `confirm_destructive` to raise a modal
   before its action fires.
 
@@ -181,7 +181,7 @@ ordering, visibility, focus and editing.
 |---|---|---|
 | Android | `libvelum.so` per ABI, in the APK's `jniLibs`, `dlopen`ed | built once, shipped in the payload or APK |
 | macOS / iOS | `VelumUI.xcframework` or `libvelum.dylib` | `dlopen` or link |
-| Linux / Windows | `libvelum.so` / `velum.dll` | Linux: the `Makefile`; Windows: `tools/build_windows.py`, with `--freetype` for text |
+| Windows | `velum.dll` | `tools/build_windows.py`, with `--freetype` for text |
 
 The Android build (`tools/build_android.py`) compiles only `src/*.c` + `src/vk/*.c` — no host
 includes, no per-game flags — and emits a single stripped shared object with

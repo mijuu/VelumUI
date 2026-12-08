@@ -584,5 +584,7 @@ alive: the library copies all of it.
 - [`ARCHITECTURE.md`](ARCHITECTURE.md) — boundary, frame contract, backdrop pipeline, text path,
   ABI compatibility.
 - `preview/mac_preview.m` and `preview/vk_host.c` — a complete, small host for both backends.
+- [`examples/`](../examples/) — the smallest possible hosts, one per renderer, plus a Vulkan
+  adapter template that compiles with no SDK.
 - `preview/android/` — a real swapchain host on Android.
 - `tests/` — the headless contract tests, including the ABI and input truth tables.

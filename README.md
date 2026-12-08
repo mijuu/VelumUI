@@ -104,6 +104,7 @@ header. Descriptors are copied field-wise, so an older host never reads past its
 | `src/vk/` | Vulkan backend (host-supplied function pointers only, never links `libvulkan`) |
 | `preview/` | macOS interactive previewer + headless PNG snapshot generator |
 | `preview/android/` | On-device Vulkan harness (real swapchain, pointer and touch) |
+| `examples/` | Minimal standalone hosts: no renderer, Metal, and a Vulkan adapter template |
 | `tests/` | Headless logic tests (no GPU required) |
 | `docs/DESIGN_SPEC.md` | Source of truth: tokens, motion, chrome and the gamepad truth table |
 | `docs/ARCHITECTURE.md` | Boundaries, GPU contract, text path and ABI rules |

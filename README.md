@@ -24,14 +24,28 @@ void host_init(void) {
 }
 ```
 
-<p align="center">
-  <img src="docs/images/menu-drawer-zh.png" width="49%" alt="Drawer layout with Chinese chrome">
-  <img src="docs/images/menu-card-en.png" width="49%" alt="Card layout with English chrome">
-</p>
-<p align="center">
-  <img src="docs/images/theme-parchment-zh.png" width="49%" alt="Parchment theme">
-  <img src="docs/images/toasts-zh.png" width="49%" alt="Four toast tones over the open menu">
-</p>
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/castle-obsidian-drawer-zh.png" width="100%" alt="Castle scene with Console Obsidian, drawer layout and Chinese chrome"><br>
+      <sub>Castle · Console Obsidian · drawer, zh</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/desert-gunmetal-card-en.png" width="100%" alt="Desert scene with Gunmetal, card layout and English chrome"><br>
+      <sub>Desert · Gunmetal · card, en</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/volcano-blackout-drawer-en.png" width="100%" alt="Volcano scene with Blackout and the drawer layout"><br>
+      <sub>Volcano · Blackout · drawer, en</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/orbit-slate-toasts-zh.png" width="100%" alt="Orbit scene with Horizon Slate and four toast tones"><br>
+      <sub>Orbit · Horizon Slate · toasts, zh</sub>
+    </td>
+  </tr>
+</table>
 
 ## Why another menu library
 
@@ -108,10 +122,12 @@ make preview     # interactive window (WASD/Enter/Esc/R/Q/E/Tab/T)
 The interactive previewer reads real controllers through `GameController.framework` (Xbox,
 DualSense/DualShock, Switch Pro and other extended-gamepad profiles). Face buttons, shoulders,
 analog triggers, the dpad and Menu drive the menu; left/right sticks are not mapped yet.
-Keyboard and controller input are merged. Closing the menu leaves a short `M / Menu to open`
-notice (the controller family's label is used instead of `Menu`; the Android harness raises a
-native `轻触屏幕打开菜单` Toast) so a live preview never strands you on the frozen frame.
-Useful flags:
+Keyboard and controller input are merged. Press `` ` `` to open the preview hub: scene, theme,
+layout, language, menu state, pad family, toast anchor, the quit rail action, and live theme
+tokens (backdrop blur, radii, shadow, type size, row height, accent colour). Closing the menu
+leaves a short `M / Menu to open` notice (the controller family's label is used instead of
+`Menu`; the Android harness raises a native `轻触屏幕打开菜单` Toast) so a live preview never
+strands you on the frozen frame. Useful flags:
 
 ```sh
 make preview
@@ -119,6 +135,7 @@ build/velum_preview --pad-debug                       # log connect, buttons, tr
 build/velum_preview --edge --pad-type switch          # labels only; physical mapping stays auto
 build/velum_preview --lang zh --pad-debug             # Chinese chrome + raw pad diagnostics
 build/velum_preview --scene desert                    # test frame: castle|desert|volcano|orbit
+build/velum_preview --list-states                     # every named menu state
 ```
 
 `--pad-type auto|generic|xbox|playstation|switch` only overrides the hint-bar labels. The

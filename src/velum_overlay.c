@@ -48,10 +48,12 @@ void velum_overlay_close(velum_context_t *c) {
          * still draws that button's title and body. */
         c->overlay_closing_action_idx = c->overlay_action_idx;
         c->overlay_closing_rail = c->rail_confirm;
+        c->overlay_closing_host_confirm = c->host_confirm;
         velum_spring_set(&c->overlay_anim, 0.0f);
     }
     c->overlay = VELUM_OVERLAY_NONE;
     c->rail_confirm = 0;
+    c->host_confirm = 0;
     c->overlay_sel = 0;
     c->overlay_page = 0;
     c->overlay_action_idx = -1;
@@ -85,6 +87,7 @@ void velum_confirm_fire(velum_context_t *c, const velum_item_t *it, int32_t conf
     if (confirmed && c->cfg.on_action) {
         const char *id = NULL;
         if (c->rail_confirm) id = c->rail_id;
+        else if (c->host_confirm) id = c->host_confirm_id;
         else confirm_props(it, c->overlay_action_idx, &id, NULL, NULL, NULL);
         if (id && *id) {
             velum_sfx(c, VELUM_SFX_CONFIRM);
@@ -113,6 +116,59 @@ void velum_open_rail_confirm(velum_context_t *c) {
     velum_spring_snap(&c->overlay_sel_anim, (float)c->overlay_sel);
     velum_row_ticker_clear(c);
     velum_press_clear(c);
+    velum_sfx(c, VELUM_SFX_CONFIRM);
+}
+
+/* Releases the host confirmation's strings. Called when the surface closes for good, when the
+ * menu leaves, and from destroy: the strings outlive the state so a fading modal still draws. */
+void velum_host_confirm_free(velum_context_t *c) {
+    if (!c) return;
+    free(c->host_confirm_id);
+    free(c->host_confirm_title);
+    free(c->host_confirm_body);
+    c->host_confirm_id = c->host_confirm_title = c->host_confirm_body = NULL;
+    c->host_confirm_destructive = 0;
+}
+
+/* A verb the host owns: a purchase, a wipe, anything with no schema row behind it. Everything
+ * else is the rail button's path, so the modal, the gamepad truth table and the pointer zones
+ * are all the same code. */
+void velum_open_host_confirm(velum_context_t *c, const char *action_id, const char *title,
+                             const char *body, int32_t destructive, int64_t now_ns) {
+    (void)now_ns;
+    if (!c || !action_id || !*action_id) return;
+    if (c->state == VELUM_STATE_CLOSED || c->state == VELUM_STATE_CLOSING_WAIT_RELEASE) return;
+
+    /* Duplicated before the old strings are released: a host is allowed to pass back a pointer it
+     * got from this same surface, and a failed allocation must leave the old state intact. */
+    char *nid = velum_dup_str(action_id);
+    if (!nid) return;
+    char *nt = velum_dup_str(title);
+    char *nb = velum_dup_str(body);
+    if ((title && *title && !nt) || (body && *body && !nb)) {
+        free(nid); free(nt); free(nb);
+        return;
+    }
+    free(c->host_confirm_id);
+    free(c->host_confirm_title);
+    free(c->host_confirm_body);
+    c->host_confirm_id = nid;
+    c->host_confirm_title = nt;
+    c->host_confirm_body = nb;
+
+    c->host_confirm = 1;
+    c->rail_confirm = 0;
+    c->host_confirm_destructive = destructive != 0;
+    c->overlay_action_idx = -1;
+    c->overlay_closing_action_idx = -1;
+    velum_overlay_enter(c, VELUM_OVERLAY_CONFIRM, NULL);
+    /* Cancel is the safe landing, so it is the cursor for a destructive verb. */
+    c->overlay_closing_sel = c->host_confirm_destructive ? 0 : 1;
+    c->overlay_sel = c->overlay_closing_sel;
+    velum_spring_snap(&c->overlay_sel_anim, (float)c->overlay_sel);
+    velum_row_ticker_clear(c);
+    velum_press_clear(c);
+    c->chrome_dirty = 1;
     velum_sfx(c, VELUM_SFX_CONFIRM);
 }
 
@@ -562,8 +618,10 @@ static void confirm_layout(velum_context_t *c, const velum_layout_t *L, const ve
     float pad = t->pad_x * s;
 
     int32_t rail = interactive ? c->rail_confirm : c->overlay_closing_rail;
+    /* The host's own verb: no item and no rail button, its strings live on the context. */
+    int32_t host = interactive ? c->host_confirm : c->overlay_closing_host_confirm;
     const velum_item_t *it = NULL;
-    if (!rail) {
+    if (!rail && !host) {
         if (interactive) {
             it = velum_visible_item(c, c->page, c->item);
         } else if (c->overlay_closing_item >= 0 &&
@@ -581,6 +639,10 @@ static void confirm_layout(velum_context_t *c, const velum_layout_t *L, const ve
         c_title = c->rail_confirm_title;
         c_body = c->rail_confirm_body;
         c_destructive = c->rail_destructive;
+    } else if (host) {
+        c_title = c->host_confirm_title;
+        c_body = c->host_confirm_body;
+        c_destructive = c->host_confirm_destructive;
     } else {
         confirm_props(it, action_idx, NULL, &c_title, &c_body, &c_destructive);
     }
@@ -642,7 +704,7 @@ static void confirm_layout(velum_context_t *c, const velum_layout_t *L, const ve
         float bx = M.x + pad * 0.8f + (float)i * (bw + gap);
         if (interactive)
             velum_zone_add(c, VELUM_SURFACE_MODAL, VELUM_ZONE_MODAL_BUTTON,
-                           rail ? -1 : velum_item_index_of(c, it), -1, i, bx, by, bw, bh,
+                           (rail || host) ? -1 : velum_item_index_of(c, it), -1, i, bx, by, bw, bh,
                            VELUM_ZONE_PRIO_ROW);
         velum_color_t fill, edge, tc;
         if (i == 0) {

@@ -144,6 +144,20 @@ void velum_atlas_destroy(velum_atlas_t *a) {
     memset(a, 0, sizeof *a);
 }
 
+void velum_atlas_set_locale(velum_atlas_t *a, const char *locale, const char *font_path) {
+    if (!a || !a->glyphs) return;
+    /* Faces first: if the new one cannot be opened the atlas keeps measuring through the
+     * estimator rather than through a destroyed pointer. */
+    velum_font_destroy(a->font);
+    a->font = velum_font_create(locale, font_path);
+    /* Every cached glyph belongs to the old face's rendering of its codepoint, and the cache key
+     * carries no locale, so the table has to start over. */
+    memset(a->glyphs, 0, (size_t)VELUM_GLYPH_SLOTS * sizeof *a->glyphs);
+    a->shelf_x = 1;
+    a->shelf_y = 1;
+    a->shelf_h = 0;
+}
+
 /* ---------------------------------------------------------------------------------------------
  * Measurement and text emission
  * ------------------------------------------------------------------------------------------- */

@@ -479,6 +479,18 @@ typedef enum velum_log_level_t {
 
 typedef void (*velum_log_fn)(void *user, velum_log_level_t level, const char *message);
 
+/* The menu began opening, from any path: api->open, api->open_page on a closed menu, or the
+ * library's own Menu-button toggle. Fires once per transition, at the end of the open setup, so a
+ * host may push fresh values or a fresh schema from inside it. Never fires for a page change on
+ * an already-open menu: that is a navigation, not an open. */
+typedef void (*velum_open_fn)(void *user);
+
+/* Reads one value-bearing item, for api->for_each_value: a host that mirrors or saves the whole
+ * menu needs one loop instead of a list of known ids. Called in schema order. `item_id` and
+ * `value` are borrowed and only valid for the duration of the call. */
+typedef void (*velum_visit_value_fn)(void *user, const char *item_id,
+                                     velum_item_kind_t kind, const velum_value_t *value);
+
 /* ---------------------------------------------------------------------------------------------
  * Localized chrome
  * ------------------------------------------------------------------------------------------- */
@@ -571,6 +583,10 @@ typedef struct velum_config_t {
      * silent except for backend attach errors, which still reach stderr so a broken integration is
      * not a mystery. See velum_log_fn for the contract. */
     velum_log_fn on_log;
+
+    /* The menu opened (appended: hosts must recompile). Optional; see velum_open_fn. Reported
+     * through `user`. */
+    velum_open_fn on_open;
 } velum_config_t;
 
 /* ---------------------------------------------------------------------------------------------
@@ -746,6 +762,54 @@ typedef struct velum_api_t {
     /* The category rail's top-level action (appended: hosts must recompile). NULL removes it and
      * returns focus to the rows. Call from the render thread, like set_theme. */
     void (*set_rail_action)(velum_context_t *ctx, const velum_rail_action_t *action);
+
+    /* --- Runtime symmetry (appended: hosts must recompile) -------------------------------------
+     * Everything a config field asks for at create time can also be changed on a live context.
+     * Each setters preserves the page, focus, values and the restart baseline; only what the
+     * field actually controls changes, on the next frame. Call from the render thread. */
+
+    /* Switch between the drawer and the card layout. An out-of-range value selects the drawer. */
+    void (*set_layout_preset)(velum_context_t *ctx, velum_layout_preset_t preset);
+
+    /* Change the dp scale of the whole menu, the same multiplier cfg.user_scale applies. Values
+     * <= 0 or non-finite restore the default 1.0. */
+    void (*set_user_scale)(velum_context_t *ctx, float user_scale);
+
+    /* Change the language at runtime. This updates both halves of what `locale` controls: the
+     * built-in chrome preset (words) and the glyph cascade (the CJK faces). Chrome strings a host
+     * set through set_strings still win per field. The string is copied. NULL restores English
+     * chrome and the platform's default face ordering. */
+    void (*set_locale)(velum_context_t *ctx, const char *locale);
+
+    /* Open the menu on a named page, in one call: no window in which the wrong page is visible.
+     * On a closed menu this opens it (firing on_open once); on an open menu it is a navigation
+     * and does not fire on_open. An unknown or NULL id falls back to the first page and says so
+     * through on_log. Any open overlay is closed, and focus lands on the page's first row. */
+    void (*open_page)(velum_context_t *ctx, const char *page_id, int64_t now_ns);
+
+    /* Show the confirm modal for a verb the host owns, one with no schema row behind it (a
+     * purchase, a destructive maintenance action). Confirming reports `action_id` through
+     * on_action, cancelling reports nothing. `destructive` starts the cursor on Cancel, so a
+     * stray press is harmless. The strings are copied. A closed menu ignores the call. */
+    void (*open_confirm_modal)(velum_context_t *ctx, const char *action_id, const char *title,
+                               const char *body, int32_t destructive, int64_t now_ns);
+
+    /* Hide or show one item without rebuilding the page. This is the imperative counterpart of
+     * `visible_if_id`: it is independent of any other item's value and survives set_page on
+     * another page, so a host can hide a row for a session reason ("no controller connected").
+     * Hiding the focused row moves focus to the nearest visible row; an overlay built from a row
+     * that disappears is closed. A hidden item keeps its value. */
+    void (*set_item_hidden)(velum_context_t *ctx, const char *item_id, int32_t hidden);
+
+    /* Restore every item with a default to it, in one call, and return how many actually changed.
+     * Reported nothing through on_change, because this is not a user edit, and the restart
+     * baseline is left alone so needs_restart still answers honestly. */
+    uint32_t (*reset_all_defaults)(velum_context_t *ctx);
+
+    /* Visit every value-bearing item once, in schema order: the read side of a save, a cloud sync
+     * or a "diff my menu against the defaults" check. Read-only presentation items, ROWs that hold
+     * no value and action bars are skipped, because none of them can be restored with set_value. */
+    void (*for_each_value)(velum_context_t *ctx, velum_visit_value_fn visit, void *user);
 } velum_api_t;
 
 /* The only exported symbol needed for dlopen use. Returns NULL for an unknown version. */

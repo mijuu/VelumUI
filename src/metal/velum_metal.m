@@ -320,6 +320,14 @@ static float mtl_measure(void *impl, const char *s, int32_t tier, float size_px)
     if (!m) return velum_text_estimate(s, size_px);
     return velum_atlas_measure(&m->glyph_atlas, m->ctx, s, tier, size_px);
 }
+
+/* A runtime locale change: reopen the face chain and drop the cached glyphs, so the next frame
+ * warms the new language's shapes. The atlas texture is reused; unreferenced rows go stale. */
+static void mtl_set_locale(void *impl, const char *locale, const char *font_path) {
+    metal_impl *m = (metal_impl *)impl;
+    if (!m) return;
+    velum_atlas_set_locale(&m->glyph_atlas, locale, font_path);
+}
 /* ---------------------------------------------------------------------------------------------
  * Pipelines
  * ------------------------------------------------------------------------------------------- */
@@ -744,6 +752,7 @@ int velum_metal_attach(velum_context_t *c) {
     c->be.impl = m;
     c->be.render = mtl_render;
     c->be.measure = mtl_measure;
+    c->be.set_locale = mtl_set_locale;
     c->be.destroy = mtl_destroy;
     return 0;
 }

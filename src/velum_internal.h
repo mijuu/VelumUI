@@ -333,6 +333,10 @@ typedef struct velum_backend_vt {
      * therefore no separate draw or frame_end step that could fall out of step with it. */
     int   (*render)(void *impl, velum_context_t *ctx, const velum_frame_t *f);
     float (*measure)(void *impl, const char *text, int32_t tier, float size_px);
+    /* Optional: reopen the glyph rasterizer for a new locale. A backend that has no atlas (or
+     * a build with no rasterizer) may leave this NULL; the chrome words still switch, because
+     * they come from the context, not from the atlas. */
+    void  (*set_locale)(void *impl, const char *locale, const char *font_path);
     void  (*destroy)(void *impl);
 } velum_backend_vt;
 
@@ -529,6 +533,20 @@ struct velum_context_t {
     int32_t rail_confirm;
     int32_t overlay_closing_rail;
 
+    /* A confirmation the host opened itself (api->open_confirm_modal): a verb with no schema row
+     * behind it, so its strings live here rather than on an item. `host_confirm` marks the live
+     * surface; `overlay_closing_host_confirm` is what the fading surface reads after the state
+     * has already returned to the root list. */
+    int32_t host_confirm;
+    int32_t overlay_closing_host_confirm;
+    int32_t host_confirm_destructive;
+    char *host_confirm_id, *host_confirm_title, *host_confirm_body;
+
+    /* One byte per item, parallel to `items`: 1 = hidden by api->set_item_hidden. Kept apart
+     * from the item itself so a page replacement rebuilds the descriptors without losing which
+     * rows the host has hidden for this session. */
+    uint8_t *item_hidden;
+
     /* One spring per item, in the flat item array: switch thumb, slider fill, segmented
      * selection. Created with the schema, because the range is the item's own.
      */
@@ -613,6 +631,8 @@ void  velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t
 /* Cheap per-row state: a disabled flag and a short right-hand badge. Never moves focus. */
 void  velum_set_item_state(velum_context_t *c, const char *item_id, int32_t disabled,
                            const char *right_badge);
+/* Programmatic visibility, independent of `visible_if_id`: survives set_page on another page. */
+void  velum_set_item_hidden(velum_context_t *c, const char *item_id, int32_t hidden);
 
 /* core.c — schema and focus */
 void velum_page_span(const velum_context_t *c, uint32_t page, uint32_t *first, uint32_t *count);
@@ -658,6 +678,27 @@ void    velum_sync_item_spring(velum_context_t *c, const velum_item_t *it, int32
 void    velum_snapshot_take(velum_context_t *c);
 /* The layout decides whether a SEGMENTED row shows pills or a select; input reads it back. */
 int32_t velum_row_select_form(const velum_context_t *c, const velum_item_t *it);
+
+/* core.c — runtime setters, mirroring the config fields of the same name. Each preserves the
+ * page, focus and values; only what the field controls changes, on the next frame. */
+void velum_set_layout_preset(velum_context_t *c, velum_layout_preset_t preset);
+void velum_set_user_scale(velum_context_t *c, float user_scale);
+void velum_set_locale(velum_context_t *c, const char *locale);
+
+/* Open on a named page. On a closed menu this opens it and fires on_open; on an open menu it is
+ * a navigation and fires nothing. An unknown id falls back to the first page. */
+void velum_open_page(velum_context_t *c, const char *page_id, int64_t now_ns);
+
+/* The host's own confirmation (overlay.c): a verb with no schema row, so the strings live on the
+ * context. `destructive` starts the cursor on Cancel. */
+void velum_open_host_confirm(velum_context_t *c, const char *action_id, const char *title,
+                             const char *body, int32_t destructive, int64_t now_ns);
+void velum_host_confirm_free(velum_context_t *c);
+
+/* Restore every item with a default, without reporting on_change. Returns how many changed. */
+uint32_t velum_reset_all_defaults(velum_context_t *c);
+/* Visit every value-bearing item in schema order, for a save or a mirror. */
+void velum_for_each_value(velum_context_t *c, velum_visit_value_fn visit, void *user);
 
 /* input.c */
 void velum_submit_gamepad(velum_context_t *c, const velum_gamepad_t *pad, int64_t now_ns);

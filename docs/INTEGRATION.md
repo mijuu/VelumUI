@@ -115,7 +115,7 @@ cfg.be.mtl.device = (__bridge void *)device;   /* id<MTLDevice> */
 | `user_scale` | Multiplies the theme's dp scale; `0` = 1.0 |
 | `locale` | BCP 47 hint: selects the CJK font cascade **and** a built-in chrome preset (`en`/`zh-Hans`/`zh-Hant`/`ja`), e.g. `"ja"`, `"zh-Hans"`; copied |
 | `strings` | Pointer to per-field chrome overrides, or `NULL` to use the locale preset; see §7 |
-| `on_action` / `on_sfx` / `on_closed` / `on_change` | Callbacks, with `user` passed back |
+| `on_action` / `on_sfx` / `on_closed` / `on_change` / `on_open` | Callbacks, with `user` passed back; `on_open` fires once per open, after the internal reset |
 | `be.mtl.*` / `be.vk.*` | Backend handles; see the two snippets above |
 | `font_path` | Optional first face of the glyph chain; copied |
 | `on_log` | Optional diagnostics sink; `NULL` keeps warnings silent |
@@ -442,6 +442,7 @@ Callbacks:
 |---|---|
 | `on_action(user, id)` | A row action or action-bar button fired (after any confirmation) |
 | `on_change(user, id, value)` | The **user** changed a control; never from `set_value` |
+| `on_open(user)` | The menu began opening, from any path; push fresh values or a fresh schema here |
 | `on_sfx(user, cue)` | The UI wants a short sound; the host plays it |
 | `on_closed(user)` | The close animation finished; the game may resume |
 | `on_log(user, level, message)` | A diagnostic: an invalid slider range, an unknown id, a backend that could not attach |
@@ -467,6 +468,12 @@ Dynamic updates are all optional:
 | `open_gamepad_test(ui, now)` | Read-only controller surface; ignored while the menu is closed |
 | `set_theme` / `theme_preset` | Live theme override / fill a preset to start a custom theme |
 | `set_gamepad_type` / `set_gamepad_name` | Hint labels / device name for the test surface |
+| `set_layout_preset` / `set_user_scale` / `set_locale` | The runtime twin of the three config fields: switch drawer↔card, rescale, change language (chrome words **and** glyph cascade). Page, focus, values and the restart baseline are kept |
+| `open_page(ui, page_id, now)` | Open the menu on a named page in one call, or navigate an open menu to it. `on_open` fires only in the first case |
+| `open_confirm_modal(ui, id, title, body, destructive, now)` | A confirmation for a verb that has no schema row (a purchase, a wipe). Confirming reports `id` through `on_action`, cancelling reports nothing, and `destructive` starts the cursor on Cancel |
+| `set_item_hidden(ui, id, hidden)` | Session visibility, independent of `visible_if_id`. Survives `set_page` on another page; hides from layout, focus and hit testing without touching the value |
+| `reset_all_defaults(ui)` | Restore every item that has a default; returns how many changed. Silent on `on_change` |
+| `for_each_value(ui, visit, user)` | Visit every value-bearing item in schema order — the read side of a save or a sync |
 
 The info modal and the rail action copy the strings they need, and `set_gamepad_name` copies the
 device name, so temporaries are fine there. Chrome set through `set_strings` is copied too: the

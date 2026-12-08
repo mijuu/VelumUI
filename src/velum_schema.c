@@ -151,6 +151,8 @@ void velum_schema_free(velum_context_t *c) {
     free(c->snapshot);
     c->snapshot = NULL;
     c->snapshot_valid = 0;
+    free(c->item_hidden);
+    c->item_hidden = NULL;
 }
 
 /* Copies one host page descriptor, reading only the bytes it declares, and reports the raw item
@@ -298,7 +300,8 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s_raw) {
     c->item_total = total;
     c->items = (velum_item_t *)calloc(total ? total : 1, sizeof *c->items);
     c->item_springs = (velum_spring_t *)calloc(total ? total : 1, sizeof *c->item_springs);
-    if (!c->items || !c->item_springs) {
+    c->item_hidden = (uint8_t *)calloc(total ? total : 1, sizeof *c->item_hidden);
+    if (!c->items || !c->item_springs || !c->item_hidden) {
         free(raw_items);
         velum_schema_free(c);
         if (keep) { for (uint32_t i = 0; i < keep_n; ++i) free(keep[i].id); free(keep); }
@@ -417,11 +420,14 @@ void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t 
     velum_item_t *items = (velum_item_t *)calloc(new_total ? new_total : 1, sizeof *items);
     velum_spring_t *springs =
         (velum_spring_t *)calloc(new_total ? new_total : 1, sizeof *springs);
+    /* Hidden flags are per session, not per page content: a replacement page shows its new rows,
+     * and only the pages that actually survived carry their flags across. */
+    uint8_t *hidden = (uint8_t *)calloc(new_total ? new_total : 1, sizeof *hidden);
     velum_value_t *snap = NULL;
     if (c->snapshot_valid)
         snap = (velum_value_t *)calloc(new_total ? new_total : 1, sizeof *snap);
-    if (!items || !springs || (c->snapshot_valid && !snap)) {
-        free(items); free(springs); free(snap); free(keep_id);
+    if (!items || !springs || !hidden || (c->snapshot_valid && !snap)) {
+        free(items); free(springs); free(hidden); free(snap); free(keep_id);
         return;
     }
 
@@ -430,6 +436,7 @@ void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t 
         items[i] = c->items[i];
         springs[i] = c->item_springs[i];
         if (snap) snap[i] = c->snapshot[i];
+        if (c->item_hidden) hidden[i] = c->item_hidden[i];
     }
     /* The replaced page: cloned from the host's descriptors, strided by the first one's own
      * struct_size so a host built against an older header is read correctly. */
@@ -451,6 +458,7 @@ void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t 
         items[d] = c->items[i];
         springs[d] = c->item_springs[i];
         if (snap) snap[d] = c->snapshot[i];
+        if (c->item_hidden) hidden[d] = c->item_hidden[i];
     }
 
     /* Release only the slice that was actually replaced. */
@@ -458,9 +466,11 @@ void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t 
     free(c->items);
     free(c->item_springs);
     free(c->snapshot);
+    free(c->item_hidden);
     c->items = items;
     c->item_springs = springs;
     c->snapshot = snap;
+    c->item_hidden = hidden;
     if (!snap) c->snapshot_valid = 0;
     c->item_total = new_total;
 
@@ -487,8 +497,11 @@ void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t 
     }
 
     if (on_this_page) {
-        /* An option list or a confirm built from a replaced row is stale by construction. */
-        if (c->overlay == VELUM_OVERLAY_LIST || c->overlay == VELUM_OVERLAY_CONFIRM) {
+        /* An option list or a confirm built from a replaced row is stale by construction. A
+         * rail button's or the host's own confirmation is not: it belongs to no item on any page,
+         * so replacing an unrelated page must leave it standing. */
+        if (c->overlay == VELUM_OVERLAY_LIST ||
+            (c->overlay == VELUM_OVERLAY_CONFIRM && !c->rail_confirm && !c->host_confirm)) {
             velum_overlay_close(c);
             c->overlay_closing = VELUM_OVERLAY_NONE;
             c->overlay_closing_item = -1;
@@ -580,6 +593,43 @@ void velum_set_item_state(velum_context_t *c, const char *item_id, int32_t disab
         velum_sync_focus_spring(c, 0);
         velum_row_ticker_reset(c);
     }
+    c->chrome_dirty = 1;
+}
+
+/* Programmatic visibility: independent of `visible_if_id`, and preserved across set_page on
+ * another page. Hiding is not removing: the value stays, so a row that comes back is where the
+ * user left it. */
+void velum_set_item_hidden(velum_context_t *c, const char *item_id, int32_t hidden) {
+    if (!c || !item_id || !*item_id) return;
+    const velum_item_t *found = velum_find_item(c, item_id, NULL, NULL);
+    if (!found) {
+        velum_log(c, VELUM_LOG_WARN, "set_item_hidden: unknown item id '%s'", item_id);
+        return;
+    }
+    if (!c->item_hidden) return;
+    uint32_t idx = (uint32_t)(found - c->items);
+    uint8_t h = hidden ? 1u : 0u;
+    if (c->item_hidden[idx] == h) return;
+
+    int32_t was_focused = (found == velum_focused_item(c));
+    c->item_hidden[idx] = h;
+
+    /* An option list or a confirm whose row just vanished cannot be answered honestly, so it
+     * closes. A rail or host confirmation belongs to no row and is unaffected. */
+    if (h && (c->overlay == VELUM_OVERLAY_LIST ||
+              (c->overlay == VELUM_OVERLAY_CONFIRM && !c->rail_confirm && !c->host_confirm)) &&
+        c->overlay_closing_item == (int32_t)idx) {
+        velum_overlay_close(c);
+    }
+
+    if (h) {
+        velum_clamp_focus(c);
+        if (was_focused) c->scroll_target = 0.0f;
+    }
+    /* Visibility changed the row list, so the pill and the ticker are re-derived either way. */
+    c->focus_valid = 0;
+    velum_sync_focus_spring(c, 1);
+    velum_row_ticker_reset(c);
     c->chrome_dirty = 1;
 }
 

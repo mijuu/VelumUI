@@ -1803,6 +1803,392 @@ static void test_locale_chrome(void) {
     }
 }
 
+/* ---- Commit 6: runtime symmetry, on_open, page targeting, confirm modal, value helpers ---- */
+
+/* A context whose log sink is the shared one above, so the warning paths can be asserted. */
+static velum_context_t *logged_ctx(void) {
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+    cfg.on_action = on_action;
+    cfg.on_log = log_sink;
+    cfg.user = &g_log;
+    log_reset(&g_log);
+    return API()->create(&cfg);
+}
+
+static int g_open_n = 0;
+static velum_context_t *g_open_ctx = NULL;
+static int g_open_value_set = 0;
+
+static void open_cb(void *user) {
+    (void)user;
+    ++g_open_n;
+    /* A host is allowed to push a value from inside the callback: the open setup has already
+     * finished, so nothing it does here is overwritten. */
+    if (g_open_ctx && !g_open_value_set) {
+        velum_value_t v;
+        memset(&v, 0, sizeof v);
+        v.i = 1;
+        API()->set_value(g_open_ctx, "sr", &v);
+        g_open_value_set = 1;
+    }
+}
+
+static void layout_user_scale_test(void) {
+    /* Both config fields have a runtime twin, and both must actually reach the layout. */
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.theme_preset = VELUM_THEME_CONSOLE_OBSIDIAN;
+    cfg.on_action = on_action;
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "create for the runtime symmetry checks");
+    if (!c) return;
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+    float drawer_x = c->panel_x, drawer_w = c->panel_w;
+
+    CHECK(VELUM_API_HAS(API(), set_layout_preset), "set_layout_preset must be exported");
+    CHECK(VELUM_API_HAS(API(), set_user_scale), "set_user_scale must be exported");
+    CHECK(VELUM_API_HAS(API(), set_locale), "set_locale must be exported");
+    CHECK(VELUM_API_HAS(API(), open_page), "open_page must be exported");
+    CHECK(VELUM_API_HAS(API(), open_confirm_modal), "open_confirm_modal must be exported");
+    CHECK(VELUM_API_HAS(API(), set_item_hidden), "set_item_hidden must be exported");
+    CHECK(VELUM_API_HAS(API(), reset_all_defaults), "reset_all_defaults must be exported");
+    CHECK(VELUM_API_HAS(API(), for_each_value), "for_each_value must be exported");
+
+    API()->set_layout_preset(c, VELUM_LAYOUT_CARD_CENTER);
+    CHECK(c->layout == VELUM_LAYOUT_CARD_CENTER, "the preset must land on the context");
+    CHECK(c->cfg.layout_preset == VELUM_LAYOUT_CARD_CENTER, "and on the stored config");
+    render_null(c, 1920, 1080);
+    CHECK(fabsf(c->panel_x - drawer_x) > 1.0f || fabsf(c->panel_w - drawer_w) > 1.0f,
+          "the card layout must move the panel, got x %.1f w %.1f", (double)c->panel_x,
+          (double)c->panel_w);
+    CHECK(c->item_total == 6, "a layout change must not touch the schema");
+
+    /* An out-of-range preset is not a crash: it is the drawer. */
+    API()->set_layout_preset(c, (velum_layout_preset_t)99);
+    CHECK(c->layout == VELUM_LAYOUT_DRAWER_LEFT, "an unknown preset must select the drawer");
+
+    float before_scale = c->ui_scale;
+    API()->set_user_scale(c, 1.5f);
+    render_null(c, 1920, 1080);
+    CHECK(c->ui_scale > before_scale, "user_scale must raise the layout scale, got %.2f -> %.2f",
+          (double)before_scale, (double)c->ui_scale);
+    /* Non-finite and <= 0 are the documented "back to 1.0", not a degenerate layout. */
+    API()->set_user_scale(c, -2.0f);
+    CHECK(c->cfg.user_scale == 0.0f, "a negative scale must fall back to the default");
+    API()->set_user_scale(c, (float)(0.0 / 0.0));
+    CHECK(c->cfg.user_scale == 0.0f, "a NaN scale must fall back to the default");
+    API()->destroy(c);
+}
+
+static void locale_runtime_test(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Cancel") == 0, "English to start");
+    g_open_ctx = NULL;
+
+    char buf[16];
+    strcpy(buf, "zh-Hans");
+    API()->set_locale(c, buf);
+    /* Copied: the caller's buffer is now garbage, the chrome must not be. */
+    memset(buf, 'Q', sizeof buf - 1);
+    buf[sizeof buf - 1] = '\0';
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "取消") == 0,
+          "set_locale must switch the chrome words, got %s", velum_str(c, VELUM_STR_CANCEL));
+    CHECK(c->lang == VELUM_LANG_ZH_HANS, "and the parsed language");
+    CHECK(c->locale && strcmp(c->locale, "zh-Hans") == 0,
+          "the locale must be deep-copied, got %s", c->locale ? c->locale : "(null)");
+
+    API()->set_locale(c, "ja");
+    CHECK(c->lang == VELUM_LANG_JA, "a second switch must land on Japanese");
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "キャンセル") == 0, "ja cancel");
+
+    /* NULL is English, and switching back must be total, not additive. */
+    API()->set_locale(c, NULL);
+    CHECK(c->locale == NULL && c->lang == VELUM_LANG_EN, "NULL restores English");
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Cancel") == 0, "English cancel again");
+    API()->destroy(c);
+}
+
+static void on_open_test(void) {
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.on_open = open_cb;
+    cfg.on_action = on_action;
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "create with on_open");
+    if (!c) return;
+    g_open_ctx = c;
+    g_open_n = 0;
+    g_open_value_set = 0;
+    API()->set_schema(c, &g_schema);
+
+    API()->open(c, g_now);
+    CHECK(g_open_n == 1, "open must fire on_open once, got %d", g_open_n);
+    CHECK(g_open_value_set == 1, "the callback must have been able to write a value");
+    velum_value_t v;
+    memset(&v, 0, sizeof v);
+    CHECK(API()->get_value(c, "sr", &v) && v.i == 1,
+          "a value written from on_open must survive the open");
+    API()->open(c, g_now);
+    CHECK(g_open_n == 1, "a second open on an already-open menu must not fire again, got %d",
+          g_open_n);
+
+    advance_ms(c, 600);
+    API()->request_close(c, g_now);
+    advance_ms(c, 900);
+    CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSED, "the menu must have closed");
+
+    /* A closed menu opens again from open_page, and that is an open: one more callback. */
+    API()->open_page(c, "cheats", g_now);
+    CHECK(g_open_n == 2, "open_page on a closed menu must fire on_open, got %d", g_open_n);
+    CHECK(c->page == 1, "and it must land on the named page, got %d", c->page);
+    g_open_ctx = NULL;
+    API()->destroy(c);
+}
+
+static void open_page_test(void) {
+    velum_context_t *c = logged_ctx();
+    if (!c) { CHECK(0, "create for open_page"); return; }
+    API()->set_schema(c, &g_schema);
+    API()->open_page(c, "cheats", g_now);
+    CHECK(c->page == 1, "a closed menu must open directly on the named page, got %d", c->page);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+    CHECK(c->tab_n >= 2, "the rail must have drawn both pages");
+
+    /* Already open: a navigation, not an open, and it must not stack overlays. */
+    API()->open_page(c, "graphics", g_now);
+    CHECK(c->page == 0, "an open menu must navigate to the named page, got %d", c->page);
+    CHECK(c->item == 0, "and land focus on its first row, got %d", c->item);
+
+    /* An unknown id says so and falls back to the first page rather than opening nothing. */
+    log_reset(&g_log);
+    API()->open_page(c, "no-such-page", g_now);
+    CHECK(c->page == 0, "an unknown page must fall back to the first, got %d", c->page);
+    CHECK(log_count("open_page") >= 1, "an unknown page must be reported");
+
+    /* A NULL id is the first page, with no warning: it is the documented "just open". */
+    API()->open_page(c, NULL, g_now);
+    CHECK(c->page == 0, "a NULL page id means the first page");
+    API()->destroy(c);
+}
+
+static void host_confirm_test(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    g_actions = 0;
+
+    /* Ignored while the menu is closed. */
+    API()->request_close(c, g_now);
+    advance_ms(c, 900);
+    API()->open_confirm_modal(c, "shop.buy", "Buy", "Spend 500?", 1, g_now);
+    CHECK(c->overlay == VELUM_OVERLAY_NONE, "a closed menu must ignore open_confirm_modal");
+
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+
+    char title[16];
+    strcpy(title, "Erase save?");
+    API()->open_confirm_modal(c, "save.erase", title, "This cannot be undone.", 1, g_now);
+    memset(title, 'Z', sizeof title - 1);
+    title[sizeof title - 1] = '\0';
+    CHECK(c->overlay == VELUM_OVERLAY_CONFIRM, "the modal must be up");
+    CHECK(c->host_confirm == 1, "and marked as the host's");
+    CHECK(c->host_confirm_title && strcmp(c->host_confirm_title, "Erase save?") == 0,
+          "the title must be deep-copied, got %s",
+          c->host_confirm_title ? c->host_confirm_title : "(null)");
+    CHECK(c->overlay_sel == 0, "a destructive verb must start on Cancel, got %d", c->overlay_sel);
+
+    /* Cancel: closes, reports nothing. */
+    pad(c, VELUM_BTN_B);
+    pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_NONE, "Cancel must close the modal");
+    CHECK(g_actions == 0, "Cancel must not report an action, got %d", g_actions);
+    advance_ms(c, 600);
+
+    /* A non-destructive verb starts on Confirm and fires its own id. */
+    API()->open_confirm_modal(c, "shop.buy", "Buy", "Spend 500?", 0, g_now);
+    CHECK(c->overlay_sel == 1, "a non-destructive verb must start on Confirm, got %d",
+          c->overlay_sel);
+    pad(c, VELUM_BTN_A);
+    pad(c, 0);
+    CHECK(g_actions == 1, "Confirm must report exactly one action, got %d", g_actions);
+    CHECK(c->overlay == VELUM_OVERLAY_NONE, "and close the modal");
+    API()->destroy(c);
+}
+
+static void host_confirm_survives_set_page_test(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+    API()->open_confirm_modal(c, "shop.buy", "Buy", "Spend?", 0, g_now);
+    CHECK(c->overlay == VELUM_OVERLAY_CONFIRM, "the modal must be open");
+
+    /* Replacing an unrelated page must not tear down a verb that belongs to no page. */
+    velum_page_t p;
+    memset(&p, 0, sizeof p);
+    p.struct_size = (uint32_t)sizeof p;
+    p.id = "cheats";
+    p.title = "Cheats";
+    p.items = &g_items[4];
+    p.item_count = 1;
+    API()->set_page(c, "cheats", &p);
+    CHECK(c->overlay == VELUM_OVERLAY_CONFIRM,
+          "the host's confirmation must survive set_page on another page");
+    API()->destroy(c);
+}
+
+static void item_hidden_test(void) {
+    velum_context_t *c = logged_ctx();
+    if (!c) { CHECK(0, "create for set_item_hidden"); return; }
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+
+    /* `sharp` is visible only while `sr` is 1, so the fixture starts with three focusable rows;
+     * hiding is the independent, imperative axis and composes with that condition. */
+    CHECK(velum_page_visible_focusable(c, 0) == 3, "three rows are focusable to start");
+    set_i(c, "sr", 1);
+    CHECK(velum_page_visible_focusable(c, 0) == 4, "enabling sr reveals sharp");
+    API()->set_item_hidden(c, "filter", 1);
+    CHECK(velum_page_visible_focusable(c, 0) == 3, "a hidden row must leave the focus order");
+    render_null(c, 1920, 1080);
+    const velum_zone_t *z = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 3, -1);
+    CHECK(z == NULL, "a hidden row must register no hit zone");
+
+    /* Showing it again restores it, and the value it had is untouched. */
+    velum_value_t v;
+    memset(&v, 0, sizeof v);
+    CHECK(API()->get_value(c, "filter", &v) && v.i == 1, "a hidden row keeps its value");
+    API()->set_item_hidden(c, "filter", 0);
+    CHECK(velum_page_visible_focusable(c, 0) == 4, "showing it again restores the row");
+
+    /* Focus the last row, then hide it: focus must clamp down instead of pointing past the end. */
+    render_null(c, 1920, 1080);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(c->item == 3, "focus must reach the fourth row, got %d", c->item);
+    API()->set_item_hidden(c, "filter", 1);
+    render_null(c, 1920, 1080);
+    CHECK(velum_page_visible_focusable(c, 0) == 3, "the hidden row leaves the list");
+    CHECK(c->item == 2, "hiding the focused row must clamp focus to the new last row, got %d",
+          c->item);
+
+    log_reset(&g_log);
+    API()->set_item_hidden(c, "no-such-item", 1);
+    CHECK(log_count("set_item_hidden") >= 1, "an unknown id must be reported");
+    API()->destroy(c);
+}
+
+static void hidden_survives_set_page_test(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+    set_i(c, "sr", 1);              /* `sharp` is gated on it; page 0 now has four rows */
+    API()->set_item_hidden(c, "filter", 1);
+    CHECK(velum_page_visible_focusable(c, 0) == 3, "one row hidden");
+
+    /* Replace page 1, which comes after page 0: page 0's flags must be copied to the prefix. */
+    velum_page_t p;
+    memset(&p, 0, sizeof p);
+    p.struct_size = (uint32_t)sizeof p;
+    p.id = "cheats";
+    p.title = "Cheats";
+    p.items = &g_items[4];
+    p.item_count = 2;
+    API()->set_page(c, "cheats", &p);
+    CHECK(velum_page_visible_focusable(c, 0) == 3,
+          "a hidden row on another page must survive set_page");
+
+    /* The replaced page starts fully visible, which is the honest reading of "new content". */
+    CHECK(velum_page_visible_focusable(c, 1) == 2, "the replacement page starts unhidden");
+    API()->destroy(c);
+}
+
+static void reset_all_defaults_test(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    API()->set_on_change(c, NULL);
+
+    CHECK(API()->reset_all_defaults(c) == 0, "an untouched menu needs no reset");
+
+    velum_value_t v;
+    memset(&v, 0, sizeof v);
+    v.f = 15.0f;
+    API()->set_value(c, "sharp", &v);
+    v.i = 0;
+    API()->set_value(c, "fps", &v);
+
+    uint32_t n = API()->reset_all_defaults(c);
+    CHECK(n == 2, "two rows changed, so two must be restored, got %u", n);
+    memset(&v, 0, sizeof v);
+    CHECK(API()->get_value(c, "sharp", &v) && fabsf(v.f - 60.0f) < 0.01f,
+          "the slider must be back at its default, got %.1f", (double)v.f);
+    CHECK(API()->get_value(c, "fps", &v) && v.i == 2, "the segmented row too, got %d", v.i);
+    CHECK(API()->reset_all_defaults(c) == 0, "and the second call must find nothing to do");
+    API()->destroy(c);
+}
+
+/* A visitor that records what it saw, in order. The harness schema has five value-bearing rows
+ * and one ROW, so the count and the order both say whether the filter is right. */
+static int g_visit_n = 0;
+static char g_visit[8][16];
+static velum_item_kind_t g_visit_kind[8];
+
+static void visit_cb(void *user, const char *item_id, velum_item_kind_t kind,
+                     const velum_value_t *value) {
+    (void)user;
+    if (g_visit_n >= 8) return;
+    snprintf(g_visit[g_visit_n], sizeof g_visit[0], "%s", item_id ? item_id : "");
+    g_visit_kind[g_visit_n] = kind;
+    CHECK(value != NULL, "the visitor must receive the value of %s", item_id);
+    ++g_visit_n;
+}
+
+static void for_each_value_test(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+
+    g_visit_n = 0;
+    API()->for_each_value(c, visit_cb, NULL);
+    CHECK(g_visit_n == 5, "five value-bearing rows must be visited, got %d", g_visit_n);
+    if (g_visit_n == 5) {
+        CHECK(strcmp(g_visit[0], "sr") == 0, "the first must be sr, got %s", g_visit[0]);
+        CHECK(strcmp(g_visit[4], "cheat") == 0, "the last must be cheat, got %s", g_visit[4]);
+        CHECK(g_visit_kind[0] == VELUM_ITEM_SWITCH, "and its kind comes along");
+        CHECK(g_visit_kind[1] == VELUM_ITEM_SLIDER, "slider second");
+    }
+    for (int i = 0; i < g_visit_n; ++i) {
+        CHECK(strcmp(g_visit[i], "resetall") != 0, "a ROW must be skipped, saw %s", g_visit[i]);
+    }
+
+    /* A NULL visitor is a no-op, not a crash. */
+    API()->for_each_value(c, NULL, NULL);
+    API()->destroy(c);
+}
+
 void run_suite_schema_abi(void) {
     test_schema_lifecycle_cleanup();
     test_language_switch_keeps_values();
@@ -1822,6 +2208,16 @@ void run_suite_schema_abi(void) {
     test_helpers_macros();
     test_helpers_loader();
     test_locale_chrome();
+    layout_user_scale_test();
+    locale_runtime_test();
+    on_open_test();
+    open_page_test();
+    host_confirm_test();
+    host_confirm_survives_set_page_test();
+    item_hidden_test();
+    hidden_survives_set_page_test();
+    reset_all_defaults_test();
+    for_each_value_test();
     test_vk_attach_guards();
     test_dlopen();
 }

@@ -38,6 +38,14 @@ static float vk_measure(void *impl, const char *s, int32_t tier, float size_px) 
     return velum_atlas_measure(&m->glyph_atlas, m->ctx, s, tier, size_px);
 }
 
+/* A runtime locale change: reopen the face chain and drop the cached glyphs. The Vulkan staging
+ * ring is untouched, because the next frame's warm pass is what uploads the new rows. */
+static void vk_set_locale(void *impl, const char *locale, const char *font_path) {
+    vk_impl *m = (vk_impl *)impl;
+    if (!m) return;
+    velum_atlas_set_locale(&m->glyph_atlas, locale, font_path);
+}
+
 /* The shared atlas hands over display pixels; Vulkan's text.vert converts them, so the geometry
  * here is the same as Metal's before its own vertex shader runs. */
 static void vk_push_quad(void *user, float x0, float y0, float x1, float y1,
@@ -765,6 +773,7 @@ int velum_vk_attach(velum_context_t *c) {
     c->be.impl = m;
     c->be.render = vk_render;
     c->be.measure = vk_measure;
+    c->be.set_locale = vk_set_locale;
     c->be.destroy = vk_destroy;
     return 0;
 

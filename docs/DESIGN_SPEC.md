@@ -732,6 +732,34 @@ CLOSED ──open()──▶ OPENING ──spring settled──▶ OPEN
 - The baseline used by the restart badge and `needs_restart()` is captured on the **first** open
   of a schema and re-captured when the host swaps the schema while the menu is open. Closing and
   reopening the menu keeps it; a game restart is a new context and a new baseline.
+- `on_open` fires once per open, at the end of the open setup and after the reset above, so a host
+  may push fresh values or a fresh schema from inside it. It fires for `api->open`, for
+  `api->open_page` on a closed menu, and for the library's own Menu toggle. It never fires for a
+  page change on an already-open menu: that is a navigation, not an open.
+- Runtime symmetry: `set_layout_preset`, `set_user_scale` and `set_locale` change what the matching
+  config field controls and nothing else. Page, focus, values and the restart baseline survive, and
+  the change lands on the next frame. `set_locale` swaps both halves of `locale` — the built-in
+  chrome words and the glyph cascade — and a host string from `set_strings` still wins per field.
+- `open_page` is one call rather than open-then-navigate, so no frame ever shows the wrong page. On
+  a closed menu it opens (firing `on_open`); on an open menu it navigates, and any open overlay is
+  closed first. An unknown or `NULL` id falls back to the first page and is reported through
+  `on_log`. Focus lands on the target page's first visible row.
+- `open_confirm_modal` raises the same confirmation surface the schema uses for a row, for a verb
+  the host owns and no row describes. The `destructive` flag starts the cursor on Cancel; Cancel
+  reports nothing, Confirm reports the host's `action_id` through `on_action`. The strings are
+  copied, and it survives `set_page` because it belongs to no page. Closing or reopening the menu
+  drops it, so a stale id can never fire into a fresh menu.
+- `set_item_hidden` is the imperative counterpart of `visible_if_id`: a session reason ("no
+  controller connected") rather than a value condition, so the two compose and either can hide a
+  row. A hidden row keeps its value, leaves the focus order and registers no hit zone; hiding the
+  focused row clamps focus to the nearest visible one, and an option list or confirmation built
+  from that row is closed instead of left pointing at nothing. The flags survive `set_page` on
+  another page and start clear on a page that was replaced, which is the honest reading of "new
+  content".
+- `reset_all_defaults` is not a user edit: it reports nothing through `on_change` and leaves the
+  restart baseline alone, so `needs_restart` still answers honestly afterwards. It returns how
+  many items actually changed, and skips read-only items, a `ROW` that holds no value and action
+  bars.
 
 ## 8. Gamepad truth table
 

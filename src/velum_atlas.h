@@ -58,6 +58,15 @@ typedef struct velum_atlas_t {
  * measurement falls back to velum_text_estimate. */
 int  velum_atlas_init(velum_atlas_t *a, const char *locale, const char *font_path,
                       velum_atlas_upload_fn upload, void *upload_user);
+
+/* Reopen the rasterizer for a new locale/font_path and drop every cached glyph.
+ *
+ * A runtime locale change has to invalidate the cache, not just swap the face: a Han codepoint
+ * already rasterized from the Simplified face carries the Simplified glyph, and the cache key is
+ * (codepoint, size, style) with no room for the locale. Clearing is cheap because the glyphs are
+ * re-rasterized on demand by the next frame's warm pass. The atlas texture is left alone: stale
+ * rows simply stop being referenced. */
+void velum_atlas_set_locale(velum_atlas_t *a, const char *locale, const char *font_path);
 void velum_atlas_destroy(velum_atlas_t *a);
 
 /* The face family one text tier draws in: 0 sans, 1 serif, 2 serif bold, 3 mono, 4 mono bold.

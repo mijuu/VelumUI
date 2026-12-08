@@ -61,6 +61,12 @@ void velum_log(const velum_context_t *c, velum_log_level_t level, const char *fm
  * ------------------------------------------------------------------------------------------- */
 
 int32_t velum_item_visible(const velum_context_t *c, const velum_item_t *it) {
+    /* A host-hidden row is invisible to layout, to focus and to hit testing, exactly as
+     * `visible_if_id` would make it. Hiding is a session state, so it is kept beside the items
+     * rather than in them. */
+    if (c && c->item_hidden && c->items && it >= c->items &&
+        it < c->items + c->item_total && c->item_hidden[it - c->items])
+        return 0;
     if (!it->visible_if_id) return 1;
     for (uint32_t i = 0; i < c->item_total; ++i)
         if (strcmp(c->items[i].id, it->visible_if_id) == 0)
@@ -533,11 +539,12 @@ int32_t velum_row_select_form(const velum_context_t *c, const velum_item_t *it) 
  * Lifecycle
  * ------------------------------------------------------------------------------------------- */
 
-void velum_open(velum_context_t *c, int64_t now_ns) {
-    if (!c) return;
-    if (c->state == VELUM_STATE_OPEN || c->state == VELUM_STATE_OPENING) return;
+/* One open path, whether the menu opened on page 0 or on a page the host named. `start_page`
+ * must already be a valid index: the caller resolves an id to one. */
+static void open_internal(velum_context_t *c, int32_t start_page, int64_t now_ns) {
+    if (start_page < 0 || (uint32_t)start_page >= c->page_count) start_page = 0;
     c->state = VELUM_STATE_OPENING;
-    c->page = 0;
+    c->page = start_page;
     c->item = 0;
     c->overlay = VELUM_OVERLAY_NONE;
     c->scroll_target = 0.0f;
@@ -559,7 +566,12 @@ void velum_open(velum_context_t *c, int64_t now_ns) {
     c->overlay_action_idx = -1;
     c->overlay_closing_action_idx = -1;
     c->overlay_closing_rail = 0;
+    c->overlay_closing_host_confirm = 0;
     c->rail_confirm = 0;
+    c->host_confirm = 0;
+    /* A host confirmation belongs to the session that raised it; nothing of it survives a new
+     * open, so a stale action id can never fire into a fresh menu. */
+    velum_host_confirm_free(c);
     c->rail_focus = 0;
     velum_spring_snap(&c->rail_anim, 0.0f);
     c->info.from_row = 0;
@@ -584,6 +596,58 @@ void velum_open(velum_context_t *c, int64_t now_ns) {
     memset(&c->padtest.live, 0, sizeof c->padtest.live);
     c->padtest.live.struct_size = (uint32_t)sizeof c->padtest.live;
     velum_press_clear(c);
+
+    /* Last, so a host that pushes a fresh schema or fresh values from inside it lands on a fully
+     * prepared context and its work is not overwritten by the reset above. */
+    if (c->cfg.on_open) c->cfg.on_open(c->cfg.user);
+}
+
+void velum_open(velum_context_t *c, int64_t now_ns) {
+    if (!c) return;
+    if (c->state == VELUM_STATE_OPEN || c->state == VELUM_STATE_OPENING) return;
+    open_internal(c, 0, now_ns);
+}
+
+/* Opens on a page, or navigates an open menu to it. The distinction matters: an open menu is not
+ * opening, so on_open fires only for the transitions a host would call "the player opened the
+ * menu". */
+void velum_open_page(velum_context_t *c, const char *page_id, int64_t now_ns) {
+    if (!c) return;
+    int32_t target = 0;
+    if (page_id && *page_id) {
+        int32_t found = -1;
+        for (uint32_t p = 0; p < c->page_count; ++p) {
+            if (c->pages[p].id && strcmp(c->pages[p].id, page_id) == 0) {
+                found = (int32_t)p;
+                break;
+            }
+        }
+        if (found < 0) {
+            velum_log(c, VELUM_LOG_WARN, "open_page: unknown page id '%s'", page_id);
+        } else {
+            target = found;
+        }
+    }
+
+    if (c->state != VELUM_STATE_OPEN && c->state != VELUM_STATE_OPENING) {
+        open_internal(c, target, now_ns);
+        return;
+    }
+    if (c->page == target && c->overlay == VELUM_OVERLAY_NONE && !c->rail_focus) return;
+    if (c->overlay != VELUM_OVERLAY_NONE) velum_overlay_close(c);
+
+    c->page = target;
+    c->item = 0;
+    c->rail_focus = 0;
+    velum_spring_set(&c->rail_anim, 0.0f);
+    velum_clamp_focus(c);
+    c->scroll_target = 0.0f;
+    velum_spring_snap(&c->scroll, 0.0f);
+    velum_spring_set(&c->tab_anim, (float)c->page);
+    c->focus_valid = 0;
+    velum_sync_focus_spring(c, 1);
+    velum_row_ticker_reset(c);
+    c->chrome_dirty = 1;
 }
 
 void velum_request_close(velum_context_t *c, int64_t now_ns) {
@@ -595,7 +659,12 @@ void velum_request_close(velum_context_t *c, int64_t now_ns) {
     c->overlay_action_idx = -1;
     c->overlay_closing_action_idx = -1;
     c->overlay_closing_rail = 0;
+    c->overlay_closing_host_confirm = 0;
     c->rail_confirm = 0;
+    c->host_confirm = 0;
+    /* A host confirmation belongs to the session that raised it; nothing of it survives a new
+     * open, so a stale action id can never fire into a fresh menu. */
+    velum_host_confirm_free(c);
     c->rail_focus = 0;
     velum_spring_snap(&c->rail_anim, 0.0f);
     c->info.from_row = 0;
@@ -762,9 +831,13 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
         /* The info modal keeps its strings alive for the whole fade, so they are released
          * only here, once nothing can still be drawing them. */
         if (c->overlay_closing == VELUM_OVERLAY_INFO) velum_info_free(c);
+        if (c->overlay_closing == VELUM_OVERLAY_CONFIRM && !c->host_confirm)
+            velum_host_confirm_free(c);
         c->overlay_closing = VELUM_OVERLAY_NONE;
         c->overlay_closing_item = -1;
         c->overlay_closing_action_idx = -1;
+        c->overlay_closing_rail = 0;
+        c->overlay_closing_host_confirm = 0;
     }
 
     /* Toast: it enters on its spring, lives for the caller's duration, then leaves on the same
@@ -1000,6 +1073,7 @@ static void ctx_destroy(velum_context_t *c) {
     free(c->title);
     free(c->subtitle);
     free(c->rail_id); free(c->rail_label); free(c->rail_confirm_title); free(c->rail_confirm_body);
+    velum_host_confirm_free(c);
     free(c->font_path);
     free(c->locale);
     velum_strings_free(&c->owned_strings);
@@ -1020,6 +1094,94 @@ static void ctx_destroy(velum_context_t *c) {
 void velum_set_on_change(velum_context_t *c, velum_change_fn fn) {
     if (!c) return;
     c->on_change = fn;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Runtime symmetry: the config fields, settable on a live context
+ *
+ * Each one changes only what the field controls and leaves the page, focus, values and restart
+ * baseline alone, so a host can offer "layout: drawer / card" or a language picker without
+ * rebuilding the schema or losing where the player was.
+ * ------------------------------------------------------------------------------------------- */
+
+void velum_set_layout_preset(velum_context_t *c, velum_layout_preset_t preset) {
+    if (!c) return;
+    if (preset != VELUM_LAYOUT_DRAWER_LEFT && preset != VELUM_LAYOUT_CARD_CENTER)
+        preset = VELUM_LAYOUT_DRAWER_LEFT;
+    if (preset == c->layout) return;
+    c->layout = preset;
+    c->cfg.layout_preset = preset;
+    /* The panel rect moves, so the focus pill has no meaningful previous position to glide from. */
+    c->focus_valid = 0;
+    c->chrome_dirty = 1;
+}
+
+void velum_set_user_scale(velum_context_t *c, float user_scale) {
+    if (!c) return;
+    float s = (isfinite(user_scale) && user_scale > 0.0f) ? user_scale : 0.0f;
+    if (fabsf(s - c->cfg.user_scale) < 1e-6f) return;
+    c->cfg.user_scale = s;
+    /* Every row's geometry changed scale: the pill is recomputed on the next layout. */
+    c->focus_valid = 0;
+    c->chrome_dirty = 1;
+}
+
+void velum_set_locale(velum_context_t *c, const char *locale) {
+    if (!c) return;
+    const char *next = (locale && *locale) ? locale : NULL;
+    if (!next && !c->locale) return;
+    if (next && c->locale && strcmp(next, c->locale) == 0) return;
+
+    /* Copied first: the backend reload happens below and must not leave the context pointing at
+     * a string the host frees on return. */
+    char *copy = next ? velum_dup_str(next) : NULL;
+    if (next && !copy) return;
+    free(c->locale);
+    c->locale = copy;
+    c->cfg.locale = c->locale;
+    /* One string, two consumers: the chrome words and the glyph cascade. */
+    c->lang = velum_parse_lang(c->locale);
+    if (c->be.set_locale) c->be.set_locale(c->be.impl, c->locale, c->font_path);
+    /* Every advance changed with the face, and the pill moved with the words. */
+    c->focus_valid = 0;
+    c->chrome_dirty = 1;
+}
+
+/* ---------------------------------------------------------------------------------------------
+ * Values as a set
+ * ------------------------------------------------------------------------------------------- */
+
+uint32_t velum_reset_all_defaults(velum_context_t *c) {
+    if (!c) return 0;
+    uint32_t changed = 0;
+    for (uint32_t i = 0; i < c->item_total; ++i) {
+        velum_item_t *it = &c->items[i];
+        if (it->is_static || !it->has_default) continue;
+        if (memcmp(&it->value, &it->default_value, sizeof(velum_value_t)) == 0) continue;
+        it->value = it->default_value;
+        velum_sync_item_spring(c, it, 0);
+        ++changed;
+    }
+    if (changed) {
+        velum_clamp_focus(c);
+        velum_row_ticker_reset(c);
+        c->chrome_dirty = 1;
+    }
+    /* Deliberately silent: this is the host's call, not a user edit, so on_change stays quiet and
+     * the restart baseline is untouched -- needs_restart still answers honestly afterwards. */
+    return changed;
+}
+
+void velum_for_each_value(velum_context_t *c, velum_visit_value_fn visit, void *user) {
+    if (!c || !visit) return;
+    for (uint32_t i = 0; i < c->item_total; ++i) {
+        const velum_item_t *it = &c->items[i];
+        /* Only what a value round-trip can restore: a ROW carries a value it never uses, an
+         * ACTION_BAR's value is the cursor inside the strip, and a static item has none. */
+        if (it->is_static || !it->id || !*it->id) continue;
+        if (it->kind == VELUM_ITEM_ROW || it->kind == VELUM_ITEM_ACTION_BAR) continue;
+        visit(user, it->id, it->kind, &it->value);
+    }
 }
 
 /* ---------------------------------------------------------------------------------------------
@@ -1159,7 +1321,15 @@ static const velum_api_t g_api = {
     velum_open_info_modal,
     velum_post_toast_ex,
     velum_set_toast_anchor,
-    velum_set_rail_action
+    velum_set_rail_action,
+    velum_set_layout_preset,
+    velum_set_user_scale,
+    velum_set_locale,
+    velum_open_page,
+    velum_open_host_confirm,
+    velum_set_item_hidden,
+    velum_reset_all_defaults,
+    velum_for_each_value
 };
 
 VELUM_EXPORT const velum_api_t *velum_get_api(uint32_t version) {

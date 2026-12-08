@@ -129,7 +129,8 @@ On Linux the default target builds the two libraries and nothing else: the previ
 snapshot sets are an Objective-C host. FreeType is found through `pkg-config` when present, and
 `make VELUM_NO_FREETYPE=1` builds the FreeType-free variant. Nothing on either platform links
 `libvulkan`. `tools/package_release.py` stages the headers, libraries, `.pc` file and docs into a
-consumer SDK tree (optionally archived); `--dry-run` shows what it would copy.
+consumer SDK tree (optionally archived); `--dry-run` shows what it would copy, and on macOS it
+refuses a dylib whose install names point at a host-local path.
 
 The interactive previewer reads real controllers through `GameController.framework` (Xbox,
 DualSense/DualShock, Switch Pro and other extended-gamepad profiles). Face buttons, shoulders,
@@ -218,4 +219,6 @@ change must satisfy.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](LICENSE). A build that links FreeType (Android, Windows, Linux with
+`pkg-config`) also carries the FreeType License; the credit line and full FTL text are in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

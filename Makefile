@@ -197,6 +197,9 @@ snapshot-vk: $(PREVIEW) preview/shots.txt
 # The Android text path on a Mac: a second libvelum.dylib whose only difference is the FreeType
 # rasterizer, plus a previewer binary that lives beside it so @loader_path picks it up. This is
 # what proves the FreeType branch draws the same glyphs at the same baseline as CoreText.
+#
+# NOTE: $@ links Homebrew's libfreetype with a host-absolute rpath, so it loads only here. It is a
+# parity artifact, never a deliverable: package_release.py refuses it by default.
 $(BUILD)/ft:
 	@mkdir -p $(BUILD)/ft
 

@@ -563,9 +563,18 @@ Two steps make the library easy to hand to someone else:
 - `make pkgconfig` writes `build/velum.pc`, so `pkg-config --cflags --libs velum` works once the
   tree is installed. Override `PREFIX` (default `/usr/local`) and `VERSION` (default `0.1.0`).
 - `tools/package_release.py` stages a consumer SDK tree — `include/`, `lib/` with the built
-  libraries and `lib/pkgconfig/velum.pc`, `docs/`, `LICENSE` — and optionally archives it
-  (`--archive tar.gz|zip|none`). `--dry-run` reports what it would stage; a platform whose primary
-  library is missing is refused rather than shipped half-empty.
+  libraries and `lib/pkgconfig/velum.pc`, `docs/`, `LICENSE` and `THIRD_PARTY_NOTICES.md` — and
+  optionally archives it (`--archive tar.gz|zip|none`). `--dry-run` reports what it would stage; a
+  platform whose primary library is missing is refused rather than shipped half-empty.
+
+  `THIRD_PARTY_NOTICES.md` carries the FreeType credit an Android or Windows SDK owes, because
+  those builds link FreeType statically; a macOS SDK uses the CoreText path and needs no such
+  notice, but the file ships anyway so the tree is the same everywhere.
+
+  On macOS the packager also inspects every dylib's install names (`otool -L`) and refuses one
+  that points at an absolute host path — a Homebrew or `/usr/local` prefix, typically. That is the
+  `build/ft/libvelum.dylib` parity artifact, which loads only on the machine that built it; ship
+  `build/libvelum.dylib` (CoreText) instead, or pass `--allow-host-deps` for a local test tree.
 
 Vulkan on any platform: the library includes no Vulkan headers and links no loader. It resolves
 every entry point from the two function pointers you pass. That is what keeps AdrenoTools, Turnip

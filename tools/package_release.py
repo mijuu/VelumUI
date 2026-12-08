@@ -9,11 +9,17 @@ a tarball of this repository: it is the four things a host actually needs.
     lib/                       the built library for one platform
     lib/pkgconfig/velum.pc     so `pkg-config --cflags --libs velum` works
     docs/                      INTEGRATION.md and DESIGN_SPEC.md
+    extras/velum.hpp           optional C++17 wrapper, never part of the library
+    LICENSE, THIRD_PARTY_NOTICES.md
 
 Nothing is compiled here. Run `make` (or tools/build_android.py /
 tools/build_windows.py) first, then point this at the build directory it
 produced. A missing library is an error unless --dry-run is given, because a
 release without a library is a patch set pretending to be a release.
+
+On macOS every dylib's install names are checked, and one that points outside the
+OS (a Homebrew or /usr/local prefix) is refused: it would load only on the machine
+that built it. `--allow-host-deps` downgrades that to a warning for local testing.
 
 Usage:
     tools/package_release.py
@@ -27,6 +33,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import subprocess
 import sys
 import tarfile
 import zipfile
@@ -56,8 +63,21 @@ HEADERS = ("include/velum.h", "include/velum_helpers.h")
 EXTRAS = (("extras/velum.hpp", "extras"),)
 # Documentation that explains how to adopt the library, staged beside the headers.
 DOCS = ("docs/INTEGRATION.md", "docs/DESIGN_SPEC.md", "README.md")
-# Provenance, staged at the root of the tree where a licence is normally looked for.
-LONE_FILES = ("LICENSE",)
+# Provenance, staged at the root of the tree where a licence is normally looked for. The notices
+# file carries the FreeType FTL credit, which the Android and Windows builds owe because they link
+# FreeType statically; shipping LICENSE alone silently under-licenses those two SDKs.
+LONE_FILES = ("LICENSE", "THIRD_PARTY_NOTICES.md")
+
+# A dylib may only depend on the OS or on something that travels with it. An absolute path into a
+# developer's Homebrew prefix is the failure mode this guards: it builds and runs on the machine
+# that made it, then fails to load anywhere else.
+DYLIB_ALLOWED_DEP_PREFIXES = (
+    "/System/Library/",
+    "/usr/lib/",
+    "@rpath/",
+    "@loader_path/",
+    "@executable_path/",
+)
 
 
 def host_platform() -> str:
@@ -97,6 +117,41 @@ def find_libs(build_dir: str, platform: str) -> list[str]:
         if os.path.isfile(path):
             found.append(path)
     return found
+
+
+def dylib_deps(path: str) -> list[str]:
+    """The install names `path` records, via `otool -L`, or [] if otool is unavailable.
+
+    Every line after the header is an install name — first the dylib's own `LC_ID_DYLIB` name,
+    then one per linked `LC_LOAD_DYLIB`. Both are subject to the same rule: a distribution
+    library must not name an absolute path outside the OS, because a consumer does not have it.
+    """
+    otool = shutil.which("otool")
+    if not otool:
+        return []
+    try:
+        out = subprocess.run([otool, "-L", path], capture_output=True, text=True,
+                             check=True).stdout
+    except (OSError, subprocess.CalledProcessError):
+        return []
+    deps = []
+    for line in out.splitlines()[1:]:          # line 0 is the "<path>:" header
+        name = line.strip().split(" (")[0]
+        if name:
+            deps.append(name)
+    return deps
+
+
+def check_macos_dylib_deps(path: str) -> list[str]:
+    """Install names in `path` that are neither the OS nor relative to the SDK tree.
+
+    A dynamic library that points at an absolute path outside the OS — typically a Homebrew or
+    /usr/local prefix on the machine that built it — cannot load on a consumer's machine, so it
+    must be refused rather than shipped. Returns the offending install names; the caller decides
+    whether that is fatal (it is, unless --allow-host-deps was passed).
+    """
+    return [dep for dep in dylib_deps(path)
+            if not dep.startswith(DYLIB_ALLOWED_DEP_PREFIXES)]
 
 
 def stage(args: argparse.Namespace) -> str:
@@ -171,17 +226,26 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--version", default="0.1.0", help="version string (default: 0.1.0)")
     ap.add_argument("--archive", default="tar.gz", choices=("tar.gz", "zip", "none"),
                     help="also produce an archive (default: tar.gz)")
+    ap.add_argument("--allow-host-deps", action="store_true",
+                    help="package a macOS dylib that links a host-local path (dev only)")
     ap.add_argument("--dry-run", action="store_true",
                     help="report what would be staged, and stage nothing")
     args = ap.parse_args(argv)
 
     libs = find_libs(args.build_dir, args.platform)
+    dylibs = [p for p in libs if p.endswith(".dylib")]
+    bad_deps = {p: check_macos_dylib_deps(p) for p in dylibs} if args.platform == "macos" else {}
+    bad_deps = {p: d for p, d in bad_deps.items() if d}
+
     if args.dry_run:
         print(f"platform: {args.platform}")
         print(f"headers:  {', '.join(HEADERS)}")
         print(f"extras:   {', '.join(rel for rel, _ in EXTRAS if os.path.isfile(rel)) or '(none)'}")
+        print(f"notices:  {', '.join(f for f in LONE_FILES if os.path.isfile(f)) or '(none)'}")
         print(f"libs:     {', '.join(libs) if libs else '(none found)'}")
         print(f"docs:     {', '.join(d for d in DOCS if os.path.isfile(d))}")
+        for path, deps in bad_deps.items():
+            print(f"host deps: {path} links {', '.join(deps)}")
         print(f"would stage into {os.path.join(args.out, f'velum-{args.version}-{args.platform}')}")
         return 0
 
@@ -197,6 +261,21 @@ def main(argv: list[str]) -> int:
     if not any(os.path.basename(p) == primary for p in libs):
         print(f"error: {args.build_dir} has no {primary}, so this is not a {args.platform} "
               f"build", file=sys.stderr)
+        return 1
+
+    # A dylib that names a path outside the OS cannot load on the consumer's machine, so refuse it
+    # rather than hand out an SDK that only works on the machine that built it. The local FreeType
+    # parity build (build/ft/) is exactly this case: it is for comparison, never for distribution.
+    if bad_deps and not args.allow_host_deps:
+        for path, deps in bad_deps.items():
+            print(f"error: {path} links host-local dependencies:", file=sys.stderr)
+            for dep in deps:
+                print(f"         {dep}", file=sys.stderr)
+        print("       this library only loads on the machine that built it. Package the CoreText",
+              file=sys.stderr)
+        print("       build (build/libvelum.dylib) instead, or pass --allow-host-deps for a",
+              file=sys.stderr)
+        print("       local test tree.", file=sys.stderr)
         return 1
 
     os.makedirs(args.out, exist_ok=True)

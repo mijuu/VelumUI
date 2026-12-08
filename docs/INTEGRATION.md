@@ -535,8 +535,24 @@ still lay out correctly with a deterministic width estimator; they just cannot d
 | Platform | Build | Notes |
 |---|---|---|
 | macOS | `make`, `make snapshot-vk` | Metal backend, CoreText atlas; the same scenarios through MoltenVK |
+| Linux | `make`, `make VELUM_NO_FREETYPE=1` | `libvelum.so` + `libvelum.a`, Vulkan only, FreeType through `pkg-config` when present |
 | Android | `tools/build_android.py` | arm64 `.so`, Vulkan only, FreeType text, no `libvulkan` linkage |
 | Windows | `tools/build_windows.py` | x64 DLL, Vulkan only, FreeType optional; not yet verified on Windows |
+
+On Linux, `make` produces both libraries and nothing else: the previewer and the snapshot sets are
+an Objective-C host, so those targets print a note instead of failing obscurely. FreeType is picked
+up automatically through `pkg-config --cflags/--libs freetype2`; `make VELUM_NO_FREETYPE=1` builds
+the FreeType-free variant, which still lays out and passes every test but draws no glyphs. The
+shared library links `-lpthread -lm` and never `-lvulkan`.
+
+Two steps make the library easy to hand to someone else:
+
+- `make pkgconfig` writes `build/velum.pc`, so `pkg-config --cflags --libs velum` works once the
+  tree is installed. Override `PREFIX` (default `/usr/local`) and `VERSION` (default `0.1.0`).
+- `tools/package_release.py` stages a consumer SDK tree — `include/`, `lib/` with the built
+  libraries and `lib/pkgconfig/velum.pc`, `docs/`, `LICENSE` — and optionally archives it
+  (`--archive tar.gz|zip|none`). `--dry-run` reports what it would stage; a platform whose primary
+  library is missing is refused rather than shipped half-empty.
 
 Vulkan on any platform: the library includes no Vulkan headers and links no loader. It resolves
 every entry point from the two function pointers you pass. That is what keeps AdrenoTools, Turnip

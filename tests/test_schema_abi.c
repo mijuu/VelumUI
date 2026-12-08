@@ -794,8 +794,18 @@ static void test_vk_attach_guards(void) {
     }
 }
 
+/* The built artifact's name differs by platform; both tests below load the real library, so
+ * they share one spelling of it. */
+#if defined(__APPLE__)
+#define VELUM_TEST_SHLIB "build/libvelum.dylib"
+#elif defined(_WIN32)
+#define VELUM_TEST_SHLIB "build/velum.dll"
+#else
+#define VELUM_TEST_SHLIB "build/libvelum.so"
+#endif
+
 static void test_dlopen(void) {
-    void *h = dlopen("build/libvelum.dylib", RTLD_NOW | RTLD_LOCAL);
+    void *h = dlopen(VELUM_TEST_SHLIB, RTLD_NOW | RTLD_LOCAL);
     if (!h) {
         fprintf(stderr, "note: dlopen check skipped (%s)\n", dlerror());
         return;
@@ -1650,11 +1660,7 @@ static void test_helpers_loader(void) {
     velum_library_t lib;
     memset(&lib, 0xA5, sizeof lib);
 
-#if defined(__APPLE__)
-    const char *lib_path = "build/libvelum.dylib";
-#else
-    const char *lib_path = "build/libvelum.so";
-#endif
+const char *lib_path = VELUM_TEST_SHLIB;
 
     int ok = velum_load_library(lib_path, &lib);
     if (!ok) {

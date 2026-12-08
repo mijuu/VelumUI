@@ -116,7 +116,7 @@ float velum_row_h_dp(const velum_theme_t *t, const velum_item_t *it) {
 
 float velum_item_h_dp(velum_context_t *c, const velum_item_t *it, float col_w_px, float s) {
     const velum_theme_t *t = &c->theme;
-    if (it->focusable) return velum_row_h_dp(t, it);
+    if (!it->is_static) return velum_row_h_dp(t, it);
     /* A heading and the metadata summary are both one fixed band. */
     if (it->static_style == VELUM_STATIC_SECTION ||
         it->static_style == VELUM_STATIC_SUMMARY)
@@ -152,7 +152,7 @@ int32_t velum_focus_rect_dp(const velum_context_t *c, float *y_dp, float *h_dp) 
         const velum_item_t *it = &c->items[first + i];
         if (!velum_item_visible(c, it)) continue;
         float rh = velum_item_h_dp((velum_context_t *)c, it, col_w, s);
-        if (it->focusable) {
+        if (!it->is_static) {
             if (k == c->item) {
                 if (y_dp) *y_dp = y;
                 if (h_dp) *h_dp = rh;
@@ -201,7 +201,7 @@ static int32_t plan_rows(velum_context_t *c, const velum_layout_t *L, const velu
         if (!velum_item_visible(c, it)) continue;
         float rh = velum_item_h_dp(c, it, L->content_w, s) * s;
 
-        if (it->focusable) {
+        if (!it->is_static) {
             if (vis == c->item) {
                 *focus_y = y;
                 *focus_h = rh;
@@ -710,7 +710,7 @@ static void draw_rows(velum_context_t *c, const velum_layout_t *L, const velum_t
         float rh = p->h;
         if (y + rh < L->content_y - rh || y > L->content_y + L->content_h + rh) continue;
 
-        if (!it->focusable) draw_static_row(c, L, t, it, y, rh);
+        if (it->is_static) draw_static_row(c, L, t, it, y, rh);
         else if (it->kind == VELUM_ITEM_ACTION_BAR) draw_action_bar_row(c, L, t, p, y, rh);
         else draw_focusable_row(c, L, t, p, y, rh);
     }

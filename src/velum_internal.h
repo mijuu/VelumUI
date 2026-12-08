@@ -102,9 +102,18 @@ int64_t velum_now_ns(void);
  * ------------------------------------------------------------------------------------------- */
 
 void velum_copy_struct(void *dst, size_t dst_size, const void *src, uint32_t src_size);
-/* Copies each string field the source actually declares; unprovided fields stay NULL, so
- * velum_str falls back per field instead of dropping the host's whole chrome. */
-void velum_copy_strings(velum_strings_t *dst, const velum_strings_t *src, size_t max_bytes);
+/* Deep-copies each chrome string field the source declares; a NULL or unprovided field stays
+ * NULL, so velum_str falls back per field instead of dropping the host's whole chrome. The
+ * destination owns every string it receives: the host may release its own copy on return. */
+void velum_strings_dup(velum_strings_t *dst, const velum_strings_t *src);
+/* Releases every owned chrome string and zeroes the descriptor. Safe on an empty struct. */
+void velum_strings_free(velum_strings_t *s);
+
+/* The element stride of a host-supplied array: the first element's declared struct_size when it
+ * is at least sizeof(uint32_t), and `elem_size` otherwise. A host compiled against an older,
+ * shorter descriptor is therefore indexed correctly instead of mis-aligned from element 1 on, and
+ * one compiled against a newer, longer descriptor is too (only its declared prefix is copied). */
+size_t velum_elem_stride(const void *base, size_t elem_size);
 
 /* ---------------------------------------------------------------------------------------------
  * Localized chrome
@@ -386,6 +395,10 @@ struct velum_context_t {
     int32_t chrome_dirty;               /* at least one frame is needed after a chrome swap */
     velum_change_fn on_change;          /* user-driven value changes; NULL = not reported */
     char *font_path;                    /* owned copy of cfg.font_path, or NULL */
+    /* The chrome the host handed over, deep-copied: cfg.strings is never retained, so a host may
+     * free its own struct (and every string in it) as soon as the call returns. */
+    velum_strings_t owned_strings;
+    char *locale;                       /* owned copy of cfg.locale, or NULL */
 
     velum_item_t *items;        /* owned flat copy of every page's items */
     velum_page_t *pages;        /* owned; items[i].items points into `items` */

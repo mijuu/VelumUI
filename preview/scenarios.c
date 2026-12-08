@@ -97,7 +97,7 @@ static velum_item_t *add_item(int page, const char *id, str2 label, velum_item_k
     it->id = id;
     it->label = velum_scenario_str(label);
     it->kind = kind;
-    it->focusable = 1;
+    it->is_static = 0;
     return it;
 }
 
@@ -112,7 +112,7 @@ static velum_item_t *add_static(velum_item_t *arr, int *n, const char *id,
     it->label = label;
     it->subtitle = subtitle;
     it->kind = VELUM_ITEM_ROW;
-    it->focusable = 0;
+    it->is_static = 1;
     it->static_style = style;
     return it;
 }
@@ -125,7 +125,7 @@ static velum_item_t *add_focusable(velum_item_t *arr, int *n, const char *id,
     it->id = id;
     it->label = label;
     it->kind = kind;
-    it->focusable = 1;
+    it->is_static = 0;
     return it;
 }
 
@@ -145,7 +145,7 @@ static velum_item_t *add_focusable(velum_item_t *arr, int *n, const char *id,
 int velum_scenario_cheats_active(void) {
     int n = 0;
     for (int i = 0; i < velum_scenario_cheat_count; ++i)
-        if (velum_scenario_cheat_items[i].focusable && velum_scenario_cheat_items[i].kind == VELUM_ITEM_SWITCH &&
+        if (velum_scenario_cheat_items[i].is_static == 0 && velum_scenario_cheat_items[i].kind == VELUM_ITEM_SWITCH &&
             velum_scenario_cheat_items[i].value.i)
             ++n;
     return n;
@@ -160,7 +160,7 @@ static velum_item_t *add_action_bar(velum_item_t *arr, int *n, const char *id,
     it->struct_size = (uint32_t)sizeof *it;
     it->id = id;
     it->kind = VELUM_ITEM_ACTION_BAR;
-    it->focusable = 1;
+    it->is_static = 0;
     it->actions = btns;
     it->action_count = count;
     return it;
@@ -433,7 +433,7 @@ void velum_scenario_build(void) {
         it->id = "cheat";
         it->label = velum_scenario_str(S("Active Cheat", "当前金手指"));
         it->kind = VELUM_ITEM_PAGED_LIST;
-        it->focusable = 1;
+        it->is_static = 0;
         it->options = k_cheats; it->option_count = 5; it->value.i = 0;
         it->page_size = 3;
         g_pages[3].items = g_items[3];

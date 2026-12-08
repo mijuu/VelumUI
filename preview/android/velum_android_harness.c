@@ -77,7 +77,6 @@ static int setup(int w, int h) {
     cfg.on_closed = on_closed;
     cfg.locale = "zh-Hans";
     cfg.user_scale = 0.0f;
-    VELUM_INIT_STRUCT(&cfg.strings);
     aw_host_fill_config(g_vk, &cfg);
 
     g_api = velum_get_api(VELUM_API_VERSION);

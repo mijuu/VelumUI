@@ -41,6 +41,14 @@ unless the library itself defines `VELUM_BUILD`.
 `velum_get_api` returns `NULL` for an unknown version. Treat that as "this library build is too
 old for this host" rather than guessing at the table.
 
+A table can also be *older than your header*: an entry point you compile against may be absent from
+a library built before it. `VELUM_API_HAS` answers that from the table's own `struct_size`, so a
+deliberately forward-compatible host can probe before calling:
+
+```c
+if (!VELUM_API_HAS(g_api, set_rail_action)) { /* use the older path, or disable the feature */ }
+```
+
 ## 2. Create the context
 
 Every descriptor starts with `VELUM_INIT_STRUCT`, which fills `struct_size` and zeroes the rest.
@@ -58,6 +66,7 @@ cfg.user_scale    = 1.0f;               /* multiplies the theme's dp scale */
 cfg.on_action     = on_action;
 cfg.on_sfx        = on_sfx;
 cfg.on_closed     = on_closed;
+cfg.on_change     = on_change;          /* optional: user-driven value changes */
 cfg.user          = app;
 
 cfg.be.vk.instance            = instance;
@@ -86,15 +95,19 @@ cfg.be.mtl.device = (__bridge void *)device;   /* id<MTLDevice> */
 | `layout_preset` | `VELUM_LAYOUT_DRAWER_LEFT` or `VELUM_LAYOUT_CARD_CENTER` |
 | `theme_preset` | One of the six built-ins, or `VELUM_THEME_CUSTOM` + `custom_theme` |
 | `user_scale` | Multiplies the theme's dp scale; `0` = 1.0 |
-| `locale` | BCP 47 hint for glyph fallback, e.g. `"ja"`, `"zh-Hans"` |
-| `strings` | Localized chrome; see §7 |
-| `on_action` / `on_sfx` / `on_closed` | Callbacks, with `user` passed back |
+| `locale` | BCP 47 hint for glyph fallback and the built-in chrome, e.g. `"ja"`, `"zh-Hans"`; copied |
+| `strings` | Pointer to localized chrome, or `NULL` for the built-in defaults; see §7 |
+| `on_action` / `on_sfx` / `on_closed` / `on_change` | Callbacks, with `user` passed back |
 | `be.mtl.*` / `be.vk.*` | Backend handles; see the two snippets above |
 | `font_path` | Optional first face of the glyph chain; copied |
 
-The custom theme is copied, and so is `font_path`. String pointers in `cfg.strings` are **not**
-copied — keep them alive until you replace them or destroy the context. Put them in static or
-long-lived storage rather than a temporary buffer.
+The custom theme is copied, and so is `font_path`, `locale` and every string in `*cfg.strings`.
+The context owns all of them, so the descriptor and the strings it points at may be freed or
+reused the moment `create` returns — put nothing in a temporary buffer that dies first.
+
+`strings` is a pointer rather than an embedded struct on purpose: `velum_strings_t` can grow
+without shifting the callbacks below it in `velum_config_t`, so a host built against an older
+header keeps working with a newer library.
 
 For tests and headless hosts, `VELUM_BACKEND_NULL` needs no GPU at all: layout, focus, hit testing
 and values still run, text is measured with the deterministic estimator, and nothing is drawn.
@@ -157,6 +170,11 @@ arrays above may live on the stack or be freed as soon as `set_schema` returns. 
 schema is also how a host changes language; changed values of items that carry a default are
 matched by id and carried over.
 
+Arrays are indexed by each element's own `struct_size`, not by the size this library was built
+with. A host compiled against an older header can therefore append nothing and still be read at
+the right stride, and one compiled against a newer header may declare a longer element safely:
+only the bytes it actually declares are ever read.
+
 Useful item fields:
 
 | Field | Effect |
@@ -166,7 +184,7 @@ Useful item fields:
 | `apply_mode` | `RESTART_REQUIRED` marks the row and feeds `needs_restart()` |
 | `has_default` + `default_value` | Gives `X` a reset target and the UI a modified marker |
 | `disabled` | Dims the row and skips it in focus and hit testing |
-| `focusable = 0` + `static_style` | Section heading, note, warning note or summary line |
+| `is_static = 1` + `static_style` | Section heading, note, warning note or summary line |
 | `visible_if_id` + `visible_if_int` | Declarative dependency on another item's integer value |
 | `detail_text` | Read-only explanation, opened with `Y` or the detail cue |
 | `confirm_title` / `confirm_body` | Confirmation before a `ROW` action or an action button fires |
@@ -174,6 +192,10 @@ Useful item fields:
 
 A hidden item can never strand focus, and a segmented control that does not fit becomes the
 list-backed stepper automatically. Both are library behavior; do not duplicate them in the host.
+
+A zero-initialized descriptor is an ordinary, usable control: focusability is the default and
+`is_static` marks the exception. Set `is_static = 1` on a heading or a note, and give it a
+`static_style`; it is then drawn but never focused, never a hit target and never editable.
 
 ## 4. Drive the frame loop
 
@@ -356,14 +378,15 @@ Dynamic updates are all optional:
 | `set_gamepad_type` / `set_gamepad_name` | Hint labels / device name for the test surface |
 
 The info modal and the rail action copy the strings they need, and `set_gamepad_name` copies the
-device name, so temporaries are fine there. Chrome set through `set_strings` is still borrowed.
+device name, so temporaries are fine there. Chrome set through `set_strings` is copied too: the
+context owns every string, so a caller's buffer may be freed on return.
 
 ## 7. Chrome, themes and fonts
 
 `velum_strings_t` is the localized chrome. Every field is optional; leave it `NULL` for the
-built-in English default. Passing the struct to `set_strings` copies the struct but keeps **your**
-string pointers, so keep them alive until the next call or destroy. A struct from an older header
-is read field by field: every field you declared is kept, the rest falls back.
+built-in default. The context deep-copies every string it is given, so the struct and its strings
+may be freed or reused as soon as `set_strings` (or `create`) returns. A struct from an older
+header is read field by field: every field you declared is kept, the rest falls back.
 
 ```c
 velum_strings_t strings;
@@ -371,7 +394,7 @@ VELUM_INIT_STRUCT(&strings);
 strings.cancel     = "取消";
 strings.confirm    = "确定";
 strings.hint_back  = "B  返回";
-g_api->set_strings(ui, &strings);   /* keep those pointers alive */
+g_api->set_strings(ui, &strings);   /* copied: `strings` may go out of scope now */
 ```
 
 Fonts: `cfg.font_path` optionally names a `.ttf`/`.otf`/`.ttc` on the device as the first face of
@@ -409,7 +432,8 @@ keep its revision stable while the menu is open.
 6. `dpi` and `safe_insets` are display-correct, and the target is in the orientation you draw.
 7. The pad is submitted as a held-state snapshot; confirm is mapped to `VELUM_BTN_A`; game input
    is swallowed while `is_capturing_input` is true.
-8. Strings passed in `cfg.strings` or `set_strings` are still alive.
+8. Nothing in the schema, `cfg.strings`, `cfg.locale`, `cfg.font_path` or `set_strings` must stay
+alive: the library copies all of it.
 9. On restart-required settings, `needs_restart` is read when the restart prompt is shown.
 10. Present happens after `render`, using the target the library handed back.
 

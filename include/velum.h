@@ -38,6 +38,13 @@ extern "C" {
 /* Fills .struct_size and zeroes the rest. Always the first line after declaring a descriptor. */
 #define VELUM_INIT_STRUCT(p) do { memset((p), 0, sizeof *(p)); (p)->struct_size = (uint32_t)sizeof *(p); } while (0)
 
+/* Capability probe for the function table (defined below). A host that loads an older library
+ * must not call an entry point its own header declares but the loaded table does not have; this
+ * answers that with the table's own struct_size instead of guessing. */
+#define VELUM_API_HAS(api, field) \
+    ((api) != NULL && (api)->struct_size >= \
+     (uint32_t)(offsetof(velum_api_t, field) + sizeof((api)->field)))
+
 /* ---------------------------------------------------------------------------------------------
  * Backends
  * ------------------------------------------------------------------------------------------- */
@@ -221,10 +228,13 @@ typedef enum velum_item_kind_t {
     VELUM_ITEM_ACTION_BAR = 6   /* a horizontal strip of 1-4 action buttons */
 } velum_item_kind_t;
 
-/* How a non-focusable item (`focusable == 0`) is drawn. This is presentation, not behavior: a
- * static item is never focused, never edited and never a hit target. It lets a host group a long
- * dynamic list (imported cheats, mods, patches) with headings and read-only notes while the
- * whole page stays one declarative schema. */
+/* How a static item (`is_static == 1`) is drawn. This is presentation, not behavior: a static
+ * item is never focused, never edited and never a hit target. It lets a host group a long dynamic
+ * list (imported cheats, mods, patches) with headings and read-only notes while the whole page
+ * stays one declarative schema.
+ *
+ * The flag is named for what the item is, not for what it is missing, because a zero-initialized
+ * descriptor must mean "an ordinary, usable control". */
 typedef enum velum_static_style_t {
     VELUM_STATIC_SECTION   = 0,  /* heading + hairline rule; `label` is the heading */
     VELUM_STATIC_NOTE      = 1,  /* read-only tip, `accent` bar on the left; `subtitle` body */
@@ -264,7 +274,10 @@ typedef struct velum_item_t {
     velum_item_kind_t kind;
     velum_apply_mode_t apply_mode;
     int32_t disabled;
-    int32_t focusable;         /* 0 = drawn but skipped by focus (a section header) */
+    /* 0 = an ordinary focusable control (the default, so a zeroed descriptor is usable).
+     * 1 = a read-only presentation item, drawn per `static_style` and skipped by focus and
+     * hit testing. */
+    int32_t is_static;
 
     velum_value_t value;
     velum_value_t default_value;
@@ -288,19 +301,21 @@ typedef struct velum_item_t {
     const char *confirm_body;
     int32_t confirm_destructive;
 
-    /* Presentation when `focusable == 0` (appended: hosts must recompile). Ignored on a focusable
-     * row. A static item draws its label as a heading and, for a note, its subtitle as a wrapped
-     * body; it registers no hit zone, so it can never take focus or a tap. */
+    /* Presentation when `is_static` is 1. Ignored on a focusable row. A static item draws its
+     * label as a heading and, for a note, its subtitle as a wrapped body; it registers no hit
+     * zone, so it can never take focus or a tap. */
     velum_static_style_t static_style;
 
-    /* Optional long read-only explanation for a focusable row (appended: hosts must recompile).
+    /* Optional long read-only explanation for a focusable row.
      * A non-empty string draws an info marker in the row, advertises the detail hint while the
      * row is focused, and opens the read-only info modal on Y or a tap of the marker. */
     const char *detail_text;
 
-    /* VELUM_ITEM_ACTION_BAR buttons (appended: hosts must recompile). The item owns the focus
-     * stop; `value.i` is the selected button index. `label` is optional and not drawn by the
-     * strip (use a static heading or summary above it). Ignored on every other kind. */
+    /* VELUM_ITEM_ACTION_BAR buttons, `action_count` descriptors starting at `actions`, strided
+     * by the first button's own struct_size, so a host may append fields to a button without
+     * upgrading the whole array. The item owns the focus stop; `value.i` is the selected button
+     * index. `label` is optional and not drawn by the strip (use a static heading or summary
+     * above it). Ignored on every other kind. */
     const velum_action_btn_t *actions;
     uint32_t action_count;
 } velum_item_t;
@@ -310,6 +325,9 @@ typedef struct velum_page_t {
     const char *id;
     const char *title;
     const char *glyph;         /* optional short rail glyph or 1-2 character tag */
+    /* `item_count` descriptors starting at `items`. They are `struct_size` bytes apart, derived
+     * from the first one, so a host built against an older, shorter velum_item_t is read with
+     * the right stride instead of being mis-indexed. */
     const velum_item_t *items;
     uint32_t item_count;
 } velum_page_t;
@@ -318,6 +336,8 @@ typedef struct velum_schema_t {
     uint32_t struct_size;
     const char *game_title;    /* shown in the header */
     const char *subtitle;      /* optional, e.g. build or frame-rate line */
+    /* `page_count` descriptors starting at `pages`, strided by the first one's struct_size (see
+     * velum_page_t::items). Every string a page or item points at is copied. */
     const velum_page_t *pages;
     uint32_t page_count;
 } velum_schema_t;
@@ -482,13 +502,21 @@ typedef struct velum_config_t {
     velum_theme_preset_t theme_preset;
     const velum_theme_t *custom_theme;    /* when theme_preset == VELUM_THEME_CUSTOM */
     float user_scale;                     /* multiplies ui_scale; 0 = 1.0 */
-    const char *locale;                   /* BCP 47 hint for glyph fallback, e.g. "zh-Hans";
-                                           * NULL = the platform default */
-    velum_strings_t strings;              /* NULL fields fall back to English */
+    /* BCP 47 hint for glyph fallback and for the built-in chrome, e.g. "zh-Hans". NULL = the
+     * platform default (English chrome). Copied. */
+    const char *locale;
+
+    /* Localized chrome, or NULL for the built-in defaults. Copied, so the struct and every
+     * string may be released as soon as create() returns. A pointer rather than an embedded
+     * struct on purpose: growing velum_strings_t then cannot shift the callbacks below it. */
+    const velum_strings_t *strings;
 
     velum_action_fn on_action;
     velum_sfx_fn on_sfx;
     velum_close_fn on_closed;
+    /* Reports user-driven value changes. May also be attached at runtime with
+     * api->set_on_change. */
+    velum_change_fn on_change;
     void *user;
 
     union {

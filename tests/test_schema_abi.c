@@ -237,12 +237,14 @@ static void test_chrome_strings(void) {
     velum_config_t cfg;
     VELUM_INIT_STRUCT(&cfg);
     cfg.backend = VELUM_BACKEND_NULL;
-    VELUM_INIT_STRUCT(&cfg.strings);
-    cfg.strings.cancel = "取消";
-    cfg.strings.settings_title = "设置";
-    cfg.strings.hint_page = "翻页";
-    cfg.strings.hint_detail = "说明";
-    cfg.strings.info_close = "关闭";
+    velum_strings_t cs;
+    VELUM_INIT_STRUCT(&cs);
+    cs.cancel = "取消";
+    cs.settings_title = "设置";
+    cs.hint_page = "翻页";
+    cs.hint_detail = "说明";
+    cs.info_close = "关闭";
+    cfg.strings = &cs;
     /* Everything else left NULL must fall back individually, not wholesale. */
 
     velum_context_t *z = API()->create(&cfg);
@@ -378,10 +380,12 @@ static void test_gamepad_strings_priority(void) {
     VELUM_INIT_STRUCT(&cfg);
     cfg.backend = VELUM_BACKEND_NULL;
     cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
-    VELUM_INIT_STRUCT(&cfg.strings);
-    cfg.strings.cancel = "取消";
-    cfg.strings.hint_select = "Enter  选择";   /* host wins over the type default */
-    cfg.strings.hint_back = NULL;              /* NULL falls back to the type default */
+    velum_strings_t ps;
+    VELUM_INIT_STRUCT(&ps);
+    ps.cancel = "取消";
+    ps.hint_select = "Enter  选择";   /* host wins over the type default */
+    ps.hint_back = NULL;              /* NULL falls back to the type default */
+    cfg.strings = &ps;
 
     velum_context_t *c = API()->create(&cfg);
     CHECK(c != NULL, "create with partial strings must succeed");
@@ -414,23 +418,33 @@ static void test_gamepad_strings_priority(void) {
           "and the restored chrome still follows the current family");
     API()->destroy(c);
 
-    /* An old host: struct_size below the current struct. Its fields must not be read and the
-     * family default must still be reachable. */
+    /* An old host: a strings struct whose struct_size stops before the fields it does not know.
+     * Everything below the cut is used and everything past it falls back, per field. */
+    velum_strings_t old_s;
+    memset(&old_s, 0, sizeof old_s);
+    old_s.struct_size = (uint32_t)offsetof(velum_strings_t, confirm);
+    old_s.cancel = "legacy";
+    old_s.hint_select = NULL;   /* NULL still means "use the family default" */
+    old_s.confirm = "OOB";
+
     velum_config_t old;
     VELUM_INIT_STRUCT(&old);
     old.backend = VELUM_BACKEND_NULL;
     old.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
-    memset(&old.strings, 0, sizeof old.strings);
-    old.strings.struct_size = (uint32_t)offsetof(velum_strings_t, hint_back);
-    old.strings.cancel = "legacy";
+    old.strings = &old_s;
     velum_context_t *o = API()->create(&old);
     CHECK(o != NULL, "create with an old strings struct must succeed");
     if (!o) return;
     API()->set_gamepad_type(o, VELUM_GAMEPAD_PLAYSTATION);
-    CHECK(strcmp(velum_str(o, VELUM_STR_CANCEL), "Cancel") == 0,
-          "an incomplete strings struct must be ignored, not partially read");
+    CHECK(strcmp(velum_str(o, VELUM_STR_CANCEL), "legacy") == 0,
+          "a field the old host did declare must be used, got %s",
+          velum_str(o, VELUM_STR_CANCEL));
     CHECK(strcmp(velum_str(o, VELUM_STR_HINT_SELECT), "✕  Select") == 0,
-          "an old host still gets the family labels");
+          "a NULL field still falls back to the family label, got %s",
+          velum_str(o, VELUM_STR_HINT_SELECT));
+    CHECK(strcmp(velum_str(o, VELUM_STR_CONFIRM), "Confirm") == 0,
+          "a field past its declared end must not be read, got %s",
+          velum_str(o, VELUM_STR_CONFIRM));
     API()->destroy(o);
 }
 
@@ -477,42 +491,40 @@ static void test_abi_short_structs(void) {
           velum_str(sd, VELUM_STR_INFO_CLOSE));
     API()->destroy(sd);
 
-    /* 2a. A config that ends exactly at `strings` provides no chrome at all. */
+    /* 2a. A config that ends at `strings` cannot even address the pointer, so it provides no
+     * chrome at all -- the whole block falls back to the family defaults. */
     velum_config_t cfg;
     VELUM_INIT_STRUCT(&cfg);
     cfg.backend = VELUM_BACKEND_NULL;
     cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
-    VELUM_INIT_STRUCT(&cfg.strings);
-    cfg.strings.cancel = "OOB";
-    cfg.strings.hint_select = "OOB";
+    velum_strings_t cs;
+    VELUM_INIT_STRUCT(&cs);
+    cs.cancel = "OOB";
+    cs.hint_select = "OOB";
+    cfg.strings = &cs;
     cfg.struct_size = (uint32_t)offsetof(velum_config_t, strings);
     velum_context_t *a = API()->create(&cfg);
     CHECK(a != NULL, "create with a config ending at strings");
     if (a) {
         CHECK(strcmp(velum_str(a, VELUM_STR_CANCEL), "Cancel") == 0,
-              "an undeclared strings block must fall back entirely");
+              "an undeclared strings pointer must fall back entirely");
         CHECK(strcmp(velum_str(a, VELUM_STR_HINT_SELECT), "A  Select") == 0,
               "and the family labels stay reachable");
         API()->destroy(a);
     }
 
-    /* 2b. A config that ends inside `strings` keeps only the fields that fit. */
+    /* 2b. A config that ends *inside* the pointer declares nothing either: a half pointer is not
+     * an address. The chrome must not be read through it. */
     VELUM_INIT_STRUCT(&cfg);
     cfg.backend = VELUM_BACKEND_NULL;
     cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
-    VELUM_INIT_STRUCT(&cfg.strings);
-    cfg.strings.hint_select = "OK  Select";
-    cfg.strings.cancel = "OOB";
-    cfg.struct_size = (uint32_t)(offsetof(velum_config_t, strings) +
-                                 offsetof(velum_strings_t, hint_back));
+    cfg.strings = &cs;
+    cfg.struct_size = (uint32_t)(offsetof(velum_config_t, strings) + 2);
     velum_context_t *b = API()->create(&cfg);
     CHECK(b != NULL, "create with a config ending inside strings");
     if (b) {
-        CHECK(strcmp(velum_str(b, VELUM_STR_HINT_SELECT), "OK  Select") == 0,
-              "the field that fits must be used, got %s",
-              velum_str(b, VELUM_STR_HINT_SELECT));
         CHECK(strcmp(velum_str(b, VELUM_STR_CANCEL), "Cancel") == 0,
-              "a field past the declared end must fall back, got %s",
+              "a partially declared pointer must not be dereferenced, got %s",
               velum_str(b, VELUM_STR_CANCEL));
         API()->destroy(b);
     }
@@ -641,7 +653,7 @@ static void test_abi_short_structs(void) {
     short_item.id = "only";
     short_item.label = "Only";
     short_item.kind = VELUM_ITEM_ROW;
-    short_item.focusable = 1;
+    short_item.is_static = 0;
     short_item.confirm_title = "OOB";
     short_item.confirm_body = "OOB";
     memset(ipage, 0, sizeof ipage);
@@ -671,7 +683,7 @@ static void test_abi_short_structs(void) {
     static_item_short.id = "s";
     static_item_short.label = "S";
     static_item_short.kind = VELUM_ITEM_ROW;
-    static_item_short.focusable = 1;
+    static_item_short.is_static = 0;
     static_item_short.static_style = VELUM_STATIC_NOTE_WARN;   /* past the declared end */
     static_item_short.detail_text = "OOB";
     memset(spage, 0, sizeof spage);
@@ -709,7 +721,7 @@ static void test_abi_short_structs(void) {
     bar_short.id = "bar";
     bar_short.label = "Bar";
     bar_short.kind = VELUM_ITEM_ACTION_BAR;
-    bar_short.focusable = 1;
+    bar_short.is_static = 0;
     bar_short.actions = bar_btns;      /* past the declared end */
     bar_short.action_count = 2;
     memset(bpage, 0, sizeof bpage);
@@ -1079,7 +1091,7 @@ static void test_on_change_callback(void) {
     g_chg_pitems[0].id = "only";
     g_chg_pitems[0].label = "Only";
     g_chg_pitems[0].kind = VELUM_ITEM_SEGMENTED;
-    g_chg_pitems[0].focusable = 1;
+    g_chg_pitems[0].is_static = 0;
     g_chg_pitems[0].options = k_hook_opts; g_chg_pitems[0].option_count = 2;
 
     velum_context_t *rc = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
@@ -1101,6 +1113,222 @@ static void test_on_change_callback(void) {
     API()->destroy(rc);
 }
 
+/* The host owns its memory, the context owns its own: a chrome struct, a locale and every schema
+ * string are copied on the way in, so a host may free or reuse them the moment the call returns.
+ * Each case poisons the caller's buffer afterwards and asserts the library kept the original. */
+static void test_owned_copies(void) {
+    /* A chrome struct built from mutable stack storage: overwrite it after create(). */
+    char cancel[16], hint[32], locale[16];
+    strcpy(cancel, "Abbrechen");
+    strcpy(hint, "B  Zurück");
+    strcpy(locale, "de-DE");
+
+    velum_strings_t s;
+    VELUM_INIT_STRUCT(&s);
+    s.cancel = cancel;
+    s.hint_back = hint;
+
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.strings = &s;
+    cfg.locale = locale;
+
+    velum_context_t *c = API()->create(&cfg);
+    CHECK(c != NULL, "create with borrowed strings must succeed");
+    if (!c) return;
+
+    /* The host's buffers are now garbage; the context must not be reading through them. */
+    memset(cancel, 'X', sizeof cancel - 1);
+    cancel[sizeof cancel - 1] = '\0';
+    memset(hint, 'X', sizeof hint - 1);
+    hint[sizeof hint - 1] = '\0';
+    memset(locale, 'X', sizeof locale - 1);
+    locale[sizeof locale - 1] = '\0';
+
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Abbrechen") == 0,
+          "the chrome must be deep-copied, got %s", velum_str(c, VELUM_STR_CANCEL));
+    CHECK(strcmp(velum_str(c, VELUM_STR_HINT_BACK), "B  Zurück") == 0,
+          "every provided hint must be deep-copied, got %s", velum_str(c, VELUM_STR_HINT_BACK));
+    CHECK(c->locale && strcmp(c->locale, "de-DE") == 0,
+          "the locale must be deep-copied, got %s", c->locale ? c->locale : "(null)");
+    CHECK(c->cfg.locale == c->locale,
+          "the context must point cfg.locale at its own copy, not at the host's buffer");
+    CHECK(c->cfg.strings == NULL, "the context must never retain the host's own struct");
+
+    /* set_strings follows the same contract. */
+    char later[16];
+    strcpy(later, "Zurück");
+    velum_strings_t s2;
+    VELUM_INIT_STRUCT(&s2);
+    s2.cancel = later;
+    API()->set_strings(c, &s2);
+    memset(later, 'Y', sizeof later - 1);
+    later[sizeof later - 1] = '\0';
+    CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "Zurück") == 0,
+          "set_strings must deep-copy too, got %s", velum_str(c, VELUM_STR_CANCEL));
+
+    /* A schema string is copied the same way: poison the id/label after set_schema. */
+    velum_item_t it;
+    memset(&it, 0, sizeof it);
+    it.struct_size = (uint32_t)sizeof it;
+    char item_id[16], item_label[24];
+    strcpy(item_id, "motion");
+    strcpy(item_label, "Motion Blur");
+    it.id = item_id;
+    it.label = item_label;
+    it.kind = VELUM_ITEM_SWITCH;
+
+    velum_page_t page;
+    memset(&page, 0, sizeof page);
+    page.struct_size = (uint32_t)sizeof page;
+    page.id = "p";
+    page.items = &it;
+    page.item_count = 1;
+
+    velum_schema_t schema;
+    memset(&schema, 0, sizeof schema);
+    schema.struct_size = (uint32_t)sizeof schema;
+    schema.pages = &page;
+    schema.page_count = 1;
+    API()->set_schema(c, &schema);
+
+    memset(item_id, 'Z', sizeof item_id - 1);
+    item_id[sizeof item_id - 1] = '\0';
+    memset(item_label, 'Z', sizeof item_label - 1);
+    item_label[sizeof item_label - 1] = '\0';
+
+    CHECK(c->item_total == 1, "the schema must have landed, got %u", c->item_total);
+    CHECK(strcmp(c->items[0].id, "motion") == 0, "the item id must be deep-copied, got %s",
+          c->items[0].id);
+    CHECK(strcmp(c->items[0].label, "Motion Blur") == 0,
+          "the item label must be deep-copied, got %s", c->items[0].label);
+
+    API()->destroy(c);
+}
+
+/* A host built against an older header hands a shorter velum_item_t. The array must be stepped by
+ * that descriptor's own struct_size, so element 1 is read where it actually starts, and every
+ * appended field of a truncated element must read as zero, never as the neighbouring bytes. */
+static void test_packed_truncated_items(void) {
+    enum { N = 2 };
+    const size_t stride = offsetof(velum_item_t, static_style);   /* ends before the appended tail */
+
+    /* A raw byte buffer holding two elements packed at `stride`. The elements themselves are
+     * zero-initialised (an unset pointer in a descriptor is legal), and the tail past the last
+     * element is poisoned: a read that steps by the header's size instead of the declared one
+     * lands in that guard and copies 0xA5 bytes as a pointer. */
+    const size_t guard = sizeof(velum_item_t);
+    unsigned char *buf = (unsigned char *)calloc(N * stride + guard, 1);
+    CHECK(buf != NULL, "the packed buffer must allocate");
+    if (!buf) return;
+    memset(buf + (size_t)N * stride, 0xA5, guard);
+
+    static const char *k_ids[N] = { "first", "second" };
+    static const char *k_labels[N] = { "First row", "Second row" };
+    for (int i = 0; i < N; ++i) {
+        velum_item_t tmp;
+        memset(&tmp, 0, sizeof tmp);
+        tmp.struct_size = (uint32_t)stride;
+        tmp.id = k_ids[i];
+        tmp.label = k_labels[i];
+        tmp.kind = VELUM_ITEM_SWITCH;
+        memcpy(buf + (size_t)i * stride, &tmp, stride);
+    }
+
+    velum_page_t page;
+    memset(&page, 0, sizeof page);
+    page.struct_size = (uint32_t)sizeof page;
+    page.id = "packed";
+    page.items = (const velum_item_t *)buf;
+    page.item_count = N;
+
+    velum_schema_t schema;
+    memset(&schema, 0, sizeof schema);
+    schema.struct_size = (uint32_t)sizeof schema;
+    schema.pages = &page;
+    schema.page_count = 1;
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &schema);
+
+    CHECK(c->item_total == N, "both packed items must clone, got %u", c->item_total);
+    if (c->item_total == N) {
+        for (int i = 0; i < N; ++i) {
+            CHECK(strcmp(c->items[i].id, k_ids[i]) == 0,
+                  "item %d must be read at its own stride, got %s", i, c->items[i].id);
+            CHECK(strcmp(c->items[i].label, k_labels[i]) == 0,
+                  "item %d label must be read at its own stride, got %s", i, c->items[i].label);
+            CHECK(c->items[i].kind == VELUM_ITEM_SWITCH, "item %d kind must survive", i);
+            CHECK(c->items[i].static_style == VELUM_STATIC_SECTION,
+                  "a truncated item's appended fields must read as zero, got %d",
+                  (int)c->items[i].static_style);
+            CHECK(c->items[i].detail_text == NULL,
+                  "a truncated item's detail_text must read as NULL");
+            CHECK(c->items[i].actions == NULL && c->items[i].action_count == 0,
+                  "a truncated item's action strip must read as empty");
+        }
+    }
+    API()->destroy(c);
+    free(buf);
+}
+
+/* The function table's own struct_size answers "does the loaded library have this entry point",
+ * so a host that loads an older library never calls through a pointer it does not have. */
+static void test_api_has(void) {
+    const velum_api_t *api = API();
+    CHECK(VELUM_API_HAS(api, create), "the real table must have the first entry point");
+    CHECK(VELUM_API_HAS(api, set_rail_action),
+          "the real table must have every entry point this header declares");
+
+    /* A copy that declares nothing past `set_rail_action`: the earlier entries answer yes, the
+     * later ones no. This is exactly the shape of a table from an older library. */
+    velum_api_t old = *api;
+    old.struct_size = (uint32_t)offsetof(velum_api_t, set_rail_action);
+    CHECK(VELUM_API_HAS(&old, create), "an older table still has the entry points it declared");
+    CHECK(!VELUM_API_HAS(&old, set_rail_action),
+          "an entry point past the table's struct_size must answer no");
+    CHECK(!VELUM_API_HAS((const velum_api_t *)NULL, create), "a NULL table must answer no");
+}
+
+/* A change callback configured at create() time actually fires, and `cfg.user` reaches it; the
+ * runtime setter is only an alternative, not a prerequisite. */
+static int g_user_seen = 0;
+
+static void config_change_cb(void *user, const char *item_id, velum_value_t value) {
+    (void)item_id; (void)value;
+    ++g_chg_n;
+    if (user == &g_user_seen) g_user_seen = 1;
+}
+
+static void test_config_on_change(void) {
+    /* Attach through the config: the only way to do that is at create() time. */
+    velum_config_t cfg;
+    VELUM_INIT_STRUCT(&cfg);
+    cfg.backend = VELUM_BACKEND_NULL;
+    cfg.layout_preset = VELUM_LAYOUT_DRAWER_LEFT;
+    cfg.on_change = config_change_cb;
+    cfg.user = &g_user_seen;
+    velum_context_t *n = API()->create(&cfg);
+    CHECK(n != NULL, "create with cfg.on_change must succeed");
+    if (!n) return;
+
+    API()->set_schema(n, &g_schema);
+    API()->open(n, g_now);
+    advance_ms(n, 700);
+    render_null(n, 1920, 1080);
+
+    g_chg_n = 0;
+    g_user_seen = 0;
+    pad(n, VELUM_BTN_A);   /* the first row is a switch: toggling it is a user change */
+    pad(n, 0);
+    CHECK(g_chg_n >= 1, "cfg.on_change must fire without set_on_change, got %d", g_chg_n);
+    CHECK(g_user_seen == 1, "cfg.user must reach the callback");
+
+    API()->destroy(n);
+}
+
 void run_suite_schema_abi(void) {
     test_schema_lifecycle_cleanup();
     test_language_switch_keeps_values();
@@ -1112,6 +1340,10 @@ void run_suite_schema_abi(void) {
     test_set_page_preserves_other_pages();
     test_set_item_state();
     test_on_change_callback();
+    test_owned_copies();
+    test_packed_truncated_items();
+    test_api_has();
+    test_config_on_change();
     test_vk_attach_guards();
     test_dlopen();
 }

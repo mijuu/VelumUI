@@ -54,7 +54,7 @@ int32_t velum_page_visible_focusable(const velum_context_t *c, uint32_t page) {
     int32_t n = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const velum_item_t *it = &c->items[first + i];
-        if (it->focusable && velum_item_visible(c, it)) ++n;
+        if (!it->is_static && velum_item_visible(c, it)) ++n;
     }
     return n;
 }
@@ -77,7 +77,7 @@ int32_t velum_page_has_sections(const velum_context_t *c, uint32_t page) {
     for (uint32_t i = 0; i < count; ++i) {
         const velum_item_t *it = &c->items[first + i];
         if (!velum_item_visible(c, it)) continue;
-        if (!it->focusable) {
+        if (it->is_static) {
             if (it->static_style == VELUM_STATIC_SECTION) pending_heading = 1;
             continue;
         }
@@ -105,7 +105,7 @@ int32_t velum_jump_section_or_page(velum_context_t *c, int32_t dir) {
         for (uint32_t i = 0; i < count; ++i) {
             const velum_item_t *it = &c->items[first + i];
             if (!velum_item_visible(c, it)) continue;
-            if (!it->focusable) {
+            if (it->is_static) {
                 if (it->static_style == VELUM_STATIC_SECTION) pending_heading = 1;
                 continue;
             }
@@ -166,7 +166,7 @@ const velum_item_t *velum_focused_item(const velum_context_t *c) {
     int32_t k = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const velum_item_t *it = &c->items[first + i];
-        if (!it->focusable || !velum_item_visible(c, it)) continue;
+        if (it->is_static || !velum_item_visible(c, it)) continue;
         if (k == c->item) return it;
         ++k;
     }
@@ -207,7 +207,7 @@ static int32_t page_has_wrapped_note(const velum_context_t *c) {
     velum_page_span(c, (uint32_t)c->page, &first, &count);
     for (uint32_t i = 0; i < count; ++i) {
         const velum_item_t *it = &c->items[first + i];
-        if (it->focusable || !velum_item_visible(c, it)) continue;
+        if (!it->is_static || !velum_item_visible(c, it)) continue;
         /* Only the two tip styles wrap, so only they make the height width-dependent. */
         if (it->static_style != VELUM_STATIC_NOTE &&
             it->static_style != VELUM_STATIC_NOTE_WARN)
@@ -840,16 +840,26 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
     size_t cfg_n = cfg->struct_size ? (size_t)cfg->struct_size : sizeof *cfg;
     if (cfg_n > sizeof *cfg) cfg_n = sizeof *cfg;
     velum_copy_struct(&c->cfg, sizeof c->cfg, cfg, (uint32_t)cfg_n);
-    /* The nested chrome descriptor is normalised from the *copied* bytes, so a config that ends
-     * before `strings` never has its memory read, and a partially copied descriptor reports
-     * only the fields that actually fit. */
+
+    /* The chrome descriptor is a pointer now, so there are two questions: was the pointer field
+     * itself declared, and does the struct it points at declare each string? The host's copy is
+     * deep-copied and the pointer cleared, so nothing outlives the call. */
+    const velum_strings_t *declared_strings = NULL;
     size_t strings_off = offsetof(velum_config_t, strings);
-    if (cfg_n >= strings_off + sizeof(uint32_t)) {
-        velum_strings_t declared_strings = c->cfg.strings;
-        velum_copy_strings(&c->cfg.strings, &declared_strings, cfg_n - strings_off);
+    if (cfg_n >= strings_off + sizeof(declared_strings)) declared_strings = c->cfg.strings;
+    c->cfg.strings = NULL;
+    velum_strings_dup(&c->owned_strings, declared_strings);
+
+    /* The locale is a glyph-cascade hint and a chrome hint: copied for the same reason. */
+    if (c->cfg.locale && *c->cfg.locale) {
+        c->locale = velum_dup_str(c->cfg.locale);
+        c->cfg.locale = c->locale;
     } else {
-        velum_copy_strings(&c->cfg.strings, NULL, 0);
+        c->cfg.locale = NULL;
     }
+
+    /* The callbacks then live on the context, so set_on_change can replace one at runtime. */
+    c->on_change = c->cfg.on_change;
 
     /* A custom theme is copied into the context so the host may release or reuse its own copy;
      * a short descriptor is completed from the preset it names. */
@@ -921,7 +931,9 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
         int attached = 0;
 #endif
         if (!attached) {
+            free(c->locale);
             free(c->font_path);
+            velum_strings_free(&c->owned_strings);
             velum_mutex_destroy(&c->inq.mu);
             free(c);
             return NULL;
@@ -929,7 +941,9 @@ static velum_context_t *ctx_create(const velum_config_t *cfg) {
     } else if (c->cfg.backend == VELUM_BACKEND_VULKAN) {
         extern int velum_vk_attach(velum_context_t *c);
         if (velum_vk_attach(c) != 0) {
+            free(c->locale);
             free(c->font_path);
+            velum_strings_free(&c->owned_strings);
             velum_mutex_destroy(&c->inq.mu);
             free(c);
             return NULL;
@@ -947,6 +961,8 @@ static void ctx_destroy(velum_context_t *c) {
     free(c->subtitle);
     free(c->rail_id); free(c->rail_label); free(c->rail_confirm_title); free(c->rail_confirm_body);
     free(c->font_path);
+    free(c->locale);
+    velum_strings_free(&c->owned_strings);
     free(c->plan_buf);
     velum_info_free(c);
     velum_mutex_destroy(&c->inq.mu);
@@ -1068,7 +1084,7 @@ void velum_set_rail_action(velum_context_t *c, const velum_rail_action_t *a) {
 
 void velum_set_strings(velum_context_t *c, const velum_strings_t *strings) {
     if (!c) return;
-    velum_copy_strings(&c->cfg.strings, strings, 0);
+    velum_strings_dup(&c->owned_strings, strings);
     c->chrome_dirty = 1;
 }
 

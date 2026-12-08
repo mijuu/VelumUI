@@ -57,7 +57,7 @@ velum_schema_t g_schema;
 void item(velum_item_t *it, const char *id, const char *label, velum_item_kind_t kind) {
     memset(it, 0, sizeof *it);
     it->struct_size = (uint32_t)sizeof *it;
-    it->id = id; it->label = label; it->kind = kind; it->focusable = 1;
+    it->id = id; it->label = label; it->kind = kind; it->is_static = 0;
 }
 
 void build_schema(void) {
@@ -246,6 +246,6 @@ void static_item(velum_item_t *it, const char *id, const char *label,
     it->label = label;
     it->subtitle = body;
     it->kind = VELUM_ITEM_ROW;
-    it->focusable = 0;          /* presentation only: never focusable, never a hit zone */
+    it->is_static = 1;          /* presentation only: never focusable, never a hit zone */
     it->static_style = style;
 }

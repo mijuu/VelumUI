@@ -190,7 +190,7 @@ const velum_item_t *velum_visible_item(const velum_context_t *c, int32_t page, i
     int32_t k = 0;
     for (uint32_t i = 0; i < count; ++i) {
         const velum_item_t *it = &c->items[first + i];
-        if (!it->focusable || !velum_item_visible(c, it)) continue;
+        if (it->is_static || !velum_item_visible(c, it)) continue;
         if (k == index) return it;
         ++k;
     }

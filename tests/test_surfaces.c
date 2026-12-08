@@ -492,7 +492,7 @@ static void test_modal_body_wraps(void) {
     body_items[0].id = "wipe";
     body_items[0].label = "Reset all settings";
     body_items[0].kind = VELUM_ITEM_ROW;
-    body_items[0].focusable = 1;
+    body_items[0].is_static = 0;
     body_items[0].confirm_title = "Reset all settings?";
     body_items[0].confirm_body =
         "Every graphics, performance and gamepad setting will return to its default value. "
@@ -538,7 +538,7 @@ static void test_modal_body_wraps_cjk(void) {
     it[0].id = "wipe";
     it[0].label = "重置所有设置";
     it[0].kind = VELUM_ITEM_ROW;
-    it[0].focusable = 1;
+    it[0].is_static = 0;
     it[0].confirm_title = "重置所有设置？";
     it[0].confirm_body =
         "所有画质、性能与手柄设置都将恢复为默认值，已导入的金手指文件会保留，此操作无法撤销。";
@@ -584,7 +584,7 @@ static void test_modal_grows_for_body(void) {
     it[0].id = "wipe";
     it[0].label = "Reset all settings";
     it[0].kind = VELUM_ITEM_ROW;
-    it[0].focusable = 1;
+    it[0].is_static = 0;
     it[0].confirm_title = "Reset all settings?";
     it[0].confirm_body =
         "Every graphics, performance and gamepad setting will return to its default value. "
@@ -654,7 +654,7 @@ static void test_modal_body_clamps(void) {
     it[0].id = "wipe";
     it[0].label = "Reset all settings";
     it[0].kind = VELUM_ITEM_ROW;
-    it[0].focusable = 1;
+    it[0].is_static = 0;
     it[0].confirm_title = "Reset all settings?";
     it[0].confirm_body = body;
 

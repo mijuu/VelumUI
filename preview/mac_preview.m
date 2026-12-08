@@ -516,7 +516,7 @@ static void cheats_action(const velum_api_t *api, velum_context_t *ui, int64_t *
     } else if (!strcmp(id, "c_disable_all")) {
         for (int i = 0; i < velum_scenario_cheat_count; ++i) {
             velum_item_t *it = &velum_scenario_cheat_items[i];
-            if (!it->focusable || it->kind != VELUM_ITEM_SWITCH) continue;
+            if (it->is_static || it->kind != VELUM_ITEM_SWITCH) continue;
             it->value.i = 0;
             set_value_i(api, ui, it->id, 0);
         }
@@ -526,7 +526,7 @@ static void cheats_action(const velum_api_t *api, velum_context_t *ui, int64_t *
     } else if (!strcmp(id, "c_clear")) {
         for (int i = 0; i < velum_scenario_cheat_count; ++i) {
             velum_item_t *it = &velum_scenario_cheat_items[i];
-            if (it->focusable && it->kind == VELUM_ITEM_SWITCH) { it->value.i = 0; it->default_value.i = 0; }
+            if (it->is_static == 0 && it->kind == VELUM_ITEM_SWITCH) { it->value.i = 0; it->default_value.i = 0; }
         }
         api->set_page(ui, "cheats", &velum_scenario_page_cheats_empty);
         api->post_toast_ex(ui, velum_scenario_zh ? "已清除所有金手指" : "All cheats cleared",
@@ -807,7 +807,6 @@ static int run_headless(const opts_t *o) {
         cfg.user_scale = 0;
         cfg.locale = o->zh ? "zh-Hans" : "en";
         cfg.font_path = o->font_path;
-        VELUM_INIT_STRUCT(&cfg.strings);
 
         int W = o->w, H = o->h;
 

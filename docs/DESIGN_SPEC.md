@@ -73,7 +73,7 @@ one is a bug, not a style opinion.
    and it exists only while the button is held. The info modal's body is not a spring: it is a
    clipped reading pane whose offset is the `info_scroll` channel, so it settles and stops asking
    for frames exactly like every other spring.
-13. **Static items are presentation, not a widget.** A `VELUM_ITEM_ROW` with `focusable == 0` draws
+13. **Static items are presentation, not a widget.** A `VELUM_ITEM_ROW` with `is_static == 1` draws
    one of three bands: a section heading (`VELUM_STATIC_SECTION`), a read-only tip
    (`VELUM_STATIC_NOTE`, told apart as `VELUM_STATIC_NOTE_WARN` by a thicker `warn` bar and a
    `warn` heading), or a one-line metadata summary (`VELUM_STATIC_SUMMARY`: `label` on the left,

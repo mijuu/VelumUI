@@ -1105,7 +1105,7 @@ static void test_action_bar(void) {
     memset(it, 0, sizeof it);
     it[0].struct_size = (uint32_t)sizeof it[0];
     it[0].id = "toolbar"; it[0].label = "Toolbar";
-    it[0].kind = VELUM_ITEM_ACTION_BAR; it[0].focusable = 1;
+    it[0].kind = VELUM_ITEM_ACTION_BAR; it[0].is_static = 0;
     it[0].actions = btns; it[0].action_count = 4;
     item(&it[1], "row", "A plain row", VELUM_ITEM_SWITCH);
 

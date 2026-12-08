@@ -2,6 +2,8 @@
  * Every visual constant in the library originates here or in velum_theme_t. */
 #include "velum_internal.h"
 
+#include <stdlib.h>
+
 float velum_clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
 
 velum_color_t velum_color_srgb(float r, float g, float b, float a) {
@@ -460,43 +462,86 @@ void velum_copy_struct(void *dst, size_t dst_size, const void *src, uint32_t src
 
 /* Per field, not all-or-nothing: a host built against an older header keeps the chrome it did
  * provide and falls back per field for everything it did not. A zero `struct_size` is "no
- * chrome provided" rather than "read the whole struct", because a zeroed config is normal. */
-void velum_copy_strings(velum_strings_t *dst, const velum_strings_t *src, size_t max_bytes) {
+ * chrome provided" rather than "read the whole struct", because a zeroed config is normal.
+ *
+ * Every string is duplicated: the context owns all of them, so a host may free (or reuse) its
+ * own strings the moment the call returns. */
+void velum_strings_free(velum_strings_t *s) {
+    if (!s) return;
+#define VELUM_FREE_STR(field) do { free((void *)(s)->field); (s)->field = NULL; } while (0)
+    VELUM_FREE_STR(hint_select);
+    VELUM_FREE_STR(hint_back);
+    VELUM_FREE_STR(hint_reset);
+    VELUM_FREE_STR(hint_category);
+    VELUM_FREE_STR(cancel);
+    VELUM_FREE_STR(confirm);
+    VELUM_FREE_STR(restart_badge);
+    VELUM_FREE_STR(settings_title);
+    VELUM_FREE_STR(confirm_title);
+    VELUM_FREE_STR(reset_to_default);
+    VELUM_FREE_STR(page_counter_format);
+    VELUM_FREE_STR(hint_page);
+    VELUM_FREE_STR(padtest_title);
+    VELUM_FREE_STR(padtest_close);
+    VELUM_FREE_STR(padtest_hold_exit);
+    VELUM_FREE_STR(padtest_hint);
+    VELUM_FREE_STR(hint_detail);
+    VELUM_FREE_STR(hint_section);
+    VELUM_FREE_STR(info_close);
+    VELUM_FREE_STR(info_scroll_hint);
+#undef VELUM_FREE_STR
+    memset(s, 0, sizeof *s);
+}
+
+void velum_strings_dup(velum_strings_t *dst, const velum_strings_t *src) {
     if (!dst) return;
-    memset(dst, 0, sizeof *dst);
+    velum_strings_free(dst);
     dst->struct_size = (uint32_t)sizeof *dst;
     if (!src) return;
+    /* A zero struct_size is the common zero-initialized descriptor: nothing was declared. */
     uint32_t declared = src->struct_size;
     if (declared < (uint32_t)sizeof(uint32_t)) return;
     size_t avail = (size_t)declared;
-    if (max_bytes > 0 && avail > max_bytes) avail = max_bytes;
     if (avail > sizeof *dst) avail = sizeof *dst;
-#define VELUM_COPY_STR(field)                                                        \
-    do {                                                                             \
-        if (offsetof(velum_strings_t, field) + sizeof(dst->field) <= avail)           \
-            dst->field = src->field;                                                 \
+#define VELUM_DUP_STR(field)                                                          \
+    do {                                                                              \
+        if (offsetof(velum_strings_t, field) + sizeof(dst->field) <= avail)            \
+            dst->field = velum_dup_str(src->field);                                   \
     } while (0)
-    VELUM_COPY_STR(hint_select);
-    VELUM_COPY_STR(hint_back);
-    VELUM_COPY_STR(hint_reset);
-    VELUM_COPY_STR(hint_category);
-    VELUM_COPY_STR(cancel);
-    VELUM_COPY_STR(confirm);
-    VELUM_COPY_STR(restart_badge);
-    VELUM_COPY_STR(settings_title);
-    VELUM_COPY_STR(confirm_title);
-    VELUM_COPY_STR(reset_to_default);
-    VELUM_COPY_STR(page_counter_format);
-    VELUM_COPY_STR(hint_page);
-    VELUM_COPY_STR(padtest_title);
-    VELUM_COPY_STR(padtest_close);
-    VELUM_COPY_STR(padtest_hold_exit);
-    VELUM_COPY_STR(padtest_hint);
-    VELUM_COPY_STR(hint_detail);
-    VELUM_COPY_STR(hint_section);
-    VELUM_COPY_STR(info_close);
-    VELUM_COPY_STR(info_scroll_hint);
-#undef VELUM_COPY_STR
+    VELUM_DUP_STR(hint_select);
+    VELUM_DUP_STR(hint_back);
+    VELUM_DUP_STR(hint_reset);
+    VELUM_DUP_STR(hint_category);
+    VELUM_DUP_STR(cancel);
+    VELUM_DUP_STR(confirm);
+    VELUM_DUP_STR(restart_badge);
+    VELUM_DUP_STR(settings_title);
+    VELUM_DUP_STR(confirm_title);
+    VELUM_DUP_STR(reset_to_default);
+    VELUM_DUP_STR(page_counter_format);
+    VELUM_DUP_STR(hint_page);
+    VELUM_DUP_STR(padtest_title);
+    VELUM_DUP_STR(padtest_close);
+    VELUM_DUP_STR(padtest_hold_exit);
+    VELUM_DUP_STR(padtest_hint);
+    VELUM_DUP_STR(hint_detail);
+    VELUM_DUP_STR(hint_section);
+    VELUM_DUP_STR(info_close);
+    VELUM_DUP_STR(info_scroll_hint);
+#undef VELUM_DUP_STR
+}
+
+/* The stride of a host array: the first element's own struct_size when it declares one, and the
+ * header's size otherwise. A host built against an older header declares a shorter element, and
+ * stepping by the new size would mis-index it from element 1 on; a host built against a newer one
+ * declares a longer element, and stepping by the header's size would too. (Reading such an element
+ * is safe because only its declared prefix is ever copied -- see velum_copy_struct.) */
+size_t velum_elem_stride(const void *base, size_t elem_size) {
+    if (!base) return elem_size;
+    uint32_t declared = 0;
+    memcpy(&declared, base, sizeof declared);
+    if (declared < sizeof(uint32_t)) return elem_size;
+    return (size_t)declared;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -529,12 +574,12 @@ static const char *string_field(const velum_strings_t *s, velum_string_kind_t ki
     return NULL;
 }
 
-/* Host string if it provided one, otherwise the family default. velum_copy_strings already
+/* Host string if it provided one, otherwise the family default. velum_strings_dup already
  * normalised a short incoming struct to "provided field or NULL", so this reads per field and
  * never needs to know the host's struct_size. */
 const char *velum_str(const velum_context_t *c, velum_string_kind_t kind) {
-    if (c && c->cfg.strings.struct_size >= (uint32_t)sizeof(velum_strings_t)) {
-        const char *v = string_field(&c->cfg.strings, kind);
+    if (c && c->owned_strings.struct_size >= (uint32_t)sizeof(velum_strings_t)) {
+        const char *v = string_field(&c->owned_strings, kind);
         if (v && *v) return v;
     }
     return velum_type_string(c ? c->gamepad_type : VELUM_GAMEPAD_GENERIC, kind);

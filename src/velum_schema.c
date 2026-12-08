@@ -41,10 +41,17 @@ static void item_free_fields(velum_item_t *it) {
     memset(it, 0, sizeof *it);
 }
 
+/* The struct_size a descriptor declares, read without assuming anything about its alignment. */
+static uint32_t elem_declared(const void *p) {
+    uint32_t declared = 0;
+    if (p) memcpy(&declared, p, sizeof declared);
+    return declared;
+}
+
 /* Deep copy one item from a host descriptor. `struct_size` is honoured, so a short descriptor
  * from an older header reads its appended fields as zero rather than past its own end. */
-static int32_t item_clone(velum_item_t *di, const velum_item_t *si) {
-    velum_copy_struct(di, sizeof *di, si, si->struct_size);
+static int32_t item_clone(velum_item_t *di, const void *si_raw) {
+    velum_copy_struct(di, sizeof *di, si_raw, elem_declared(si_raw));
     di->struct_size = (uint32_t)sizeof *di;
     di->id = velum_dup_str(di->id);
     di->label = velum_dup_str(di->label);
@@ -69,13 +76,16 @@ static int32_t item_clone(velum_item_t *di, const velum_item_t *si) {
     if (di->actions && di->action_count) {
         uint32_t n = di->action_count;
         if (n > VELUM_ACTION_BAR_MAX) n = VELUM_ACTION_BAR_MAX;
-        const velum_action_btn_t *src = di->actions;
+        const uint8_t *src = (const uint8_t *)di->actions;
+        size_t stride = velum_elem_stride(src, sizeof(velum_action_btn_t));
         velum_action_btn_t *btns = (velum_action_btn_t *)calloc(n, sizeof *btns);
         if (btns) {
             for (uint32_t b = 0; b < n; ++b) {
-                /* Each button carries its own struct_size, so a host may append fields to one
-                 * button without upgrading the rest. */
-                velum_copy_struct(&btns[b], sizeof btns[b], &src[b], src[b].struct_size);
+                /* The array is strided by its first button's declared struct_size, so a host may
+                 * append fields to a button without upgrading the whole array. Each button is
+                 * then sanitised individually, because each one declares its own size. */
+                velum_copy_struct(&btns[b], sizeof btns[b], src + (size_t)b * stride,
+                                  elem_declared(src + (size_t)b * stride));
                 btns[b].struct_size = (uint32_t)sizeof btns[b];
                 btns[b].id = velum_dup_str(btns[b].id);
                 btns[b].label = velum_dup_str(btns[b].label);
@@ -132,13 +142,34 @@ void velum_schema_free(velum_context_t *c) {
     c->snapshot_valid = 0;
 }
 
-static void schema_replace(velum_context_t *c, const velum_schema_t *s) {
+/* Copies one host page descriptor, reading only the bytes it declares, and reports the raw item
+ * array it pointed at. The cloned page never keeps that pointer: the context's flat item array
+ * owns the items, so `dst->items` is always NULL on return. A count without an array describes
+ * nothing and is cleared. */
+static void page_clone(velum_page_t *dst, const void *src_raw, const uint8_t **out_raw_items) {
+    velum_copy_struct(dst, sizeof *dst, src_raw, elem_declared(src_raw));
+    dst->struct_size = (uint32_t)sizeof *dst;
+    dst->id = velum_dup_str(dst->id);
+    dst->title = velum_dup_str(dst->title);
+    dst->glyph = velum_dup_str(dst->glyph);
+    if (!dst->items) dst->item_count = 0;
+    if (out_raw_items) *out_raw_items = (const uint8_t *)dst->items;
+    dst->items = NULL;   /* the flat item array owns the items */
+}
+
+static void schema_replace(velum_context_t *c, const velum_schema_t *s_raw) {
+    /* Sanitised first: only the bytes the host declared are readable, so a host built against an
+     * older header cannot be read past its own end. Everything below goes through this copy. */
+    velum_schema_t s;
+    if (s_raw) velum_copy_struct(&s, sizeof s, s_raw, elem_declared(s_raw));
+    else memset(&s, 0, sizeof s);
+
     /* Switching the schema is also how a host changes language. Values the user already changed
      * must survive that, so capture them by id before the old items are released. */
     typedef struct { char *id; velum_value_t v; } keep_t;
     keep_t *keep = NULL;
     uint32_t keep_n = 0;
-    if (c->item_total && s) {
+    if (c->item_total && s_raw) {
         keep = (keep_t *)calloc(c->item_total, sizeof *keep);
         if (keep) {
             for (uint32_t i = 0; i < c->item_total; ++i) {
@@ -154,47 +185,65 @@ static void schema_replace(velum_context_t *c, const velum_schema_t *s) {
     }
 
     velum_schema_free(c);
-    if (!s) {
+    if (!s_raw) {
         if (keep) { for (uint32_t i = 0; i < keep_n; ++i) free(keep[i].id); free(keep); }
         return;
     }
 
     free(c->title); free(c->subtitle);
-    c->title = velum_dup_str(s->game_title);
-    c->subtitle = velum_dup_str(s->subtitle);
+    c->title = velum_dup_str(s.game_title);
+    c->subtitle = velum_dup_str(s.subtitle);
+
+    /* The page array is strided by the first page's own struct_size, and each page is cloned
+     * through velum_copy_struct, so both an older shorter descriptor and a newer longer one are
+     * read correctly. Counting therefore happens on the sanitised copies, not on the raw array. */
+    uint32_t page_count = s.pages ? s.page_count : 0;
+    size_t page_stride = (s.pages && page_count) ? velum_elem_stride(s.pages, sizeof(velum_page_t))
+                                                 : sizeof(velum_page_t);
+    c->page_count = page_count;
+    c->pages = (velum_page_t *)calloc(page_count ? page_count : 1, sizeof *c->pages);
+    /* Each page's raw item array, captured while the page is cloned: the clone never retains it. */
+    const uint8_t **raw_items = (const uint8_t **)calloc(page_count ? page_count : 1,
+                                                        sizeof *raw_items);
+    if (!c->pages || !raw_items) {
+        free(raw_items);
+        c->page_count = 0;
+        velum_schema_free(c);
+        if (keep) { for (uint32_t i = 0; i < keep_n; ++i) free(keep[i].id); free(keep); }
+        return;
+    }
 
     uint32_t total = 0;
-    for (uint32_t p = 0; p < s->page_count; ++p) total += s->pages[p].item_count;
-    c->item_total = total;
-    c->page_count = s->page_count;
+    for (uint32_t p = 0; p < page_count; ++p) {
+        page_clone(&c->pages[p], (const uint8_t *)s.pages + (size_t)p * page_stride,
+                   &raw_items[p]);
+        total += c->pages[p].item_count;
+    }
 
-    c->pages = (velum_page_t *)calloc(s->page_count ? s->page_count : 1, sizeof *c->pages);
+    c->item_total = total;
     c->items = (velum_item_t *)calloc(total ? total : 1, sizeof *c->items);
     c->item_springs = (velum_spring_t *)calloc(total ? total : 1, sizeof *c->item_springs);
-    if (!c->pages || !c->items || !c->item_springs) {
+    if (!c->items || !c->item_springs) {
+        free(raw_items);
         velum_schema_free(c);
         if (keep) { for (uint32_t i = 0; i < keep_n; ++i) free(keep[i].id); free(keep); }
         return;
     }
 
     uint32_t k = 0;
-    for (uint32_t p = 0; p < s->page_count; ++p) {
-        const velum_page_t *src = &s->pages[p];
-        velum_page_t *dst = &c->pages[p];
-        dst->struct_size = (uint32_t)sizeof *dst;
-        dst->id = velum_dup_str(src->id);
-        dst->title = velum_dup_str(src->title);
-        dst->glyph = velum_dup_str(src->glyph);
-        dst->item_count = src->item_count;
-        dst->items = NULL;
-
-        for (uint32_t i = 0; i < src->item_count; ++i, ++k) {
+    for (uint32_t p = 0; p < page_count; ++p) {
+        uint32_t item_count = c->pages[p].item_count;
+        size_t item_stride = (raw_items[p] && item_count)
+                                 ? velum_elem_stride(raw_items[p], sizeof(velum_item_t))
+                                 : sizeof(velum_item_t);
+        for (uint32_t i = 0; i < item_count; ++i, ++k) {
             /* An item from an older header may end before the appended fields. Everything is
              * read back from the sanitised copy, so a short descriptor is never read past its
-             * declared end. */
-            item_clone(&c->items[k], &src->items[i]);
+             * declared end, and the array is stepped by its own stride. */
+            item_clone(&c->items[k], raw_items[p] + (size_t)i * item_stride);
         }
     }
+    free(raw_items);
     velum_clamp_focus(c);
     if (c->state != VELUM_STATE_CLOSED) velum_snapshot_take(c);
 
@@ -250,7 +299,7 @@ static int32_t page_focus_index_of(const velum_context_t *c, uint32_t page, cons
     for (uint32_t i = 0; i < count; ++i) {
         const velum_item_t *it = &c->items[first + i];
         if (!velum_item_visible(c, it)) continue;
-        if (!it->focusable) continue;
+        if (it->is_static) continue;
         if (it->id && strcmp(it->id, id) == 0) return k;
         ++k;
     }
@@ -259,17 +308,22 @@ static int32_t page_focus_index_of(const velum_context_t *c, uint32_t page, cons
 
 /* Replaces one page's items in place, keeping every other page, the focus row (matched by id,
  * so a re-import does not throw the user back to the top) and the scroll position. */
-void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t *page) {
-    if (!c || !page_id || !page || c->page_count == 0) return;
+void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t *page_raw) {
+    if (!c || !page_id || !page_raw || c->page_count == 0) return;
     int32_t target_p = -1;
     for (uint32_t p = 0; p < c->page_count; ++p) {
         if (c->pages[p].id && strcmp(c->pages[p].id, page_id) == 0) { target_p = (int32_t)p; break; }
     }
     if (target_p < 0) return;
 
+    /* Sanitised through the declared prefix, exactly as schema_replace does, so a page
+     * descriptor from an older header never reads past its own end. */
+    velum_page_t page;
+    velum_copy_struct(&page, sizeof page, page_raw, elem_declared(page_raw));
+
     uint32_t old_first = 0, old_count = 0;
     velum_page_span(c, (uint32_t)target_p, &old_first, &old_count);
-    uint32_t new_count = page->items ? page->item_count : 0;
+    uint32_t new_count = page.items ? page.item_count : 0;
     int32_t delta = (int32_t)new_count - (int32_t)old_count;
     uint32_t new_total = c->item_total - old_count + new_count;
     int32_t on_this_page = (c->page == target_p);
@@ -298,11 +352,15 @@ void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t 
         springs[i] = c->item_springs[i];
         if (snap) snap[i] = c->snapshot[i];
     }
-    /* The replaced page: cloned from the host's descriptors. */
+    /* The replaced page: cloned from the host's descriptors, strided by the first one's own
+     * struct_size so a host built against an older header is read correctly. */
+    size_t item_stride = (page.items && new_count)
+                             ? velum_elem_stride(page.items, sizeof(velum_item_t))
+                             : sizeof(velum_item_t);
     for (uint32_t i = 0; i < new_count; ++i) {
         uint32_t d = old_first + i;
         memset(&items[d], 0, sizeof items[d]);
-        item_clone(&items[d], &page->items[i]);
+        item_clone(&items[d], (const uint8_t *)page.items + (size_t)i * item_stride);
         velum_spring_init_unit(&springs[d], c->theme.omega_widget, c->theme.zeta_widget,
                                velum_item_spring_target(&items[d]));
         /* A page swap is not a user edit: the new rows start unmodified. */
@@ -327,13 +385,13 @@ void velum_set_page(velum_context_t *c, const char *page_id, const velum_page_t 
     if (!snap) c->snapshot_valid = 0;
     c->item_total = new_total;
 
-    if (page->title) {
+    if (page.title) {
         free((void *)c->pages[target_p].title);
-        c->pages[target_p].title = velum_dup_str(page->title);
+        c->pages[target_p].title = velum_dup_str(page.title);
     }
-    if (page->glyph) {
+    if (page.glyph) {
         free((void *)c->pages[target_p].glyph);
-        c->pages[target_p].glyph = velum_dup_str(page->glyph);
+        c->pages[target_p].glyph = velum_dup_str(page.glyph);
     }
     c->pages[target_p].item_count = new_count;
 

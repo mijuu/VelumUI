@@ -381,9 +381,14 @@ Consequences worth knowing:
   `velum_frame_t`. An appended field therefore reads as "not provided" instead of as garbage past
   the host's struct. `struct_size == 0` keeps meaning "the whole struct", so a zero-initialized
   custom theme is still completed from the defaults.
-- `velum_strings_t` is copied per field (`velum_copy_strings`): an old host keeps every string it
-  did declare and falls back per field for everything it did not, including under the configured
-  struct's own `strings` member. This replaces the former all-or-nothing fallback.
+- `velum_strings_t` is deep-copied (`velum_strings_dup`), and `velum_config_t::strings` is a
+  **pointer** to it rather than an embedded member. Both choices exist for the same reason: a
+  struct embedded in the middle of `velum_config_t` shifts every callback and `be` below it the
+  moment it grows, which breaks "swap the `.so`, do not rebuild the host". As a pointer, growing
+  `velum_strings_t` cannot move anything after `strings` in the config. As a deep copy, the host
+  may free or reuse its struct and its strings as soon as `create` returns. An old host that ends
+  its config before the pointer has no chrome at all and falls back to the family defaults, which
+  is the same answer as passing `NULL`.
 - Runtime chrome control is added by appending function pointers to `velum_api_t`
   (`set_gamepad_type`, `set_strings`, `open_gamepad_test`, `set_gamepad_name`), not by growing
   `velum_config_t`; `VELUM_API_VERSION` stays 1.
@@ -420,6 +425,20 @@ Consequences worth knowing:
   fields to one button without upgrading the whole array. `VELUM_STATIC_SUMMARY` was appended to
   `velum_static_style_t`, so an old host's `static_style` values keep their old meaning and a
   summary only appears when a host asks for one.
+- Host **arrays** are strided by each element's own `struct_size`, not by the size this library
+  was built with (`velum_elem_stride`): `velum_schema_t::pages`, `velum_page_t::items` and
+  `velum_item_t::actions`. A host compiled against an older, shorter descriptor is therefore read
+  at the right offset from element 1 on, and one compiled against a newer, longer descriptor is
+  safe too, because only its declared prefix is ever copied. Elements are cloned through
+  `velum_copy_struct` and `struct_size` is read with `memcpy`, so an unaligned host array is fine.
+- `velum_item_t::focusable` became `is_static`, with the opposite sense: `0` (a zero-initialized
+  descriptor) is an ordinary focusable control, and `1` marks a presentation item. A zeroed
+  descriptor being usable is the whole point; the old polarity made every hand-written schema
+  silently unfocusable if it forgot one field. The field sits at the same offset with the same
+  width, so the bytes are compatible for a host that already set it explicitly.
+- `VELUM_API_HAS(api, field)` answers "does the loaded library have this entry point" from the
+  table's own `struct_size`, so a host built against a newer header can degrade gracefully against
+  an older `.so` instead of calling through a NULL.
 - The single full-featured library is a deliberate boundary: there are no build-time feature
   flags and no plugin ABI. A capability that a host does not use costs a few KB of text and zero
   frames while idle (`want_frame` is a spring check, not a timer), which is far cheaper than

@@ -100,11 +100,6 @@ void velum_paint_select_value(velum_context_t *c,
                               int32_t disabled, int32_t focus_index);
 void velum_paint_slider(velum_context_t *c, const velum_item_t *it, int32_t focus,
                         float x, float y, float w, float h, const velum_theme_t *t, float s);
-/* A picker row's right column: the localized "Choose" verb and its `▾`. It has no value, no step
- * arrows and no state marker; the whole window and the marker open the option list. */
-void velum_paint_picker(velum_context_t *c, const velum_item_t *it, float x, float y, float w,
-                        float h, float body, const velum_theme_t *t, float s, int32_t focused,
-                        int32_t disabled, int32_t focus_index);
 /* A horizontal strip of 1-4 buttons. The strip is one focus stop: `value.i` picks the button and
  * `velum_item_pos` glides the emphasis between them. Returns the height it painted. */
 float velum_paint_action_bar(velum_context_t *c, const velum_item_t *it, float x, float y,

@@ -838,12 +838,18 @@ static void test_picker(void) {
     CHECK(find_text_in_row(c, "\xE2\x80\xB9", 0, r) == NULL &&
           find_text_in_row(c, "\xE2\x80\xBA", 0, r) == NULL,
           "a picker row must show no step arrows");
-    CHECK(find_text_in_row(c, "\xE2\x96\xBE", 0, r) != NULL,
-          "a picker row keeps its list marker");
-    CHECK(find_text_in_row(c, velum_str(c, VELUM_STR_PICK), 1, r) != NULL,
-          "a picker row shows the choose verb");
+    CHECK(find_text_in_row(c, "\xE2\x96\xBE", 0, r) == NULL,
+          "a picker row draws no list marker: the row itself is the command");
+    CHECK(find_text_in_row(c, velum_str(c, VELUM_STR_PICK), 1, r) == NULL,
+          "a picker row draws no choose verb");
     CHECK(find_text_cmd(c, "X  Reset", 2) == NULL,
           "a picker must not advertise a reset that does nothing");
+
+    /* The whole row is the button: a tap anywhere on it opens the verb list. */
+    pt_click(c, c->rows[r].x + 8.0f, c->rows[r].y + c->rows[r].h * 0.5f);
+    CHECK(c->overlay == VELUM_OVERLAY_LIST, "a tap on a picker row must open its list");
+    pad(c, VELUM_BTN_B); pad(c, 0);
+    CHECK(c->overlay == VELUM_OVERLAY_NONE, "B must close the picker list");
 
     /* Stepping and reset are inert: a picker is not a value. */
     pad(c, VELUM_BTN_RIGHT); pad(c, 0);

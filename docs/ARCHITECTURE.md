@@ -438,8 +438,9 @@ version 1.
   (value 7, so every existing kind keeps its number), reuses `actions`/`action_count` with the
   same `velum_action_btn_t` descriptors a strip uses, and adds no field to `velum_item_t`. Unlike
   a strip it is paged and keeps every button the host supplies (the four-button cap is a strip
-  layout rule, never a picker limit). `velum_strings_t` grew `pick` (the row's `Choose` verb) at
-  the end, completed from the locale preset when a host leaves it NULL, and `set_item_state` can
+  layout rule, never a picker limit). `velum_strings_t` grew `pick` at the end (reserved
+  now that the row is a plain button), completed from the locale preset when a host leaves it
+  NULL, and `set_item_state` can
   now patch a picker's verbs by button id exactly as it patches a strip's.
 - Host **arrays** are strided by each element's own `struct_size`, not by the size this library
   was built with (`velum_elem_stride`): `velum_schema_t::pages`, `velum_page_t::items` and

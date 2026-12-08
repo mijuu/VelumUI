@@ -272,8 +272,8 @@ Useful item fields:
 | `confirm_title` / `confirm_body` | Confirmation before a `ROW` action or an action button fires |
 | `actions` + `action_count` | The 1–4 buttons of a `VELUM_ITEM_ACTION_BAR`, or the options of a `VELUM_ITEM_PICKER` (paged, no button limit) |
 
-A `VELUM_ITEM_PICKER` is for a one-shot command whose argument is a choice: the row shows
-`Choose ▾`, its list has no current-value check, and choosing an option reports that option's
+A `VELUM_ITEM_PICKER` is for a one-shot command whose argument is a choice: the row is a
+plain button, its list has no current-value check, and choosing an option reports that option's
 `id` through `on_action`. It never calls `on_change` and never appears in `for_each_value`, so a
 host must not mirror it as a setting. An option with a `confirm_title` asks before it fires (on
 Cancel first when it is `destructive`), and a `disabled` option is shown but cannot be chosen:

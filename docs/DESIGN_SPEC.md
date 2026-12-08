@@ -37,10 +37,10 @@ one is a bug, not a style opinion.
    current value"; `‹ n / m ›` means paging. A list-backed value is never edited blind: the
    focused row shows its step availability and emphasizes `▾`; an arrow that cannot be used is
    hidden but keeps its slot, so the value never shifts; `A` always opens the complete list.
-   A `VELUM_ITEM_PICKER` row is the exception that proves the grammar: it shows the localized
-   verb `Choose ▾` instead of a value, has no `‹`/`›`, and `Left`/`Right` and `L2`/`R2` are
-   inert. Its list is a command list: `A` fires the chosen verb's own action and never writes a
-   value.
+   A `VELUM_ITEM_PICKER` row is the exception that proves the grammar: it is a plain button
+   that draws only its label, has no `‹`/`›`, no `▾` and no value, and `Left`/`Right` and
+   `L2`/`R2` are inert. Its list is a command list: `A` fires the chosen verb's own action and
+   never writes a value.
 6. **Token and grid discipline.** Three type sizes, a `4, 8, 12, 16, 24, 32 dp` grid, no
    half-step font sizes (no `0.82 × caption`) and no ad-hoc alphas. Derived chrome may combine
    tokens (a border is `warn` at 60% opacity); it may not invent a new ramp.
@@ -148,7 +148,7 @@ one is a bug, not a style opinion.
 
 17. **A picker is a command list, not a value.**
     `VELUM_ITEM_PICKER` is the eighth widget: a row of verbs that is opened deliberately. The
-    row draws the localized `Choose` verb and its `▾`; `A` (or a tap anywhere on the row) pushes
+    row is a plain button that draws only its label; `A` (or a tap anywhere on the row) pushes
     the same option overlay a `DROPDOWN` uses; and choosing an option fires `on_action` with that
     option's own id. It holds no value: no path calls `on_change`, there is no current-value
     check in its list, `X` is inert because there is nothing to reset, and nothing enters the
@@ -357,7 +357,7 @@ Derived chrome composes the tokens above; it adds no geometry fields:
 | overlay check | size `type_body`; right edge `pad_x` inside the overlay border; option text stops `8 dp` before the check |
 | overlay pager | height `line_caption + 16 dp`; `‹`, counter, `›` separated by `8 dp`, centred; the first/last arrow is `text_disabled`, the rest `accent` |
 | list-backed value (`DROPDOWN`, `PAGED_LIST`, collapsed `SEGMENTED`) | `42%` column: `[‹ 16] [4] [value] [4] [› 16] [4] [▾ 16]`; value `type_body`, glyphs `type_title`; every slot is always reserved; `▾` is always visible (focused `accent`, unfocused `text_secondary`, disabled `text_disabled`); a focused row also shows `‹`/`›`, omitting a boundary arrow |
-| picker (`VELUM_ITEM_PICKER`) | the same `42%` column with no step slots: `[verb] [4] [▾ 16]`; the verb is the localized `Choose`, `type_body`, `text_secondary` (`text_disabled` when unavailable); `▾` is always visible and turns `accent` on focus. Nothing in the column is a value, so nothing can truncate into a lie: a long translation ellipsises like a label |
+| picker (`VELUM_ITEM_PICKER`) | a plain button row: the label only, no control column and no value (a `right_badge`, when a host sets one, uses the `ROW` column). Nothing can truncate into a lie because there is nothing to show |
 | controller test | device pill: `surface_sunken` + 1 dp `accent` at 55% opacity, `accent` caption; Close: `surface_sunken` + 1 dp `hairline_strong`, `text_primary` body; hold bar: `surface_sunken` track + `accent` fill at `slider_track_h`, drawn **only while holding**; diagram: `surface_sunken` body with `surface_raised` controls that turn `accent` when active, stick wells with a `hairline` rest crosshair and an `accent` thumb on motion/click, `lt`/`rt` analog bars with a percentage read-out |
 | slider read-out (`VELUM_ITEM_SLIDER`) | `type_caption`, `text_secondary`, right-aligned in a column that starts at `slider_value_w` and grows to fit the formatted value, capped at 42% of the control width with the track held at 40 dp minimum. The number is **rounded half away from zero** and never prints `-0`. Decimals come from `step_f` unless the item names a `value_format`: none for a whole or zero step, one for a 0.1 multiple, two otherwise (`1.5` at step `0.5`, `1.25` at step `0.25`). `value_format` accepts literal text around exactly one `%[flags][width][.precision](f\|F\|g\|G)` conversion, with `%%` for a literal percent (`"%.0f%%"` → `85%`, `"%+.1f dB"` → `+3.5 dB`); any other conversion, a second conversion or no conversion rejects the whole format and the auto form is used, so a host typo can never reach `printf` |
 | section header (`VELUM_STATIC_SECTION`) | height `section_h`; `text_secondary` caption baseline sitting on a 1 dp `hairline` rule at the band's bottom edge; no box, no background |
@@ -379,8 +379,8 @@ Each field is independent: a NULL field falls back to its English default, so a 
 only the hint bar or only the modal buttons. The full set is: the four hint-bar slots, `cancel`,
 `confirm`, `restart_badge`, `settings_title`, `confirm_title`, `reset_to_default`,
 `page_counter_format` (a two-int printf format), `hint_page` (the `← / →` paging slot shown
-only inside a multi-page overlay; `L2 / R2` still page), and `pick` (the `Choose` verb in a
-`PICKER` row). `padtest_title`, `padtest_close`,
+only inside a multi-page overlay; `L2 / R2` still page), and `pick` (reserved: a
+`PICKER` row is a plain button and no longer draws it). `padtest_title`, `padtest_close`,
 `padtest_hold_exit` and `padtest_hint` belong to the controller test; `padtest_hold_exit` is
 family-aware when left NULL (`Hold ○ to exit` on PlayStation, `Hold A to exit` on Switch,
 `Hold B to exit` otherwise) so a host that only sets `gamepad_type` still gets the right glyph.
@@ -654,9 +654,9 @@ blur still runs once per `backdrop_revision`.
   `text_secondary` at rest and `text_disabled` on a disabled row; only the actionable step arrows
   are `accent` too. `Left`/`Right` still step the value, and the overlay keeps its check, pager
   and current-page opening.
-- A `PICKER` row uses the same `42%` control column with only the verb and the marker:
-  `Choose ▾` (localized), no step slots and no value. It is a command, so its whole row is the
-  button: `A` or a tap anywhere on it opens the list, whose verbs have no check.
+- A `PICKER` row is a plain button: the label only, no control column and no value. It is a
+  command, so its whole row is the button: `A` or a tap anywhere on it opens the list, whose
+  verbs have no check.
 
 ### Toast chrome
 
@@ -1176,8 +1176,7 @@ Root UP activation:
 Every widget in the table has its own control column, so its label is a focus target and nothing
 else. A plain `ROW` (a confirm or action row) has no control column: the row itself is the
 button, so its label keeps the row's `A` semantics and a tap anywhere on it still activates. A
-`PICKER` is a command as well, so even though it draws a `Choose ▾` window, the whole row is its
-button and a tap on the label opens the list instead of only focusing.
+`PICKER` is a command as well, so the whole row is its button and a tap on the label opens the list instead of only focusing.
 
 Touch targets: tabs, rows, switch pills, overlay rows, pager arrows and modal buttons reach at
 least 44 dp. Segmented cells get 44 dp of height and keep their equal cell width. The dense

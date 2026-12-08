@@ -129,9 +129,10 @@
       .id = (id_), .kind = VELUM_ITEM_ACTION_BAR,                                     \
       .actions = (btns_), .action_count = (count_), __VA_ARGS__ }
 
-/* A one-shot command list: the row shows `Choose ▾`, its list draws no check, and choosing a
- * verb fires on_action with that button's id. It holds no value and never calls on_change. Few
- * verbs fit a strip; many (saves to import, files to overwrite) belong here. */
+/* A one-shot command list behind a button row: the row draws only its label, its list draws no
+ * check, and choosing a verb fires on_action with that button's id. It holds no value and never
+ * calls on_change. Few verbs fit a strip; many (saves to import, files to overwrite) belong
+ * here. */
 #define VELUM_PICKER(id_, label_, btns_, count_) VELUM_PICKER_EX(id_, label_, btns_, count_, )
 
 #define VELUM_PICKER_EX(id_, label_, btns_, count_, ...)                             \

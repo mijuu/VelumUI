@@ -263,8 +263,9 @@ typedef enum velum_item_kind_t {
     VELUM_ITEM_DROPDOWN   = 4,  /* many choices, in a pushed overlay */
     VELUM_ITEM_PAGED_LIST = 5,  /* many choices, paged, committed on open */
     VELUM_ITEM_ACTION_BAR = 6,  /* a horizontal strip of 1-4 action buttons */
-    /* A list of verbs, opened deliberately: the row shows `Choose ▾`, A opens the options in
-     * the overlay, and the selected option fires on_action with its own id (after its own
+    /* A list of verbs behind a button row. The row is the command: it draws only its label (and
+     * a `right_badge` when the host sets one), A or a tap anywhere on the row opens the verbs in
+     * the overlay, and the chosen verb fires on_action with its own id (after its own
      * confirmation, when it declares one). It holds no value: nothing is written and on_change
      * never fires. Use it when a strip would be too narrow and a list-backed value would lie
      * about state (import a save, overwrite a file). */
@@ -601,7 +602,8 @@ typedef struct velum_strings_t {
     const char *info_close;         /* "Close" */
     const char *info_scroll_hint;   /* "↑ / ↓  Scroll" */
 
-    /* A picker row's right-hand column (appended: hosts must recompile). "Choose". */
+    /* Reserved (appended: hosts must recompile). A picker row is a plain button and no longer
+     * draws a "Choose" verb; the field stays for ABI, so an older host keeps its layout. */
     const char *pick;
 } velum_strings_t;
 

@@ -491,11 +491,12 @@ static void draw_focusable_row(velum_context_t *c, const velum_layout_t *L,
         case VELUM_ITEM_SLIDER: right_w = cw * 0.42f; break;
         case VELUM_ITEM_SEGMENTED: right_w = cw * 0.50f; break;
         case VELUM_ITEM_DROPDOWN:
-        case VELUM_ITEM_PAGED_LIST:
-        case VELUM_ITEM_PICKER: right_w = cw * 0.42f; break;
+        case VELUM_ITEM_PAGED_LIST: right_w = cw * 0.42f; break;
         case VELUM_ITEM_ROW:
+        case VELUM_ITEM_PICKER:
             /* A row's right column is exactly as wide as its badge: a reserved 32% would
-             * leave the label short of a short badge and make the column look hollow. */
+             * leave the label short of a short badge and make the column look hollow. A picker
+             * is the same button row and normally carries no badge, so it draws nothing there. */
             right_w = (it->right_badge && *it->right_badge)
                           ? velum_measure(c, it->right_badge, 1, body) + t->pad_x * s
                           : 0.0f;
@@ -687,10 +688,6 @@ static void draw_focusable_row(velum_context_t *c, const velum_layout_t *L,
         case VELUM_ITEM_PAGED_LIST:
             velum_paint_select_value(c, it, wx, y, right_w, rh, body, t, s, focused,
                                      it->disabled, p->vis_index);
-            break;
-        case VELUM_ITEM_PICKER:
-            velum_paint_picker(c, it, wx, y, right_w, rh, body, t, s, focused, it->disabled,
-                               p->vis_index);
             break;
         case VELUM_ITEM_ROW:
         default: {

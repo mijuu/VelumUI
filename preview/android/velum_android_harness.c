@@ -20,6 +20,7 @@
 
 #include "velum.h"
 #include "../scenarios.h"
+#include "../frame.h"
 #include "velum_android_window.h"
 
 #define TAG "velumharness"
@@ -47,59 +48,6 @@ static int64_t now_ns(void) {
     return (int64_t)ts.tv_sec * 1000000000ll + ts.tv_nsec;
 }
 
-static void make_game_frame(uint8_t *px, int w, int h) {
-    for (int y = 0; y < h; ++y) {
-        float v = (float)y / (float)(h > 1 ? h - 1 : 1);
-        for (int x = 0; x < w; ++x) {
-            float u = (float)x / (float)(w > 1 ? w - 1 : 1);
-            float sky = powf(v, 1.35f);
-            float r = 14.0f + 150.0f * sky * sky;
-            float g = 26.0f + 96.0f * sky * sky;
-            float b = 46.0f + 40.0f * (1.0f - sky);
-            float dx = (u - 0.68f) * 1.7f, dy = (v - 0.52f) * 1.1f;
-            float d = sqrtf(dx * dx + dy * dy);
-            float glow = expf(-d * d * 26.0f);
-            r += 210.0f * glow; g += 150.0f * glow; b += 70.0f * glow;
-            float ridge = 0.50f + 0.055f * sinf(u * 9.0f + 0.7f) + 0.028f * sinf(u * 23.0f + 2.1f);
-            if (v > ridge) {
-                float depth = (v - ridge) * 3.4f;
-                float shade = 0.42f + 0.30f * depth;
-                r = 10.0f + 26.0f * shade; g = 18.0f + 34.0f * shade; b = 30.0f + 46.0f * shade;
-            }
-            float ridge2 = 0.62f + 0.045f * sinf(u * 6.0f + 3.4f);
-            if (v > ridge2) {
-                float depth = (v - ridge2) * 4.0f;
-                r = 8.0f + 12.0f * depth; g = 13.0f + 15.0f * depth; b = 22.0f + 18.0f * depth;
-            }
-            if (v > 0.70f) {
-                float fy = (v - 0.70f) / 0.30f;
-                float z = 1.0f / (fy + 0.06f);
-                float gx = fabsf(fmodf(u * 26.0f * z, 1.0f) - 0.5f);
-                float gz = fabsf(fmodf(z * 6.0f, 1.0f) - 0.5f);
-                float line = fminf(gx, gz);
-                float lum = 1.0f - fminf(line / 0.045f, 1.0f);
-                r += 90.0f * lum * (0.3f + 0.7f * (1.0f - fy));
-                g += 190.0f * lum * (0.3f + 0.7f * (1.0f - fy));
-                b += 210.0f * lum * (0.3f + 0.7f * (1.0f - fy));
-            }
-            for (int k = 0; k < 2; ++k) {
-                float bx = k ? 0.80f : 0.20f, by = k ? 0.60f : 0.44f;
-                if (fabsf(u - bx) < 0.085f && fabsf(v - by) < 0.16f) {
-                    float t = (v - (by - 0.16f)) / 0.32f;
-                    r = k ? 200.0f - 90.0f * t : 40.0f + 40.0f * t;
-                    g = k ? 90.0f + 40.0f * t : 180.0f - 60.0f * t;
-                    b = k ? 60.0f + 30.0f * t : 210.0f - 40.0f * t;
-                }
-            }
-            uint8_t *p = px + ((size_t)y * w + x) * 4;
-            p[0] = (uint8_t)(r < 0 ? 0 : r > 255 ? 255 : r);
-            p[1] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
-            p[2] = (uint8_t)(b < 0 ? 0 : b > 255 ? 255 : b);
-            p[3] = 255;
-        }
-    }
-}
-
 static void teardown(void) {
     if (g_ui) { g_api->destroy(g_ui); g_ui = NULL; }
     if (g_vk) { aw_host_destroy(g_vk); g_vk = NULL; }
@@ -113,7 +61,7 @@ static int setup(int w, int h) {
     const int gw = 1280, gh = 720;
     uint8_t *game = (uint8_t *)malloc((size_t)gw * gh * 4);
     if (!game) return 0;
-    make_game_frame(game, gw, gh);
+    velum_preview_frame(game, gw, gh, VELUM_PREVIEW_SCENE_DEFAULT);
     g_vk = aw_host_create(g_app->window, w, h, game, gw, gh);
     free(game);
     if (!g_vk) { LOGI("aw_host_create failed at %dx%d", w, h); return 0; }

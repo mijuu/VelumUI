@@ -4,8 +4,10 @@
  *   ./build/velum_preview                       interactive window (keyboard/mouse)
  *   ./build/velum_preview --headless --out x.png [options]
  *
- * The backdrop is a procedurally generated pseudo-game frame, deliberately 16:9 inside a wider
- * target so the aspect-cover ambient fill and the safe-area layout are both exercised. */
+ * The backdrop is a procedurally generated game frame (a painted dusk over a still lake:
+ * clouds, sun, mountains and water detail), deliberately 16:9 inside a wider target so the
+ * aspect-cover ambient fill and the safe-area layout are both exercised. No image file is
+ * involved. */
 
 #import <Cocoa/Cocoa.h>
 #import <Metal/Metal.h>
@@ -25,83 +27,11 @@
 #include "velum.h"
 #include "scenarios.h"
 #include "vk_host.h"
+#include "frame.h"
 
-/* ---------------------------------------------------------------------------------------------
- * Procedural "game frame"
- * ------------------------------------------------------------------------------------------- */
+/* The preview scene is selected by --scene; preview/frame.c owns the pixels. */
+static velum_preview_scene_t g_scene = VELUM_PREVIEW_SCENE_DEFAULT;
 
-static void make_game_frame(uint8_t *px, int w, int h) {
-    for (int y = 0; y < h; ++y) {
-        float v = (float)y / (float)(h > 1 ? h - 1 : 1);
-        for (int x = 0; x < w; ++x) {
-            float u = (float)x / (float)(w > 1 ? w - 1 : 1);
-
-            /* Sky: deep teal to warm horizon. */
-            float sky = powf(v, 1.35f);
-            float r = 14.0f + 150.0f * sky * sky;
-            float g = 26.0f + 96.0f * sky * sky;
-            float b = 46.0f + 40.0f * (1.0f - sky);
-
-            /* Sun glow near the horizon. */
-            float dx = (u - 0.68f) * 1.7f, dy = (v - 0.52f) * 1.1f;
-            float d = sqrtf(dx * dx + dy * dy);
-            float glow = expf(-d * d * 26.0f);
-            r += 210.0f * glow; g += 150.0f * glow; b += 70.0f * glow;
-
-            /* Distant ridges. */
-            float ridge = 0.50f + 0.055f * sinf(u * 9.0f + 0.7f) + 0.028f * sinf(u * 23.0f + 2.1f);
-            if (v > ridge) {
-                float depth = (v - ridge) * 3.4f;
-                float shade = 0.42f + 0.30f * depth;
-                r = 10.0f + 26.0f * shade;
-                g = 18.0f + 34.0f * shade;
-                b = 30.0f + 46.0f * shade;
-            }
-
-            /* A second, nearer ridge. */
-            float ridge2 = 0.62f + 0.045f * sinf(u * 6.0f + 3.4f);
-            if (v > ridge2) {
-                float depth = (v - ridge2) * 4.0f;
-                r = 8.0f + 12.0f * depth;
-                g = 13.0f + 15.0f * depth;
-                b = 22.0f + 18.0f * depth;
-            }
-
-            /* Perspective grid floor. */
-            if (v > 0.70f) {
-                float fy = (v - 0.70f) / 0.30f;
-                float z = 1.0f / (fy + 0.06f);
-                float gx = fabsf(fmodf(u * 26.0f * z, 1.0f) - 0.5f);
-                float gz = fabsf(fmodf(z * 6.0f, 1.0f) - 0.5f);
-                float line = fminf(gx, gz);
-                float aa = 0.045f;
-                float lum = 1.0f - fminf(line / aa, 1.0f);
-                r += 90.0f * lum * (0.3f + 0.7f * (1.0f - fy));
-                g += 190.0f * lum * (0.3f + 0.7f * (1.0f - fy));
-                b += 210.0f * lum * (0.3f + 0.7f * (1.0f - fy));
-            }
-
-            /* Two floating blocks, so the blur has edges to soften. */
-            for (int k = 0; k < 2; ++k) {
-                float bx = k ? 0.80f : 0.20f;
-                float by = k ? 0.60f : 0.44f;
-                float bw = 0.085f, bh = 0.16f;
-                if (fabsf(u - bx) < bw && fabsf(v - by) < bh) {
-                    float t = (v - (by - bh)) / (2.0f * bh);
-                    r = k ? 200.0f - 90.0f * t : 40.0f + 40.0f * t;
-                    g = k ? 90.0f + 40.0f * t : 180.0f - 60.0f * t;
-                    b = k ? 60.0f + 30.0f * t : 210.0f - 40.0f * t;
-                }
-            }
-
-            uint8_t *p = px + ((size_t)y * w + x) * 4;
-            p[0] = (uint8_t)(r < 0 ? 0 : r > 255 ? 255 : r);
-            p[1] = (uint8_t)(g < 0 ? 0 : g > 255 ? 255 : g);
-            p[2] = (uint8_t)(b < 0 ? 0 : b > 255 ? 255 : b);
-            p[3] = 255;
-        }
-    }
-}
 
 /* -1 = the procedural frame, 0..255 = a flat grey. Renderer state, not scenario data. */
 static int g_flat_background = -1;
@@ -121,7 +51,7 @@ typedef struct {
 static uint8_t *make_game_pixels(int w, int h) {
     uint8_t *px = (uint8_t *)malloc((size_t)w * h * 4);
     if (!px) return NULL;
-    make_game_frame(px, w, h);
+    velum_preview_frame(px, w, h, g_scene);
     /* A flat backdrop isolates the composited contrast from the frame's own gradients. */
     if (g_flat_background >= 0) {
         uint8_t v = (uint8_t)g_flat_background;
@@ -217,6 +147,7 @@ typedef struct {
     const char *out;
     const char *preset;
     const char *theme;
+    const char *scene;       /* castle | desert | volcano | orbit */
     const char *font_path;   /* optional primary face file; NULL = platform chain */
     int zh;
     int srgb;
@@ -1659,6 +1590,7 @@ int main(int argc, char **argv) {
     o.out = "build/snapshot.png";
     o.preset = "drawer";
     o.theme = "obsidian";
+    o.scene = "castle";
     o.srgb = 1;
     o.pad_type = "auto";
     o.backend = "metal";
@@ -1672,6 +1604,7 @@ int main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--out") && i + 1 < argc) o.out = argv[++i];
         else if (!strcmp(argv[i], "--preset") && i + 1 < argc) o.preset = argv[++i];
         else if (!strcmp(argv[i], "--theme") && i + 1 < argc) o.theme = argv[++i];
+        else if (!strcmp(argv[i], "--scene") && i + 1 < argc) o.scene = argv[++i];
         else if (!strcmp(argv[i], "--font") && i + 1 < argc) o.font_path = argv[++i];
         else if (!strcmp(argv[i], "--lang") && i + 1 < argc) o.zh = !strcmp(argv[++i], "zh");
         else if (!strcmp(argv[i], "--srgb") && i + 1 < argc) o.srgb = atoi(argv[++i]);
@@ -1713,7 +1646,8 @@ int main(int argc, char **argv) {
             printf("usage:\n"
                    "  interactive: %s [--edge] [--case CASE] [window options]\n"
                    "  headless:    %s --headless --out p.png [--case CASE] [options]\n"
-                   "options: --preset drawer|card --theme obsidian|slate|parchment|blackout|gunmetal|phosphor --lang en|zh "
+                   "options: --preset drawer|card --theme obsidian|slate|parchment|blackout|gunmetal|phosphor "
+                   "--scene castle|desert|volcano|orbit --lang en|zh "
                    "--srgb 0|1 --modal --dropdown --paged --changed --stepper "
                    "--stepper-last --long-segmented --toast --long --size WxH\n"
                    "  --font PATH  optional primary face file (falls back to the platform chain)\n"
@@ -1744,6 +1678,14 @@ int main(int argc, char **argv) {
             return 0;
         }
     }
+
+    int scene_idx = velum_preview_scene_from_name(o.scene);
+    if (scene_idx < 0) {
+        fprintf(stderr, "velum preview: unknown --scene '%s' (castle|desert|volcano|orbit)\n",
+                o.scene);
+        return 2;
+    }
+    g_scene = (velum_preview_scene_t)scene_idx;
 
     if (o.case_name && !case_known(o.case_name)) {
         fprintf(stderr, "velum preview: unknown case '%s'\navailable cases:\n", o.case_name);

@@ -26,8 +26,8 @@ import sys
 import zipfile
 
 HARNESS = "preview/android/velum_android_harness.c"
-HARNESS_EXTRA = ("preview/scenarios.c", "preview/frame.c",
-                 "preview/android/velum_android_window.c")
+HARNESS_EXTRA = ("preview/scenarios.c", "preview/demo_host.c", "preview/frame.c",
+                 "preview/vk_window_host.c")
 PACKAGE = "org.nx2a.velumharness"
 
 

@@ -144,8 +144,10 @@ ifeq ($(UNAME_S),Darwin)
 VK_HOST_OBJ := $(BUILD)/vk_host.o
 FRAME_OBJ   := $(BUILD)/frame.o
 MTL_OBJ     := $(BUILD)/velum_metal.o
-# The previewer's scenario tree is plain C11, so it builds without any framework.
+# The previewer's scenario tree and its host demo model are plain C11, so they build without any
+# framework; the Android harness compiles the same two files.
 SCENARIOS_OBJ := $(BUILD)/scenarios.o
+DEMO_OBJ      := $(BUILD)/demo_host.o
 
 DYLIB := $(BUILD)/libvelum.dylib
 PREVIEW := $(BUILD)/velum_preview
@@ -173,6 +175,9 @@ $(VK_HOST_OBJ): preview/vk_host.c | $(BUILD)
 $(SCENARIOS_OBJ): preview/scenarios.c preview/scenarios.h | $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
+$(DEMO_OBJ): preview/demo_host.c preview/demo_host.h preview/scenarios.h | $(BUILD)
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
 $(FRAME_OBJ): preview/frame.c preview/frame.h | $(BUILD)
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
@@ -182,9 +187,9 @@ $(BUILD)/velum_metal.o: src/metal/velum_metal.m | $(BUILD)
 $(DYLIB): $(CORE_OBJ) $(VK_OBJ) $(FONT_CT) $(MTL_OBJ)
 	$(CC) -dynamiclib -install_name @rpath/libvelum.dylib -o $@ $^ $(FRAMEWORKS)
 
-$(PREVIEW): preview/mac_preview.m $(SCENARIOS_OBJ) $(VK_HOST_OBJ) $(FRAME_OBJ) $(DYLIB)
+$(PREVIEW): preview/mac_preview.m $(SCENARIOS_OBJ) $(DEMO_OBJ) $(VK_HOST_OBJ) $(FRAME_OBJ) $(DYLIB)
 	$(CC) $(OBJCFLAGS) -MMD -MP -MF $(BUILD)/velum_preview.d -o $@ preview/mac_preview.m \
-		$(SCENARIOS_OBJ) $(VK_HOST_OBJ) $(FRAME_OBJ) -L$(BUILD) -lvelum -Wl,-rpath,@loader_path \
+		$(SCENARIOS_OBJ) $(DEMO_OBJ) $(VK_HOST_OBJ) $(FRAME_OBJ) -L$(BUILD) -lvelum -Wl,-rpath,@loader_path \
 		-framework Cocoa -framework Metal -framework QuartzCore -framework ImageIO \
 		-framework CoreGraphics -framework CoreText -framework CoreVideo \
 		-framework GameController
@@ -227,11 +232,14 @@ $(BUILD)/ft/libvelum.dylib: $(CORE_OBJ) $(VK_OBJ) $(BUILD)/ft/velum_font_ft.o $(
 $(BUILD)/ft/scenarios.o: preview/scenarios.c preview/scenarios.h | $(BUILD)/ft
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
+$(BUILD)/ft/demo_host.o: preview/demo_host.c preview/demo_host.h preview/scenarios.h | $(BUILD)/ft
+	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
 $(BUILD)/ft/frame.o: preview/frame.c preview/frame.h | $(BUILD)/ft
 	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
 
-$(BUILD)/ft/velum_preview: preview/mac_preview.m $(BUILD)/ft/scenarios.o $(BUILD)/ft/vk_host.o $(BUILD)/ft/frame.o $(BUILD)/ft/libvelum.dylib
-	$(CC) $(OBJCFLAGS) -o $@ preview/mac_preview.m $(BUILD)/ft/scenarios.o $(BUILD)/ft/vk_host.o $(BUILD)/ft/frame.o \
+$(BUILD)/ft/velum_preview: preview/mac_preview.m $(BUILD)/ft/scenarios.o $(BUILD)/ft/demo_host.o $(BUILD)/ft/vk_host.o $(BUILD)/ft/frame.o $(BUILD)/ft/libvelum.dylib
+	$(CC) $(OBJCFLAGS) -o $@ preview/mac_preview.m $(BUILD)/ft/scenarios.o $(BUILD)/ft/demo_host.o $(BUILD)/ft/vk_host.o $(BUILD)/ft/frame.o \
 		-L$(BUILD)/ft -lvelum -Wl,-rpath,@loader_path \
 		-framework Cocoa -framework Metal -framework QuartzCore -framework ImageIO \
 		-framework CoreGraphics -framework CoreText -framework CoreVideo \

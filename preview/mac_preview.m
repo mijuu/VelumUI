@@ -27,8 +27,12 @@
 
 #include "velum.h"
 #include "scenarios.h"
+#include "demo_host.h"
 #include "vk_host.h"
 #include "frame.h"
+
+/* Defined with the interactive host; the headless snapshotter arms it too. */
+static void preview_on_change(void *user, const char *item_id, velum_value_t value);
 
 /* The preview scene is selected by --scene; preview/frame.c owns the pixels. */
 static velum_preview_scene_t g_scene = VELUM_PREVIEW_SCENE_DEFAULT;
@@ -496,95 +500,16 @@ static void settle_frames(const velum_api_t *api, velum_context_t *ui, int64_t *
     }
 }
 
-static void set_value_i(const velum_api_t *api, velum_context_t *ui, const char *id, int32_t v) {
-    velum_value_t val;
-    memset(&val, 0, sizeof val);
-    val.i = v;
-    api->set_value(ui, id, &val);
-}
-
 /* ---------------------------------------------------------------------------------------------
- * The cheat file, as the host models it
- *
- * This is the split the whole design rests on: the host parses the file, knows which codes exist
- * and what they do, and decides what a change means. The library is told the shape and the
- * counts; it never parses anything and never reads a value to build its own chrome.
+ * The host demo model: the cheat file, the page swaps and the badge live in preview/demo_host.c,
+ * shared with the Android harness so both hosts behave the same.
  * ------------------------------------------------------------------------------------------- */
 
-static char g_cheat_badge[32];      /* the live "已启用 N / 6" badge, rebuilt on every change */
-static int g_cheat_active_n = 0;
-
-/* The one context and api table the host holds. Declared here because the host-side change
- * handler and the cheat actions both need them; the interactive section below owns the rest. */
+/* The one context and api table the host holds. Declared here because the host-side callbacks
+ * and the scenario setup both need them; the interactive section below owns the rest. */
 static velum_context_t *g_ui;
 static const velum_api_t *g_api;
-
-/* Refresh the two pieces of chrome that depend on how many codes are on. Both are cheap,
- * id-less writes: an existing row changes its badge and its disabled flag, nothing else moves. */
-static void cheats_refresh(const velum_api_t *api, velum_context_t *ui) {
-    if (!api || !ui) return;
-    g_cheat_active_n = velum_scenario_cheats_active();
-    snprintf(g_cheat_badge, sizeof g_cheat_badge,
-             velum_scenario_zh ? "已启用 %d / %d" : "%d / %d active", g_cheat_active_n, VELUM_SCENARIO_CHEAT_TOTAL);
-    /* The count belongs to the file, so it lives on the file's own line. */
-    api->set_item_state(ui, "c_file", -1, g_cheat_badge);
-    /* Nothing to disable once every code is already off. */
-    api->set_item_state(ui, "c_disable_all", g_cheat_active_n == 0 ? 1 : 0, NULL);
-}
-
-/* A value the user changed in the library. The host owns what happens next: here it only keeps
- * the counts honest. A real host would write the flag into the game's memory. */
-static void preview_on_change(void *user, const char *item_id, velum_value_t value) {
-    if (!user) return;
-    velum_context_t *ctx = *(velum_context_t **)user;
-    if (!ctx) return;
-    /* The library reports; the host decides. Mirroring the value into the host's own model is
-     * what a real host would do before writing it into the game. */
-    if (item_id) {
-        for (int i = 0; i < velum_scenario_cheat_count; ++i) {
-            velum_item_t *it = &velum_scenario_cheat_items[i];
-            if (it->id && !strcmp(it->id, item_id)) { it->value = value; break; }
-        }
-    }
-    cheats_refresh(g_api, ctx);
-}
-
-/* Page-level actions. Each one is a `set_page`, so the other pages, their edited values and the
- * focus row all survive: importing a file is not a reason to throw the menu away. */
-static void cheats_action(const velum_api_t *api, velum_context_t *ui, int64_t *now,
-                          const char *id) {
-    if (!api || !ui || !id) return;
-    if (!strcmp(id, "c_import") || !strcmp(id, "c_reimport")) {
-        api->set_page(ui, "cheats", &velum_scenario_page_cheats_loaded);
-        cheats_refresh(api, ui);
-        api->post_toast_ex(ui, velum_scenario_zh ? "已导入金手指文件：6 条" : "Cheat file imported: 6 codes",
-                           VELUM_TOAST_ICON_SUCCESS, 3000);
-    } else if (!strcmp(id, "c_disable_all")) {
-        for (int i = 0; i < velum_scenario_cheat_count; ++i) {
-            velum_item_t *it = &velum_scenario_cheat_items[i];
-            if (it->is_static || it->kind != VELUM_ITEM_SWITCH) continue;
-            it->value.i = 0;
-            set_value_i(api, ui, it->id, 0);
-        }
-        cheats_refresh(api, ui);
-        api->post_toast_ex(ui, velum_scenario_zh ? "已禁用全部金手指" : "All cheats disabled",
-                           VELUM_TOAST_ICON_INFO, 2200);
-    } else if (!strcmp(id, "c_clear")) {
-        for (int i = 0; i < velum_scenario_cheat_count; ++i) {
-            velum_item_t *it = &velum_scenario_cheat_items[i];
-            if (it->is_static == 0 && it->kind == VELUM_ITEM_SWITCH) { it->value.i = 0; it->default_value.i = 0; }
-        }
-        api->set_page(ui, "cheats", &velum_scenario_page_cheats_empty);
-        api->post_toast_ex(ui, velum_scenario_zh ? "已清除所有金手指" : "All cheats cleared",
-                           VELUM_TOAST_ICON_WARN, 2600);
-    } else if (!strcmp(id, "c_arrows")) {
-        /* A one-shot code: it fires and switches itself back off. */
-        set_value_i(api, ui, "c_arrows", 0);
-        api->post_toast_ex(ui, velum_scenario_zh ? "补满箭矢：已生效" : "Refill Arrows applied",
-                           VELUM_TOAST_ICON_SUCCESS, 2200);
-    }
-    (void)now;
-}
+static velum_demo_t g_demo;        /* cfg.user: the shared host model's api/context pair */
 
 /* Puts an open context on page 3 in one of the cheat states. Shared by the headless
  * snapshotter and the interactive window. */
@@ -594,7 +519,7 @@ static void run_cheats_scene(const velum_api_t *api, velum_context_t *ui, int64_
     settle_frames(api, ui, now, 20);
     if (loaded) {
         api->set_page(ui, "cheats", &velum_scenario_page_cheats_loaded);
-        cheats_refresh(api, ui);
+        velum_demo_refresh(&g_demo);
         settle_frames(api, ui, now, 20);
     }
     if (jump) {
@@ -705,7 +630,7 @@ static void run_case(const velum_api_t *api, velum_context_t *ui, int64_t *now,
 
     press_n(api, ui, now, VELUM_BTN_R1, 5);   /* page index 5: Edge cases */
     settle_frames(api, ui, now, 120);        /* the page enter spring, before the rows are walked */
-    if (id) set_value_i(api, ui, id, val);
+    if (id) velum_demo_set_value(&g_demo, id, val);
     press_n(api, ui, now, VELUM_BTN_DOWN, row);
     if (open) press_btn(api, ui, now, VELUM_BTN_A);
     if (!strcmp(cn, "picker-confirm")) {
@@ -881,6 +806,7 @@ static int run_headless(const opts_t *o) {
         cfg.locale = o->locale ? o->locale : (o->zh ? "zh-Hans" : "en");
         cfg.font_path = o->font_path;
         cfg.display_class = o->display_class;
+        cfg.user = &g_demo;
 
         int W = o->w, H = o->h;
 
@@ -904,6 +830,8 @@ static int run_headless(const opts_t *o) {
 
         const velum_api_t *api = velum_get_api(VELUM_API_VERSION);
         velum_context_t *ui = api->create(&cfg);
+        g_demo.api = api;
+        g_demo.ctx = ui;
         if (!ui) {
             fprintf(stderr, "velum preview: context creation failed\n");
             if (vk) vk_host_destroy(vk);
@@ -1262,15 +1190,21 @@ static void submit_input(void) {
 /* "Controller Test" on the Gamepad page: the surface is the library's, the page is the host's.
  * `user` is the address of the live context pointer (it is replaced by the 't' layout swap),
  * so the callback never holds a stale context. */
+/* A value the user changed in the library: the shared demo model mirrors it and refreshes the
+ * file's chrome. The library never does either; it only reports the id and the value. */
+static void preview_on_change(void *user, const char *item_id, velum_value_t value) {
+    velum_demo_on_change(user, item_id, value);
+}
+
 static void preview_on_action(void *user, const char *item_id) {
-    if (!user || !item_id) return;
-    velum_context_t *ctx = *(velum_context_t **)user;
-    if (!ctx) return;
+    velum_demo_t *d = (velum_demo_t *)user;
+    if (!d || !item_id) return;
+    /* The controller test is previewer chrome, not part of the cheat model. */
     if (!strcmp(item_id, "pad_test")) {
-        g_api->open_gamepad_test(ctx, g_now);
+        g_api->open_gamepad_test(d->ctx, g_now);
         return;
     }
-    cheats_action(g_api, ctx, &g_now, item_id);
+    velum_demo_on_action(d, item_id);
 }
 
 /* The menu is gone and the previewer is the only thing on screen: leave the way back visible
@@ -1433,8 +1367,10 @@ static void interactive_rebuild(void) {
     cfg.font_path = g_font_path;
     cfg.on_action = preview_on_action;
     cfg.on_closed = preview_on_closed;
-    cfg.user = &g_ui;
+    cfg.user = &g_demo;
     g_ui = g_api->create(&cfg);
+    g_demo.api = g_api;
+    g_demo.ctx = g_ui;
     if (!g_ui) return;
     g_api->set_schema(g_ui, &velum_scenario_schema);
     g_api->set_on_change(g_ui, preview_on_change);

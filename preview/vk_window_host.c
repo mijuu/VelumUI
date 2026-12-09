@@ -1,16 +1,44 @@
-#include "velum_android_window.h"
+#include "vk_window_host.h"
 
+#if defined(_WIN32)
+#define VK_USE_PLATFORM_WIN32_KHR
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#endif
 #include <vulkan/vulkan.h>
+#if defined(_WIN32)
+#include <vulkan/vulkan_win32.h>
+#else
 #include <vulkan/vulkan_android.h>
-
 #include <android/log.h>
-#define ALOGE(...) __android_log_print(ANDROID_LOG_ERROR, "velumharness", __VA_ARGS__)
 #include <dlfcn.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-struct aw_host {
+/* The platform loader shim. Windows links nothing: vulkan-1.dll is opened by name, exactly like
+ * the backend resolves its entry points. Android's loader is the only choice there. */
+#if defined(_WIN32)
+#define VWH_LOG(...) do { fprintf(stderr, __VA_ARGS__); fputc('\n', stderr); } while (0)
+typedef void (*vwh_loader_fn)(void);
+static void *loader_open(void) { return (void *)LoadLibraryA("vulkan-1.dll"); }
+static vwh_loader_fn loader_sym(void *lib, const char *name) {
+    return (vwh_loader_fn)GetProcAddress((HMODULE)lib, name);
+}
+static void loader_close(void *lib) { if (lib) FreeLibrary((HMODULE)lib); }
+#else
+#define VWH_LOG(...) __android_log_print(ANDROID_LOG_ERROR, "velumharness", __VA_ARGS__)
+typedef void (*vwh_loader_fn)(void);
+static void *loader_open(void) { return dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL); }
+static vwh_loader_fn loader_sym(void *lib, const char *name) {
+    return (vwh_loader_fn)dlsym(lib, name);
+}
+static void loader_close(void *lib) { if (lib) dlclose(lib); }
+#endif
+
+struct vwh_host {
     void *lib;
     VkInstance inst;
     VkSurfaceKHR surface;
@@ -95,15 +123,15 @@ struct aw_host {
 #define LOAD_INST(h, name)                                                        \
     do {                                                                          \
         (h)->name = (PFN_vk##name)(h)->gipa((h)->inst, "vk" #name);                \
-        if (!(h)->name) { ALOGE("aw_host: missing vk%s", #name); goto fail; } \
+        if (!(h)->name) { VWH_LOG("vkhost: missing vk%s", #name); goto fail; } \
     } while (0)
 #define LOAD_DEV(h, name)                                                         \
     do {                                                                          \
         (h)->name = (PFN_vk##name)(h)->gdpa((h)->dev, "vk" #name);                 \
-        if (!(h)->name) { ALOGE("aw_host: missing vk%s", #name); return 0; } \
+        if (!(h)->name) { VWH_LOG("vkhost: missing vk%s", #name); return 0; } \
     } while (0)
 
-static int32_t mem_type_for(const aw_host *h, uint32_t bits, VkMemoryPropertyFlags want) {
+static int32_t mem_type_for(const vwh_host *h, uint32_t bits, VkMemoryPropertyFlags want) {
     VkPhysicalDeviceMemoryProperties mp;
     h->GetPhysicalDeviceMemoryProperties(h->phys, &mp);
     for (uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
@@ -113,7 +141,7 @@ static int32_t mem_type_for(const aw_host *h, uint32_t bits, VkMemoryPropertyFla
     return -1;
 }
 
-static int bind_image(aw_host *h, VkImage img, VkDeviceMemory *mem) {
+static int bind_image(vwh_host *h, VkImage img, VkDeviceMemory *mem) {
     VkMemoryRequirements req;
     h->GetImageMemoryRequirements(h->dev, img, &req);
     int32_t t = mem_type_for(h, req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
@@ -128,7 +156,7 @@ static int bind_image(aw_host *h, VkImage img, VkDeviceMemory *mem) {
     return h->BindImageMemory(h->dev, img, *mem, 0) == VK_SUCCESS;
 }
 
-static VkImageView make_view(aw_host *h, VkImage img, VkFormat fmt) {
+static VkImageView make_view(vwh_host *h, VkImage img, VkFormat fmt) {
     VkImageViewCreateInfo vi;
     memset(&vi, 0, sizeof vi);
     vi.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
@@ -147,7 +175,7 @@ static VkImageView make_view(aw_host *h, VkImage img, VkFormat fmt) {
     return v;
 }
 
-static int submit_now(aw_host *h) {
+static int submit_now(vwh_host *h) {
     if (h->EndCommandBuffer(h->cmd) != VK_SUCCESS) return 0;
     VkSubmitInfo si;
     memset(&si, 0, sizeof si);
@@ -159,7 +187,7 @@ static int submit_now(aw_host *h) {
     return h->WaitForFences(h->dev, 1, &h->fence, VK_TRUE, 2000000000ull) == VK_SUCCESS;
 }
 
-static int begin_now(aw_host *h) {
+static int begin_now(vwh_host *h) {
     h->ResetCommandPool(h->dev, h->pool, 0);
     VkCommandBufferBeginInfo bi;
     memset(&bi, 0, sizeof bi);
@@ -168,7 +196,7 @@ static int begin_now(aw_host *h) {
     return h->BeginCommandBuffer(h->cmd, &bi) == VK_SUCCESS;
 }
 
-static int create_swapchain(aw_host *h, int w, int hgt) {
+static int create_swapchain(vwh_host *h, int w, int hgt) {
     VkSurfaceCapabilitiesKHR caps;
     if (h->GetPhysicalDeviceSurfaceCapabilitiesKHR(h->phys, h->surface, &caps) != VK_SUCCESS)
         return 0;
@@ -267,14 +295,22 @@ static int create_swapchain(aw_host *h, int w, int hgt) {
     return 1;
 }
 
-aw_host *aw_host_create(ANativeWindow *window, int w, int hgt,
-                        const uint8_t *game_rgba, int gw, int gh) {
-    aw_host *h = (aw_host *)calloc(1, sizeof *h);
-    if (!h || !window) { free(h); return NULL; }
+vwh_host *vwh_create(const vwh_native *native, int w, int hgt,
+                     const uint8_t *game_rgba, int gw, int gh) {
+    vwh_host *h = (vwh_host *)calloc(1, sizeof *h);
+    if (!h || !native || !native->window) { free(h); return NULL; }
 
-    h->lib = dlopen("libvulkan.so", RTLD_NOW | RTLD_LOCAL);
-    if (!h->lib) { ALOGE("aw_host: no libvulkan"); goto fail; }
-    h->gipa = (PFN_vkGetInstanceProcAddr)dlsym(h->lib, "vkGetInstanceProcAddr");
+#if defined(_WIN32)
+    const char *surface_ext = VK_KHR_WIN32_SURFACE_EXTENSION_NAME;
+    HWND win = (HWND)native->window;
+    HINSTANCE win_inst = (HINSTANCE)native->instance;
+#else
+    const char *surface_ext = VK_KHR_ANDROID_SURFACE_EXTENSION_NAME;
+#endif
+
+    h->lib = loader_open();
+    if (!h->lib) { VWH_LOG("vkhost: no Vulkan loader"); goto fail; }
+    h->gipa = (PFN_vkGetInstanceProcAddr)loader_sym(h->lib, "vkGetInstanceProcAddr");
     if (!h->gipa) goto fail;
 
     PFN_vkCreateInstance create_instance =
@@ -289,19 +325,17 @@ aw_host *aw_host_create(ANativeWindow *window, int w, int hgt,
     VkExtensionProperties *iext = (VkExtensionProperties *)calloc(iext_n, sizeof *iext);
     if (!iext) goto fail;
     enum_ext(NULL, &iext_n, iext);
-    int have_surface = 0, have_android = 0;
+    int have_surface = 0, have_platform = 0;
     for (uint32_t i = 0; i < iext_n; ++i) {
         if (!strcmp(iext[i].extensionName, VK_KHR_SURFACE_EXTENSION_NAME)) have_surface = 1;
-        if (!strcmp(iext[i].extensionName, VK_KHR_ANDROID_SURFACE_EXTENSION_NAME))
-            have_android = 1;
+        if (!strcmp(iext[i].extensionName, surface_ext)) have_platform = 1;
     }
     free(iext);
-    if (!have_surface || !have_android) {
-        ALOGE("aw_host: surface extensions missing");
+    if (!have_surface || !have_platform) {
+        VWH_LOG("vkhost: surface extensions missing");
         goto fail;
     }
-    const char *iexts[] = { VK_KHR_SURFACE_EXTENSION_NAME,
-                            VK_KHR_ANDROID_SURFACE_EXTENSION_NAME };
+    const char *iexts[] = { VK_KHR_SURFACE_EXTENSION_NAME, surface_ext };
 
     VkApplicationInfo app;
     memset(&app, 0, sizeof app);
@@ -315,16 +349,27 @@ aw_host *aw_host_create(ANativeWindow *window, int w, int hgt,
     ici.pApplicationInfo = &app;
     ici.enabledExtensionCount = 2;
     ici.ppEnabledExtensionNames = iexts;
-    if (create_instance(&ici, NULL, &h->inst) != VK_SUCCESS) { ALOGE("instance failed"); goto fail; }
+    if (create_instance(&ici, NULL, &h->inst) != VK_SUCCESS) { VWH_LOG("instance failed"); goto fail; }
 
+#if defined(_WIN32)
+    PFN_vkCreateWin32SurfaceKHR create_surface =
+        (PFN_vkCreateWin32SurfaceKHR)h->gipa(h->inst, "vkCreateWin32SurfaceKHR");
+    if (!create_surface) goto fail;
+    VkWin32SurfaceCreateInfoKHR sci;
+    memset(&sci, 0, sizeof sci);
+    sci.sType = VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR;
+    sci.hinstance = win_inst;
+    sci.hwnd = win;
+#else
     PFN_vkCreateAndroidSurfaceKHR create_surface =
         (PFN_vkCreateAndroidSurfaceKHR)h->gipa(h->inst, "vkCreateAndroidSurfaceKHR");
     if (!create_surface) goto fail;
     VkAndroidSurfaceCreateInfoKHR sci;
     memset(&sci, 0, sizeof sci);
     sci.sType = VK_STRUCTURE_TYPE_ANDROID_SURFACE_CREATE_INFO_KHR;
-    sci.window = window;
-    if (create_surface(h->inst, &sci, NULL, &h->surface) != VK_SUCCESS) { ALOGE("surface failed"); goto fail; }
+    sci.window = native->window;
+#endif
+    if (create_surface(h->inst, &sci, NULL, &h->surface) != VK_SUCCESS) { VWH_LOG("surface failed"); goto fail; }
 
     LOAD_INST(h, DestroyInstance);
     LOAD_INST(h, EnumeratePhysicalDevices);
@@ -376,7 +421,7 @@ aw_host *aw_host_create(ANativeWindow *window, int w, int hgt,
         }
     }
     if (!h->phys || fam < 0) {
-        ALOGE("aw_host: no graphics+present queue");
+        VWH_LOG("vkhost: no graphics+present queue");
         goto fail;
     }
     h->qfam = (uint32_t)fam;
@@ -395,7 +440,7 @@ aw_host *aw_host_create(ANativeWindow *window, int w, int hgt,
         if (!strcmp(dext[i].extensionName, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) have_swap = 1;
     free(dext);
     if (!have_swap) {
-        ALOGE("aw_host: VK_KHR_swapchain missing");
+        VWH_LOG("vkhost: VK_KHR_swapchain missing");
         goto fail;
     }
     const char *dexts[] = { VK_KHR_SWAPCHAIN_EXTENSION_NAME };
@@ -413,7 +458,7 @@ aw_host *aw_host_create(ANativeWindow *window, int w, int hgt,
     dci.pQueueCreateInfos = &qci;
     dci.enabledExtensionCount = 1;
     dci.ppEnabledExtensionNames = dexts;
-    if (h->CreateDevice(h->phys, &dci, NULL, &h->dev) != VK_SUCCESS) { ALOGE("device failed"); goto fail; }
+    if (h->CreateDevice(h->phys, &dci, NULL, &h->dev) != VK_SUCCESS) { VWH_LOG("device failed"); goto fail; }
     h->GetDeviceQueue(h->dev, h->qfam, 0, &h->queue);
     h->gdpa = (PFN_vkGetDeviceProcAddr)h->gipa(h->inst, "vkGetDeviceProcAddr");
     if (!h->gdpa) goto fail;
@@ -472,7 +517,7 @@ aw_host *aw_host_create(ANativeWindow *window, int w, int hgt,
     if (h->CreateSemaphore(h->dev, &smi, NULL, &h->sem_avail) != VK_SUCCESS) goto fail;
 
     if (!create_swapchain(h, w, hgt)) {
-        ALOGE("aw_host: swapchain creation failed");
+        VWH_LOG("vkhost: swapchain creation failed");
         goto fail;
     }
 
@@ -574,11 +619,11 @@ aw_host *aw_host_create(ANativeWindow *window, int w, int hgt,
     return h;
 
 fail:
-    aw_host_destroy(h);
+    vwh_destroy(h);
     return NULL;
 }
 
-void aw_host_fill_config(aw_host *h, velum_config_t *cfg) {
+void vwh_fill_config(vwh_host *h, velum_config_t *cfg) {
     if (!h || !cfg) return;
     cfg->backend = VELUM_BACKEND_VULKAN;
     cfg->be.vk.instance = (void *)h->inst;
@@ -591,19 +636,19 @@ void aw_host_fill_config(aw_host *h, velum_config_t *cfg) {
     cfg->be.vk.has_dynamic_rendering = 0;
 }
 
-void aw_host_size(const aw_host *h, int *w, int *height) {
+void vwh_size(const vwh_host *h, int *w, int *height) {
     if (!h) return;
     if (w) *w = (int)h->extent.width;
     if (height) *height = (int)h->extent.height;
 }
 
-int aw_host_begin_frame(aw_host *h, velum_frame_t *f) {
+int vwh_begin_frame(vwh_host *h, velum_frame_t *f) {
     if (!h || !f) return 0;
     uint32_t idx = 0;
     VkResult r = h->AcquireNextImageKHR(h->dev, h->sc, UINT64_MAX, h->sem_avail,
                                         VK_NULL_HANDLE, &idx);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) {
-        ALOGE("aw_host: swapchain out of date");
+        VWH_LOG("vkhost: swapchain out of date");
         return 0;
     }
     if (r != VK_SUCCESS) return 0;
@@ -628,7 +673,7 @@ int aw_host_begin_frame(aw_host *h, velum_frame_t *f) {
     return 1;
 }
 
-int aw_host_end_frame(aw_host *h) {
+int vwh_end_frame(vwh_host *h) {
     if (!h || !h->in_frame) return 0;
     h->in_frame = 0;
     if (h->EndCommandBuffer(h->cmd) != VK_SUCCESS) return 0;
@@ -660,7 +705,7 @@ int aw_host_end_frame(aw_host *h) {
     return 1;
 }
 
-void aw_host_destroy(aw_host *h) {
+void vwh_destroy(vwh_host *h) {
     if (!h) return;
     if (h->dev) {
         if (h->DeviceWaitIdle) h->DeviceWaitIdle(h->dev);
@@ -691,6 +736,6 @@ void aw_host_destroy(aw_host *h) {
     }
     if (h->surface && h->DestroySurfaceKHR) h->DestroySurfaceKHR(h->inst, h->surface, NULL);
     if (h->inst && h->DestroyInstance) h->DestroyInstance(h->inst, NULL);
-    if (h->lib) dlclose(h->lib);
+    loader_close(h->lib);
     free(h);
 }

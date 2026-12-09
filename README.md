@@ -29,22 +29,22 @@ void host_init(void) {
 <table>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/castle-parchment-drawer-zh.png" width="100%" alt="Castle scene with Parchment, drawer layout and Chinese chrome"><br>
-      <sub>Castle · Parchment · drawer, zh</sub>
+      <img src="docs/images/castle-blackout-drawer-en.png" width="100%" alt="Castle scene at night with Blackout, the drawer layout and English chrome"><br>
+      <sub>Castle · Blackout · drawer, en</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/desert-gunmetal-card-en.png" width="100%" alt="Desert scene with Gunmetal, card layout and English chrome"><br>
-      <sub>Desert · Gunmetal · card, en</sub>
+      <img src="docs/images/volcano-obsidian-card-en.png" width="100%" alt="Volcano scene with Console Obsidian, the card layout and English chrome"><br>
+      <sub>Volcano · Console Obsidian · card, en</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="50%">
-      <img src="docs/images/volcano-obsidian-drawer-en.png" width="100%" alt="Volcano scene with Console Obsidian and the drawer layout"><br>
-      <sub>Volcano · Console Obsidian · drawer, en</sub>
+      <img src="docs/images/desert-parchment-card-zh.png" width="100%" alt="Desert scene at golden hour with Parchment, the card layout and Chinese chrome"><br>
+      <sub>Desert · Parchment · card, zh</sub>
     </td>
     <td align="center" width="50%">
-      <img src="docs/images/orbit-slate-toasts-zh.png" width="100%" alt="Orbit scene with Horizon Slate and four toast tones"><br>
-      <sub>Orbit · Horizon Slate · toasts, zh</sub>
+      <img src="docs/images/orbit-slate-toasts-drawer-zh.png" width="100%" alt="Orbit scene with Horizon Slate, the drawer layout and four toast tones"><br>
+      <sub>Orbit · Horizon Slate · drawer + toasts, zh</sub>
     </td>
   </tr>
 </table>

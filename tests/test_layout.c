@@ -148,7 +148,7 @@ static void test_layout_and_hit(void) {
           "hit_test must be pure (page=%d item=%d overlay=%d sel=%d)",
           c->page, c->item, c->overlay, c->overlay_sel);
 
-    /* A pointer DOWN on a root row still focuses it. */
+    /* A pointer release on a root row focuses it; the press alone must not move the pill. */
     velum_pointer_t p;
     VELUM_INIT_STRUCT(&p);
     pad(c, VELUM_BTN_DOWN); pad(c, 0);
@@ -158,8 +158,13 @@ static void test_layout_and_hit(void) {
     p.x = lx; p.y = ly;
     API()->submit_pointer(c, &p, g_now);
     (void)API()->want_frame(c, g_now);
+    CHECK(c->page == page0 && c->item == 1,
+          "a pointer DOWN alone must not move focus (page=%d item=%d)", c->page, c->item);
+    p.kind = VELUM_POINTER_UP;
+    API()->submit_pointer(c, &p, g_now);
+    (void)API()->want_frame(c, g_now);
     CHECK(c->page == page0 && c->item == 0,
-          "a pointer DOWN on the first row must focus it (page=%d item=%d)", c->page, c->item);
+          "a pointer UP on the row must focus it (page=%d item=%d)", c->page, c->item);
 
     int32_t tabx = (int32_t)(c->tabs[1].x + c->tabs[1].w * 0.5f);
     int32_t taby = (int32_t)(c->tabs[1].y + c->tabs[1].h * 0.5f);

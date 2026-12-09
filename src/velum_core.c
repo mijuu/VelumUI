@@ -210,6 +210,13 @@ const velum_item_t *velum_focused_item(const velum_context_t *c) {
     return NULL;
 }
 
+/* The focus emphasis is the gamepad's cursor. While a pointer drives the menu - a finger acts
+ * directly and a mouse carries its own pointer - the shared focus still moves but none of its
+ * emphasis is drawn, and the next gamepad press takes the cursor back. */
+int32_t velum_focus_visible(const velum_context_t *c) {
+    return c->pointer_input ? 0 : 1;
+}
+
 velum_item_t *velum_item_at(velum_context_t *c, int32_t index) {
     if (!c || index < 0 || (uint32_t)index >= c->item_total) return NULL;
     return &c->items[index];
@@ -272,7 +279,9 @@ void velum_sync_focus_spring(velum_context_t *c, int32_t snap) {
         velum_spring_snap(&c->focus_h, 0.0f);
         return;
     }
-    if (snap || !c->focus_valid) {
+    if (snap || !c->focus_valid || !velum_focus_visible(c)) {
+        /* Nothing is drawn for a pointer-driven focus, so there is no glide to see: place the
+         * pill at the row the next gamepad press would reveal it on. */
         velum_spring_snap(&c->focus_y, y_dp);
         velum_spring_snap(&c->focus_h, h_dp);
         c->focus_valid = 1;
@@ -829,7 +838,14 @@ void velum_advance(velum_context_t *c, int64_t now_ns) {
         uint32_t btn = pad.buttons | c->stick_dir;
         uint32_t pressed = btn & ~c->prev_btn;
         uint32_t released = c->prev_btn & ~btn;
-        if (pressed) { velum_input_handle_gamepad(c, btn, pressed, now_ns); c->repeat_count = 0; c->next_repeat_ns = now_ns + 320000000ll; }
+        if (pressed) {
+            /* A gamepad press takes the cursor back from the pointer: the pill is drawn again,
+             * and even an inert key owes one repaint for it. */
+            if (c->pointer_input) { c->pointer_input = 0; c->chrome_dirty = 1; }
+            velum_input_handle_gamepad(c, btn, pressed, now_ns);
+            c->repeat_count = 0;
+            c->next_repeat_ns = now_ns + 320000000ll;
+        }
         if (released) {
             /* A direction only disarms the repeat clock once no direction is held at all: a
              * stick swept from Down to Up releases Down and presses Up in the same frame, and

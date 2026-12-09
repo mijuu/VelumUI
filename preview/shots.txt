@@ -72,3 +72,4 @@ m|58_picker_row_phone_zh.png|castle|obsidian|drawer|zh|picker|-|2400x1080|1|-|-|
 m|59_picker_list_phone_zh.png|castle|obsidian|drawer|zh|picker-list|-|2400x1080|1|-|-|0|1
 m|60_picker_confirm_phone_zh.png|castle|obsidian|drawer|zh|picker-confirm|-|2400x1080|1|-|-|0|1
 m|61_picker_list_card_en.png|castle|slate|card|en|picker-list|-|2560x1600|1|-|-|0|1
+m|62_touch_tap_no_pill_drawer_zh.png|castle|obsidian|drawer|zh|touch-tap|-|2400x1080|1|-|-|0|1

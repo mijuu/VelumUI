@@ -49,7 +49,9 @@ one is a bug, not a style opinion.
    step arrows appear beside it. The value column is identical in every focus and boundary
    state. Colour carries the emphasis (accent = focused/actionable, secondary = at rest, disabled =
    unavailable). "State before decoration" still holds: a list entry is always true, so its
-   marker is always present.
+   marker is always present. The emphasis is the **gamepad's cursor**: while a pointer drives
+   the menu, the same focus state exists but none of its emphasis is drawn, and the next gamepad
+   press draws it on the row the pointer left focused (§Pointer and touch).
 8. **Long values scroll after a dwell.** Two surfaces ticker: the focused list-backed value in
    the root list, and the selected option in a list overlay. When the text is wider than its
    column it waits `ticker_delay`, then scrolls horizontally at `ticker_speed` with `ticker_gap`
@@ -60,9 +62,14 @@ one is a bug, not a style opinion.
    draws; a hit query never changes page, focus, selection or ticker state. Input consumes the
    result.
 10. **Pointer and gamepad share one semantic model.** A tap on a control calls the same action as
-    the gamepad; there is no second state machine. DOWN locates and focuses, UP on the same target
-    activates, and a drag or target mismatch cancels. A tap on a row label only focuses the row:
-    it never changes a value, so a touch meant to focus or scroll cannot hit a switch. A vertical
+    the gamepad; there is no second state machine. DOWN locates and records, and a release on the
+    same target focuses the row and activates; a drag or target mismatch cancels. Focus lands on
+    release, never on the press, so a press that turns into a swipe leaves the pill on the row it
+    had before the gesture. A slider is the one exception: its press begins the drag, so it
+    focuses at DOWN. A tap on a row label only focuses the row:
+    it never changes a value, so a touch meant to focus or scroll cannot hit a switch. A pointer
+    draws no focus emphasis, because that emphasis is the gamepad's cursor; the shared focus
+    still moves with a completed tap. A vertical
     drag on the root list scrolls it; wheel and touch pass either end through the same bounded
     rubber band and spring back.
 11. **Every invariant is enforced.** Each rule above has a unit test or a snapshot in
@@ -913,8 +920,16 @@ back and the left one reset. Xbox and PlayStation print different marks on those
 Switch prints B/A/Y because that is what is moulded on the bottom/right/left buttons. A host may
 still override any hint string through `velum_strings_t`, which wins over the family default.
 
-Pointer/touch is implemented and shares these semantic actions. A press locates, a release on the
-same target activates, a drag or a target mismatch cancels. Hover is not implemented.
+Pointer/touch is implemented and shares these semantic actions. A press locates and records; a
+release on the same target focuses the row and activates; a drag or a target mismatch cancels.
+Focus is applied on release so a scroll gesture never drags the pill to the finger (a slider
+focuses at DOWN, where its drag starts). Hover is not implemented.
+
+The focus emphasis is the **gamepad's cursor**. A pointer is direct manipulation - a finger
+acts on what it touches, and a mouse already carries its own on-screen pointer - so any pointer
+event hides the emphasis: no pill, no step arrows, and no accent marker until the next gamepad
+press. The shared focus still moves with a completed tap, so that press draws the pill on the
+row the pointer left focused.
 
 ### Root list (no overlay open)
 
@@ -1141,14 +1156,20 @@ Captures **everything** and drops it. Exits when no button is held (plus spring 
 ### Pointer and touch
 
 Coordinates are display pixels. A press remembers `surface + part + item + index`; activation
-requires the UP to resolve to the same tuple. DOWN focuses the root row it hits; it never
-activates. A drag or a target mismatch cancels.
+requires the UP to resolve to the same tuple. A release on that tuple focuses the root row it
+confirmed and never moves focus earlier: the press alone does not touch the pill, so a swipe is
+not a selection. A slider track/knob focuses its row at DOWN, because the press is the drag. A
+drag or a target mismatch cancels.
+
+Any pointer event hides the root focus emphasis until the next gamepad press, while still moving
+the shared focus on release. Surfaces with their own selection (an overlay's row, a modal's
+button) keep it: those are selection and press feedback, not the root cursor.
 
 | Event | Root | Overlay | Modal | Info modal |
 |---|---|---|---|---|
-| DOWN | tab: record; row/control: record + focus; slider track/knob: focus, begin drag, set value | row: select; pager/blank: record | button: select; blank: record | Close: record; body/blank: record |
+| DOWN | tab: record; row/control: record; slider track/knob: focus, begin drag, set value | row: select; pager/blank: record | button: select; blank: record | Close: record; body/blank: record |
 | MOVE | slider drag updates the value (clamped, quantized by `step_f`); a vertical drag on the list scrolls it | ignored | ignored | ignored |
-| UP, same target | activate (below) | row: commit; pager: page | button: confirm / cancel | Close: dismiss, keep menu |
+| UP, same target | focus the row, then activate (below) | row: commit; pager: page | button: confirm / cancel | Close: dismiss, keep menu |
 | UP, mismatched target | cancel | cancel | cancel | cancel |
 | UP outside (DOWN also outside) | close menu | close overlay, keep menu | close modal, keep menu | dismiss, keep menu |
 | SCROLL | move the root list | ignored | ignored | scroll the body via `ops->on_scroll` |
@@ -1164,10 +1185,12 @@ read-out rather than a set of controls.
 
 An UP outside with no preceding press also closes the current surface.
 
-SCROLL and a vertical root drag own the list until the next gamepad press or pointer DOWN, and
-focus-follow is suspended so the list can reach either end without the spring fighting the
-focused row. The focused row may therefore leave the viewport during the gesture; the next focus
-input re-centres it.
+SCROLL and a vertical root drag own the list until the next gamepad press or the tap that
+lands a new focus, and focus-follow is suspended so the list can reach either end without the
+spring fighting the focused row. A press alone never ends the gesture: since focus lands on
+release, ending it at DOWN would pull the list back to the old focused row under the finger
+before the tap resolved. The focused row may therefore leave the viewport during the gesture;
+the next focus input re-centres it.
 
 Both wheel and touch drags pull the same bounded rubber band past either end (`scroll_over` at
 `scroll_resist`); the logical target stays clamped, so no event can overshoot it. Wheel travel
@@ -1186,7 +1209,7 @@ Root UP activation:
 | row label | focus the row only. A widget with a control column (switch, segmented, slider, dropdown/paged list, `ACTION_BAR`) never activates from its label, so a tap near the text cannot change a value. A `PICKER` is the exception: it is a command, so its whole row is the button and a tap anywhere opens the verb list |
 | switch pill | toggle |
 | segmented cell | select that option |
-| stepper left / right | step one option |
+| stepper left / right | step one option. These arrows are part of the gamepad cursor, so a pointer never sees them; its path is the value / list opener |
 | stepper value / list opener | open the overlay on the current value |
 | slider track / knob | nothing (DOWN/MOVE already set the value) |
 | action button | select it on DOWN, fire it on UP; a disabled button records but never fires |
@@ -1226,7 +1249,8 @@ The library never plays audio: it calls `on_sfx` and the host decides.
   grey backdrop: at `surface` 0.92 / 0.90 both presets land at 7.8:1 and 9.2:1 over white.
 - Every interactive element is reachable by gamepad alone; pointer/touch is a second path.
   Independent controls use at least 44 dp targets; the dense stepper keeps 24 dp arrow targets
-  with its value/list-opener as the primary pointer target (see §8).
+  while the gamepad cursor draws them, and its value/list-opener is the pointer's target (see
+  §8). A list-backed value is therefore a picker under a pointer.
 - No layout may place content inside `safe_insets`. A test asserts the drawer/card rect lies
   within the safe rect for a set of aspect ratios and insets.
 

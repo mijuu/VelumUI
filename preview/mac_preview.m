@@ -237,6 +237,7 @@ static const state_def_t k_states[] = {
     { "picker-confirm", .case_name = "picker-confirm" },
     { "rail-focus", .case_name = "rail-focus" },
     { "stick-nav", .case_name = "stick-nav" },
+    { "touch-tap", .case_name = "touch-tap" },
 };
 
 static const size_t k_state_count = sizeof k_states / sizeof k_states[0];
@@ -616,7 +617,7 @@ static void run_cheats_scene(const velum_api_t *api, velum_context_t *ui, int64_
 static const char *const k_cases[] = {
     "paged-mid", "paged-last", "autopage-first", "autopage-last",
     "long-value", "long-overlay", "long-ticker", "long-value-ticker", "long-seg", "single",
-    "disabled", "long-label", "long-confirm", "rail-focus", "stick-nav",
+    "disabled", "long-label", "long-confirm", "rail-focus", "stick-nav", "touch-tap",
     "picker", "picker-list", "picker-confirm"
 };
 
@@ -649,6 +650,11 @@ static void run_case(const velum_api_t *api, velum_context_t *ui, int64_t *now,
     int32_t val = 0;
     int row = 0;
     int open = 0;
+    if (!strcmp(cn, "touch-tap")) {
+        /* Keeps the default Graphics page; the snapshotter lands the finger tap after the first
+         * render, when hit zones exist (a tap before any layout would be a tap outside). */
+        return;
+    }
     if (!strcmp(cn, "rail-focus")) {
         press_n(api, ui, now, VELUM_BTN_DOWN, 5);   /* page 0 holds five rows: the fifth Down is the rail action (the next would wrap) */
         settle_frames(api, ui, now, 75);
@@ -985,6 +991,20 @@ static int run_headless(const opts_t *o) {
                 api->render(ui, now, &f);
                 [cb commit];
                 [cb waitUntilCompleted];
+            }
+            if (pass == 0 && o->case_name && !strcmp(o->case_name, "touch-tap")) {
+                /* Hit zones exist now. A finger tap on the second row's label: the shared focus
+                 * moves, but the pill is the pad's cursor, so this frame draws no emphasis. */
+                velum_pointer_t p;
+                VELUM_INIT_STRUCT(&p);
+                p.kind = VELUM_POINTER_DOWN;
+                p.x = 400.0f;
+                p.y = 360.0f;
+                api->submit_pointer(ui, &p, now);
+                (void)api->want_frame(ui, now);
+                p.kind = VELUM_POINTER_UP;
+                api->submit_pointer(ui, &p, now);
+                (void)api->want_frame(ui, now);
             }
         }
 

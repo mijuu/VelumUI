@@ -228,7 +228,9 @@ static void test_pointer_root(void) {
     if (zc) pt_click(c, zone_cx(zc), zone_cy(zc));
     CHECK(c->items[2].value.i == 3, "tapping cell 3 must select it, got %d", c->items[2].value.i);
 
-    /* Stepper arrows: renders keep the boundary zones honest. */
+    /* Stepper arrows are part of the gamepad cursor: the pad draws and uses them. A pointer
+     * hides them, so its path for a list-backed value is the value window (below). Renders keep
+     * the boundary zones honest. */
     pad(c, VELUM_BTN_DOWN); pad(c, 0);
     pad(c, VELUM_BTN_DOWN); pad(c, 0);
     pad(c, VELUM_BTN_DOWN); pad(c, 0);
@@ -236,27 +238,28 @@ static void test_pointer_root(void) {
     CHECK(c->item == 3, "focus must be on the dropdown row (item=%d)", c->item);
     const velum_zone_t *zl = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_LEFT, 3, -1);
     const velum_zone_t *zr = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_RIGHT, 3, -1);
-    CHECK(zl && zr, "both stepper arrows must be present at value 1");
-    if (zr) pt_click(c, zone_cx(zr), zone_cy(zr));
-    CHECK(c->items[3].value.i == 2, "tapping › must step forward, got %d", c->items[3].value.i);
+    CHECK(zl && zr, "the pad cursor must show both stepper arrows at value 1");
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->items[3].value.i == 4, "the pad must step to the last value, got %d",
+          c->items[3].value.i);
     render_null(c, 1920, 1080);
-    zr = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_RIGHT, 3, -1);
-    if (zr) pt_click(c, zone_cx(zr), zone_cy(zr));
-    CHECK(c->items[3].value.i == 3, "the second › tap must step forward");
-    render_null(c, 1920, 1080);
-    zr = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_RIGHT, 3, -1);
-    if (zr) pt_click(c, zone_cx(zr), zone_cy(zr));
-    CHECK(c->items[3].value.i == 4, "the third › tap must reach the last value");
-    render_null(c, 1920, 1080);
-    zl = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_LEFT, 3, -1);
-    CHECK(zl && !find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_RIGHT, 3, -1),
+    CHECK(!find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_RIGHT, 3, -1),
           "the last value must hide the right arrow zone");
-    if (zl) pt_click(c, zone_cx(zl), zone_cy(zl));
-    CHECK(c->items[3].value.i == 3, "tapping ‹ must step back, got %d", c->items[3].value.i);
+    pad(c, VELUM_BTN_LEFT); pad(c, 0);
+    pad(c, VELUM_BTN_LEFT); pad(c, 0);
+    CHECK(c->items[3].value.i == 2, "the pad must step back to 2, got %d", c->items[3].value.i);
+
+    /* A pointer tap hides the arrows: with no cursor the row is a picker. */
     render_null(c, 1920, 1080);
-    zl = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_LEFT, 3, -1);
-    if (zl) pt_click(c, zone_cx(zl), zone_cy(zl));
-    CHECK(c->items[3].value.i == 2, "the second ‹ tap must return to 2");
+    const velum_zone_t *zrow_tap = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 3, -1);
+    CHECK(zrow_tap != NULL, "the dropdown row must have a ROW zone");
+    if (zrow_tap) pt_click(c, zone_cx(zrow_tap), zone_cy(zrow_tap));
+    render_null(c, 1920, 1080);
+    CHECK(!find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_LEFT, 3, -1) &&
+          !find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_STEP_RIGHT, 3, -1),
+          "a pointer must hide the stepper arrows");
 
     /* Value opens the list; scroll is ignored under an overlay; outside closes the overlay. */
     render_null(c, 1920, 1080);
@@ -372,16 +375,26 @@ static void test_pointer_root(void) {
         CHECK(c->scroll_target == st, "a fitting root page must not scroll");
     }
 
-    /* A vertical drag on a page that fits cancels the tap but must not bounce the list. */
+    /* A vertical drag on a page that fits cancels the tap but must not bounce the list, and it
+     * must not move the pill: the press only focuses when the release confirms a tap. */
     if (zrowp) {
+        pad(c, VELUM_BTN_UP); pad(c, 0);
+        render_null(c, 1920, 1080);
+        int32_t item_before = c->item;
+        CHECK(item_before != 5, "the drag must start on a row that is not focused (item=%d)",
+              item_before);
         pt_event(c, VELUM_POINTER_DOWN, zone_cx(zrowp), zone_cy(zrowp), 0.0f);
         pt_event(c, VELUM_POINTER_MOVE, zone_cx(zrowp), zone_cy(zrowp) - 100.0f, 0.0f);
         CHECK(c->press.scroll_drag, "the vertical drag must still cancel the tap");
+        CHECK(c->item == item_before,
+              "a press that becomes a scroll must leave focus put (item=%d, was %d)",
+              c->item, item_before);
         CHECK(c->scroll_target == 0.0f && c->scroll_band == 0.0f,
               "a fitting page must not band: target=%.2f band=%.2f",
               c->scroll_target, c->scroll_band);
         pt_event(c, VELUM_POINTER_UP, zone_cx(zrowp), zone_cy(zrowp) - 100.0f, 0.0f);
-        CHECK(c->overlay == 0, "a fitting-page drag must not activate the row");
+        CHECK(c->item == item_before && c->overlay == 0,
+              "a fitting-page drag must neither activate nor focus the row");
     }
     pt_click(c, 4.0f, 4.0f);
     CHECK(API()->lifecycle(c) == VELUM_STATE_CLOSING_WAIT_RELEASE,
@@ -436,6 +449,104 @@ static void test_pointer_label_inert(void) {
     if (zrow) pt_click(c, zone_cx(zrow), zone_cy(zrow));
     CHECK(c->overlay == 2, "a plain ROW label tap must still open its confirmation");
 
+    API()->destroy(c);
+}
+
+/* The focus emphasis is the gamepad's cursor. A pointer draws none of it - a finger acts
+ * directly and a mouse carries its own pointer - but still moves the shared focus, so the next
+ * gamepad press resumes on the row it left focused. */
+static void test_pointer_cursor(void) {
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &g_schema);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+    CHECK(velum_focus_visible(c) == 1, "the cursor must start visible");
+
+    /* A gamepad press moves focus and keeps the cursor. */
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    render_null(c, 1920, 1080);
+    CHECK(c->item == 1 && velum_focus_visible(c) == 1,
+          "a gamepad press must keep the cursor (item=%d)", c->item);
+
+    /* A pointer tap focuses the row it confirms and hides the emphasis. */
+    const velum_zone_t *zrow0 = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 0, -1);
+    CHECK(zrow0 != NULL, "the first row must have a ROW zone");
+    if (zrow0) {
+        pt_click(c, zone_cx(zrow0), zone_cy(zrow0));
+        CHECK(c->item == 0, "a pointer tap must still move the shared focus (item=%d)", c->item);
+        CHECK(velum_focus_visible(c) == 0, "a pointer must hide the focus emphasis");
+    }
+
+    /* The next gamepad press takes the cursor back, on the row the tap left focused. */
+    pad(c, VELUM_BTN_UP); pad(c, 0);
+    CHECK(velum_focus_visible(c) == 1 && c->item == 0,
+          "a gamepad press must take the cursor back where the tap left focus (item=%d)",
+          c->item);
+
+    /* A wheel is a pointer too: scrolling hides the emphasis, the pad brings it back. */
+    pt_event(c, VELUM_POINTER_SCROLL, 600.0f, 300.0f, 10.0f);
+    CHECK(velum_focus_visible(c) == 0, "a wheel must hide the focus emphasis");
+    pad(c, VELUM_BTN_DOWN); pad(c, 0);
+    CHECK(velum_focus_visible(c) == 1, "a gamepad press must take the cursor back after a wheel");
+
+    API()->destroy(c);
+}
+
+/* A list scrolled away from the focused row must stay put under the finger: the press does not
+ * end the scroll gesture, the tap that lands focus does. (Regression: a press after a scroll
+ * snapped the list back to the old focused row before the release moved focus.) */
+static void test_pointer_tap_after_scroll(void) {
+    static velum_item_t it[30];
+    static velum_page_t pg[1];
+    static velum_schema_t sc;
+    static char ids[30][16], labels[30][16];
+    memset(it, 0, sizeof it);
+    for (int i = 0; i < 30; ++i) {
+        snprintf(ids[i], sizeof ids[i], "r%d", i);
+        snprintf(labels[i], sizeof labels[i], "Row %d", i);
+        item(&it[i], ids[i], labels[i], VELUM_ITEM_SWITCH);
+    }
+    memset(pg, 0, sizeof pg);
+    pg[0].struct_size = (uint32_t)sizeof pg[0];
+    pg[0].id = "long"; pg[0].title = "Long"; pg[0].items = it; pg[0].item_count = 30;
+    memset(&sc, 0, sizeof sc);
+    sc.struct_size = (uint32_t)sizeof sc;
+    sc.game_title = "G"; sc.pages = pg; sc.page_count = 1;
+
+    velum_context_t *c = make_ctx(VELUM_LAYOUT_DRAWER_LEFT);
+    API()->set_schema(c, &sc);
+    API()->open(c, g_now);
+    advance_ms(c, 600);
+    render_null(c, 1920, 1080);
+    CHECK(c->item == 0 && c->scroll_max > 0.0f, "the long page must open at the top");
+
+    /* Wheel to the bottom; the focus stays on row 0. */
+    for (int i = 0; i < 40; ++i)
+        pt_event(c, VELUM_POINTER_SCROLL, 600.0f, 300.0f, 10.0f);
+    render_null(c, 1920, 1080);
+    advance_ms(c, 900);
+    render_null(c, 1920, 1080);
+    float max = c->scroll_max;
+    CHECK(c->item == 0 && fabsf(c->scroll.x - max) < 1.0f,
+          "the wheel must leave the list at the bottom (x=%.1f max=%.1f)", c->scroll.x, max);
+
+    /* A press alone must not move it: the gesture still owns the list. */
+    const velum_zone_t *z = find_zone(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, 29, -1);
+    CHECK(z != NULL, "the last row must be visible at the bottom");
+    if (z) {
+        pt_event(c, VELUM_POINTER_DOWN, zone_cx(z), zone_cy(z), 0.0f);
+        render_null(c, 1920, 1080);
+        CHECK(fabsf(c->scroll_target - max) < 1.0f,
+              "a press must not snap the list back to the old focused row (target=%.1f)",
+              c->scroll_target);
+        pt_event(c, VELUM_POINTER_UP, zone_cx(z), zone_cy(z), 0.0f);
+        render_null(c, 1920, 1080);
+        CHECK(c->item == 29, "the tap must focus the tapped row (item=%d)", c->item);
+        CHECK(fabsf(c->scroll_target - max) < 1.0f,
+              "the tap must not scroll away from the tapped row (target=%.1f)",
+              c->scroll_target);
+    }
     API()->destroy(c);
 }
 
@@ -1548,7 +1659,7 @@ static void test_rail_action(void) {
     CHECK(c->overlay == VELUM_OVERLAY_NONE && g_actions == before, "Cancel must not fire the action");
     advance_ms(c, 300);
 
-    /* A pointer press on a row takes focus off the rail action: both input paths must leave the
+    /* A pointer tap on a row takes focus off the rail action: both input paths must leave the
      * same focus behind, and the row it lands on is the row it focuses. */
     CHECK(c->rail_focus == 1, "the rail action still holds focus before the row tap");
     c->item = 0;
@@ -1737,6 +1848,8 @@ void run_suite_input(void) {
     test_key_release_drain();
     test_pointer_root();
     test_pointer_label_inert();
+    test_pointer_cursor();
+    test_pointer_tap_after_scroll();
     test_pointer_overlay_pager();
     test_select_stepper();
     test_picker();

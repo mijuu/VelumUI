@@ -549,6 +549,7 @@ struct velum_context_t {
     float scroll_max;           /* max_scroll from the last layout, for pointer clamping */
     float scroll_band;          /* rubber-band offset beyond the logical end, px */
     int32_t wheel_mode;         /* a scroll gesture owns the list; focus-follow resumes on input */
+    int32_t pointer_input;      /* the last input was a pointer: draw no focus emphasis */
     int32_t wheel_end;          /* -1 top / +1 bottom while a wheel holds a band; 0 inside */
     int32_t wheel_live;         /* the wheel is still extending a band, not returning it */
     int64_t wheel_last_ns;      /* last wheel event, for the idle band release */
@@ -722,6 +723,8 @@ uint32_t velum_list_count(const velum_item_t *it);
 /* core.c — state transitions the input and overlay modules drive */
 void velum_sfx(velum_context_t *c, velum_sfx_t id);
 const velum_item_t *velum_focused_item(const velum_context_t *c);
+/* 0 while a pointer drives the menu: the focus state exists, its emphasis is not drawn. */
+int32_t velum_focus_visible(const velum_context_t *c);
 velum_item_t *velum_item_at(velum_context_t *c, int32_t index);
 void    velum_clamp_focus(velum_context_t *c);
 void    velum_sync_focus_spring(velum_context_t *c, int32_t snap);

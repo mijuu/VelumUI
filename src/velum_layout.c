@@ -271,8 +271,9 @@ static void scroll_to_focus(velum_context_t *c, float total_h, float view_h,
     if (target > max_scroll) target = max_scroll;
     if (target < 0.0f) target = 0.0f;
 
-    /* A wheel gesture owns the scroll until the next key/pointer-down; letting focus-follow
-     * pull the target back every frame makes the spring fight the wheel at the ends. */
+    /* A wheel gesture owns the scroll until the next gamepad press or the tap that lands focus;
+     * letting focus-follow pull the target back every frame makes the spring fight the wheel at
+     * the ends, and a press alone must not re-centre the list before the release moves focus. */
     if (!c->wheel_mode) {
         /* A lead-in block is revealed whole when it and the focused row fit the viewport;
          * otherwise the row alone is kept in view. */
@@ -316,7 +317,10 @@ static void draw_focus_pill(velum_context_t *c, const velum_layout_t *L,
     int32_t have_pill = 0;
     /* The pill is the root's, so it is not drawn while a surface is on top. The one exception is
      * the info modal opened from a row: it keeps the source row's pill visible but muted, so the
-     * pair reads as one gesture and the row is not orphaned behind a dimmed frame. */
+     * pair reads as one gesture and the row is not orphaned behind a dimmed frame. A touch-driven
+     * focus draws no pill at all: the finger is direct manipulation, so the cursor belongs to the
+     * gamepad (and to a mouse). The spring target is still kept in sync below, snapped while
+     * hidden, so the next gamepad press puts the pill on the row it would act on. */
     int32_t pill_visible = (c->overlay == VELUM_OVERLAY_NONE || (c->overlay == VELUM_OVERLAY_INFO && c->info.from_row))
                            && !c->rail_focus;
     if (pill_visible && n > 0) {
@@ -331,8 +335,15 @@ static void draw_focus_pill(velum_context_t *c, const velum_layout_t *L,
                 c->focus_valid = 1;
             } else if (fabsf(ty - c->focus_y.target) > 0.01f ||
                        fabsf(th - c->focus_h.target) > 0.01f) {
-                velum_spring_set(&c->focus_y, ty);
-                velum_spring_set(&c->focus_h, th);
+                /* Nothing is drawn for a touch-driven focus, so there is no glide to see: it
+                 * must be in place when a gamepad press reveals it. */
+                if (velum_focus_visible(c)) {
+                    velum_spring_set(&c->focus_y, ty);
+                    velum_spring_set(&c->focus_h, th);
+                } else {
+                    velum_spring_snap(&c->focus_y, ty);
+                    velum_spring_snap(&c->focus_h, th);
+                }
             }
             have_pill = 1;
         }
@@ -341,7 +352,7 @@ static void draw_focus_pill(velum_context_t *c, const velum_layout_t *L,
         const velum_item_t *fit = velum_focused_item(c);
         if (fit && fit->kind == VELUM_ITEM_ACTION_BAR) have_pill = 0;
     }
-    if (have_pill && pill_visible) {
+    if (have_pill && pill_visible && velum_focus_visible(c)) {
         float pill_y = L->content_y + c->focus_y.x * s - L->scroll - t->focus_pad_y * s;
         float pill_h = c->focus_h.x * s + t->focus_pad_y * 2.0f * s;
         int32_t muted = (c->overlay == VELUM_OVERLAY_INFO);
@@ -444,7 +455,8 @@ static void draw_action_bar_row(velum_context_t *c, const velum_layout_t *L,
     float s = L->s;
     float cx = L->content_x, cw = L->content_w;
     const velum_item_t *it = p->it;
-    int32_t bar_focused = (p->vis_index == c->item && c->overlay == VELUM_OVERLAY_NONE);
+    int32_t bar_focused = (p->vis_index == c->item && c->overlay == VELUM_OVERLAY_NONE &&
+                           velum_focus_visible(c));
     velum_paint_action_bar(c, it, cx, y, cw, t, s, bar_focused, p->vis_index);
     velum_zone_add(c, VELUM_SURFACE_ROOT, VELUM_ZONE_ROW, (int32_t)(it - c->items),
                    p->vis_index, 0, cx - 8.0f * s, y, cw + 16.0f * s, rh,
@@ -472,7 +484,8 @@ static void draw_focusable_row(velum_context_t *c, const velum_layout_t *L,
     float s = L->s;
     float cx = L->content_x, cw = L->content_w;
     const velum_item_t *it = p->it;
-    int32_t focused = (p->vis_index == c->item && c->overlay == VELUM_OVERLAY_NONE);
+    int32_t focused = (p->vis_index == c->item && c->overlay == VELUM_OVERLAY_NONE &&
+                       velum_focus_visible(c));
 
     velum_color_t label_col = it->disabled ? t->text_disabled : t->text_primary;
     float body = t->type_body * s;

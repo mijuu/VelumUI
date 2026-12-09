@@ -491,10 +491,17 @@ p.scroll_dy = dy;                   /* SCROLL only, positive = content down */
 g_api->submit_pointer(ui, &p, now);
 ```
 
-A `DOWN` focuses what it hits; activation requires the `UP` to resolve to the same target. A tap
-outside the panel closes the menu; inside an overlay it closes the overlay and keeps the menu.
-Wheel and vertical drags share the same bounded rubber band. All of this follows the pointer
-section of the design spec; do not replay it with host state.
+A release on the pressed target focuses that row and activates; a drag or a different target
+cancels. A tap outside the panel closes the menu; inside an overlay it closes the overlay and
+keeps the menu. Wheel and vertical drags share the same bounded rubber band. The focus emphasis
+is the gamepad's cursor: any pointer event hides it - a finger acts directly, a mouse carries
+its own pointer - while the shared focus still moves on the tap, and the next gamepad press
+draws the pill there. All of this follows the pointer section of the design spec; do not replay
+it with host state.
+
+Every pointer event names the input source, so a host whose menu opens from a pointer can say
+so immediately with an inert `VELUM_POINTER_MOVE` (a move with no press held changes nothing
+else). Without it the pill is drawn until the first pointer event.
 
 Threading: `submit_gamepad` and `submit_pointer` are the only entry points safe to call from
 another thread (they write a locked queue). Everything else — `render`, `set_*`, `post_toast*`,

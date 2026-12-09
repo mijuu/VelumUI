@@ -296,12 +296,9 @@ static void pointer_activate(velum_context_t *c, const velum_press_t *pr) {
             return;
         }
         velum_item_t *it = velum_item_at(c, pr->item);
-        /* Details open even on a disabled row: nothing here changes a value. */
+        /* Details open even on a disabled row: nothing here changes a value. The row focus
+         * already landed on release, before this runs. */
         if (pr->part == VELUM_ZONE_INFO_BTN) {
-            if (pr->focus >= 0 && pr->focus != c->item) {
-                c->item = pr->focus;
-                velum_sync_focus_spring(c, 0);
-            }
             velum_open_row_info(c, c->now_ns);
             return;
         }
@@ -381,8 +378,27 @@ static void scroll_drag_to(velum_context_t *c, float y) {
     velum_spring_snap(&c->scroll, logical + band);
 }
 
-static void pointer_down(velum_context_t *c, const velum_pointer_t *p) {
+/* A tap applies the row focus on release, not on press: every press starts out ambiguous, and
+ * when the gesture turns out to be a scroll the pill must stay where it was. A slider is the
+ * one exception - its press is the drag, so it focuses at DOWN. */
+static void pointer_focus_root_row(velum_context_t *c, int32_t focus) {
+    if (focus < 0) return;
+    /* The tap confirms a row, so the scroll gesture ends here, next to the focus it was
+     * holding off. Ending it on the press instead would let focus-follow pull the list back
+     * to the old focused row before the release ever moved focus. */
     velum_scroll_gesture_end(c);
+    if (c->rail_focus) {
+        c->rail_focus = 0;
+        velum_spring_set(&c->rail_anim, 0.0f);
+    }
+    if (c->item != focus) {
+        c->item = focus;
+        velum_sync_focus_spring(c, 0);
+        velum_row_ticker_reset(c);
+    }
+}
+
+static void pointer_down(velum_context_t *c, const velum_pointer_t *p) {
     velum_hit_t hit = velum_hit_test(c, p->x, p->y);
     velum_press_clear(c);
     c->press.valid = 1;
@@ -405,17 +421,6 @@ static void pointer_down(velum_context_t *c, const velum_pointer_t *p) {
     }
 
     if (hit.part == VELUM_ZONE_TAB) return;   /* page changes on UP */
-    /* A press on a row takes focus off the rail action, so pointer and gamepad leave the same
-     * focus behind. The rail's own zone reports focus -1 and is left alone. */
-    if (c->rail_focus && hit.focus >= 0) {
-        c->rail_focus = 0;
-        velum_spring_set(&c->rail_anim, 0.0f);
-    }
-    if (hit.focus >= 0 && c->item != hit.focus) {
-        c->item = hit.focus;
-        velum_sync_focus_spring(c, 0);
-        velum_row_ticker_reset(c);
-    }
     /* A press inside a strip moves its cursor immediately, so the button under the finger is the
      * one that lights up and the one a release fires. */
     if (hit.part == VELUM_ZONE_ACTION_BTN)
@@ -424,6 +429,8 @@ static void pointer_down(velum_context_t *c, const velum_pointer_t *p) {
         velum_item_t *it = velum_item_at(c, hit.item);
         const velum_zone_t *track = zone_find_track(c, hit.item);
         if (it && track) {
+            /* The row focus is part of taking hold of the slider, so it lands here. */
+            pointer_focus_root_row(c, hit.focus);
             c->press.dragging = 1;
             c->press.drag_item = hit.item;
             c->press.drag_x = track->x;
@@ -485,6 +492,11 @@ static void pointer_up(velum_context_t *c, const velum_pointer_t *p, int64_t now
     }
     if (hit.outside || !same) return;                 /* cancelled; no close, no activation */
     if (was_drag) return;                             /* slider drag ends here */
+    /* The release confirms a tap, so focus lands now. A press that became a scroll returned
+     * above and leaves the pill on the row it had before the gesture. A tab carries a
+     * placeholder focus, and switching pages places focus itself. */
+    if (press.surface == VELUM_SURFACE_ROOT && press.part != VELUM_ZONE_TAB)
+        pointer_focus_root_row(c, press.focus);
     pointer_activate(c, &press);
 }
 
@@ -548,6 +560,10 @@ static void handle_scroll(velum_context_t *c, const velum_pointer_t *p, int64_t 
 
 void velum_input_handle_pointer(velum_context_t *c, const velum_pointer_t *p, int64_t now) {
     if (c->state == VELUM_STATE_CLOSING_WAIT_RELEASE || c->state == VELUM_STATE_CLOSED) return;
+    /* The pill is the gamepad's cursor: a finger acts directly and a mouse carries its own
+     * pointer, so neither draws the emphasis. The flip is chrome, not motion, so it needs one
+     * repaint. */
+    if (!c->pointer_input) { c->pointer_input = 1; c->chrome_dirty = 1; }
     if (p->kind == VELUM_POINTER_SCROLL) { handle_scroll(c, p, now); return; }
     if (p->kind == VELUM_POINTER_DOWN) pointer_down(c, p);
     else if (p->kind == VELUM_POINTER_MOVE) pointer_move(c, p);

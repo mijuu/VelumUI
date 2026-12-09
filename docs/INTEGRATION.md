@@ -98,18 +98,15 @@ if (!VELUM_API_HAS(g_api, set_rail_action)) { /* use the older path, or disable 
 
 ## 2. Create the context
 
-### Pre-release upgrade note
+### Versioning
 
-`VELUM_API_VERSION` is 1, but nothing built against v1 has been published yet, so the current
-header is the first and canonical v1 shape. If you have a prototype host built against an earlier
-draft of v1, **recompile it against this header**; do not swap only the library. Two drafts differ
-in ways the version check cannot catch: `velum_item_t::focusable` is now `is_static` (opposite
-sense, so an old `focusable = 1` would turn a row into a presentation item), and
-`velum_config_t::strings` is a pointer to a `velum_strings_t` rather than an embedded struct,
-which moved every callback and `be` field below it. Recompiling is the whole migration.
-
-From this baseline the layout is frozen and strictly append-only, so a host built today keeps
-working against every later v1 build: swap the library, keep the binary.
+`VELUM_API_VERSION` is 1 and v1 is frozen at the current header shape. The layout is strictly
+append-only: new fields and entry
+points go at the end, and a host built against this header keeps working against every later v1
+build — swap the library, keep the binary. Rebuild against a newer header only to use its new
+fields. Two current shape decisions are worth knowing: `velum_item_t::is_static` marks a
+presentation item (0 is an ordinary focusable control), and `velum_config_t::strings` is a pointer
+to a `velum_strings_t`, so growing the strings struct cannot move the callbacks and `be` below it.
 
 Every descriptor starts with `VELUM_INIT_STRUCT`, which fills `struct_size` and zeroes the rest.
 Never hand-set `struct_size` to a size smaller than the struct you actually declare, and never
@@ -153,6 +150,7 @@ cfg.be.mtl.device = (__bridge void *)device;   /* id<MTLDevice> */
 |---|---|
 | `backend` | `VELUM_BACKEND_NULL` (layout/input only), `METAL`, `VULKAN` |
 | `layout_preset` | `VELUM_LAYOUT_DRAWER_LEFT` or `VELUM_LAYOUT_CARD_CENTER` |
+| `display_class` | `VELUM_DISPLAY_AUTO` (default) scales from the short viewport edge; `HANDHELD`/`TABLET`/`DESKTOP` read the logical `dpi`, `TV` is viewport-driven; see DESIGN_SPEC §1 |
 | `theme_preset` | One of the six built-ins, or `VELUM_THEME_CUSTOM` + `custom_theme` |
 | `user_scale` | Multiplies the theme's dp scale; `0` = 1.0 |
 | `locale` | BCP 47 hint: selects the CJK font cascade, a built-in chrome preset (`en`/`zh-Hans`/`zh-Hant`/`ja`) and the matching language pack for content, e.g. `"ja"`, `"zh-Hans"`; copied |
@@ -173,6 +171,16 @@ header keeps working with a newer library.
 
 For tests and headless hosts, `VELUM_BACKEND_NULL` needs no GPU at all: layout, focus, hit testing
 and values still run, text is measured with the deterministic estimator, and nothing is drawn.
+
+### Display class
+
+`cfg.display_class` names the viewing condition. `VELUM_DISPLAY_AUTO` is the compatibility
+default: it ignores `dpi`, scales from the short viewport edge and takes no fit cap. The other
+four classes read the logical density where noted and add a safe-area fit cap; every class then
+takes a survival cap, so a large `user_scale` cannot size the panel off the screen. `dpi` is the
+platform's logical density (160 = one dp is one pixel), not the panel ppi. `api->set_display_class`
+changes the class live: page, focus, values and the restart baseline stay put, and scroll offsets
+are rescaled so the list holds its dp position.
 
 ### Diagnostics
 
@@ -582,6 +590,7 @@ Dynamic updates are all optional:
 | `set_theme` / `theme_preset` | Live theme override / fill a preset to start a custom theme |
 | `set_gamepad_type` / `set_gamepad_name` | Hint labels / device name for the test surface |
 | `set_layout_preset` / `set_user_scale` / `set_locale` | The runtime twin of the three config fields: switch drawer↔card, rescale, change language (glyph cascade, chrome words **and** the active language pack's content). Page, focus, values, scroll and an open list are kept |
+| `set_display_class(ui, class)` | Switch the viewing condition live; only the scale is recomputed, and page, focus, values and scroll keep their place |
 | `open_page(ui, page_id, now)` | Open the menu on a named page in one call, or navigate an open menu to it. `on_open` fires only in the first case |
 | `open_confirm_modal(ui, id, title, body, destructive, now)` | A confirmation for a verb that has no schema row (a purchase, a wipe). Confirming reports `id` through `on_action`, cancelling reports nothing, and `destructive` starts the cursor on Cancel |
 | `set_item_hidden(ui, id, hidden)` | Session visibility, independent of `visible_if_id`. Survives `set_page` on another page; hides from layout, focus and hit testing without touching the value |
@@ -696,7 +705,7 @@ still lay out correctly with a deterministic width estimator; they just cannot d
 | macOS | `make`, `make snapshot-vk` | Metal backend, CoreText atlas; the same scenarios through MoltenVK |
 | Linux | `make`, `make VELUM_NO_FREETYPE=1` | `libvelum.so` + `libvelum.a`, Vulkan only, FreeType through `pkg-config` when present |
 | Android | `tools/build_android.py` | arm64 `.so`, Vulkan only, FreeType text, no `libvulkan` linkage |
-| Windows | `tools/build_windows.py` | x64 DLL, Vulkan only, FreeType optional; not yet verified on Windows |
+| Windows | `tools/build_windows.py` | x64 DLL, Vulkan only, FreeType optional; built, tested and export-audited on `windows-latest` in CI |
 
 On Linux, `make` produces both libraries and nothing else: the previewer and the snapshot sets are
 an Objective-C host, so those targets print a note instead of failing obscurely. FreeType is picked

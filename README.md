@@ -66,6 +66,8 @@ hand-drawn menu). VelumUI is deliberately narrow:
   Gunmetal, Phosphor) and a custom token struct. Colors, radii, type, grain, blur, shadow and
   motion are all theme data.
 - **Two layouts** — a floating left drawer with a category rail, or a centered two-column card.
+- **Display classes** — AUTO, handheld, tablet, desktop and TV pick a dp scale from the logical
+  `dpi` and the safe area; switch at runtime with `set_display_class`.
 - **SDF rendered** — crisp rounded geometry, analytic soft shadows and frosted glass in one pass.
 - **Spring motion** — interruptible, frame-rate independent, settles to 0 fps when idle.
 - **Zero C++** — pure C11 core; Objective-C only inside the Metal backend. An optional
@@ -89,9 +91,11 @@ hand-drawn menu). VelumUI is deliberately narrow:
 
 ## Status
 
-**Pre-1.0.** No release artifacts yet. The ABI is not frozen, but it is strictly append-only:
+**Pre-1.0.** SDK archives are published from `v*` tags on the
+[Releases](https://github.com/mijuu/velum-ui/releases) page. The v1 shape is frozen and strictly append-only:
 `VELUM_API_VERSION` is 1, new fields and entry points go at the end, and hosts rebuild against the
-header. Descriptors are copied field-wise, so an older host never reads past its own struct.
+header to use them. Descriptors are copied field-wise, so an older host never reads past its own
+struct and keeps working against a newer library.
 
 | Target | Renderer | State |
 |---|---|---|
@@ -99,7 +103,7 @@ header. Descriptors are copied field-wise, so an older host never reads past its
 | Linux | Vulkan, host-supplied function pointers | Supported: `make` builds `libvelum.so` + `libvelum.a` |
 | macOS | Vulkan through MoltenVK | Verified: `make snapshot-vk` renders the same scenarios |
 | Android arm64 | Vulkan, host-supplied function pointers | Verified on device: interactive harness with a real swapchain |
-| Windows x64 | Vulkan, host-supplied function pointers | Build script present; not yet exercised on a Windows machine |
+| Windows x64 | Vulkan, host-supplied function pointers | Verified in CI on `windows-latest`: MSVC build, logic suite, examples and export audit |
 | any (tests) | none (`VELUM_BACKEND_NULL`) | Logic and layout only |
 
 ## Layout

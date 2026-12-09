@@ -5,22 +5,22 @@ drifting into a general UI framework or into a host-coupled hack.
 
 ## Scope — what this library is, and is not
 
-Owns exactly: the **pause settings menu**, **confirmation modals**, and **non-blocking toasts**.
+Owns exactly: the **pause settings menu** (with its read-only detail/info modal and controller-test
+surface), **confirmation modals**, and **non-blocking toasts**.
 
 Never add: text input/IME, on-screen virtual gamepads, FPS/HUD counters, layout editors, free
-window management, animations timelines, or a general layout engine. If a request needs one of
+window management, animation timelines, or a general layout engine. If a request needs one of
 those, it belongs in the host, not here.
 
-The widget set is closed: `ROW`, `SWITCH`, `SEGMENTED`, `SLIDER`, `DROPDOWN`, `PAGED_LIST`,
-`ACTION_BAR`, `PICKER`, plus a `CONFIRM_MODAL`, a `TOAST`, and the read-only **controller test**
-surface (`open_gamepad_test`). `ACTION_BAR` was added with explicit user approval (a horizontal
-strip of 1–4 verbs is the honest control for file-level actions). `PICKER` was added with explicit
-user approval too: a one-shot command list (import a save, choose a file) is a verb list, not a
-stored value, so the row is a plain button that opens its verb list, the list draws no check,
-and choosing an option fires
-`on_action` with that option's id. The set is therefore closed at **eight** widgets, and adding a
-ninth needs a design decision, not a commit. `PICKER` reuses `velum_action_btn_t`, so a strip and
-a picker are the same verbs laid out differently: few verbs inline, many in a paged list.
+The widget set is closed at **eight**: `ROW`, `SWITCH`, `SEGMENTED`, `SLIDER`, `DROPDOWN`,
+`PAGED_LIST`, `ACTION_BAR`, `PICKER`, plus a `CONFIRM_MODAL`, a `TOAST`, and the read-only
+**controller test** surface (`open_gamepad_test`). Adding a ninth needs a design decision, not a
+commit. Each verb widget has one job: `ACTION_BAR` is a horizontal strip of 1–4 verbs for
+file-level actions; `PICKER` is a one-shot command list (import a save, choose a file), so it is a
+verb list, not a stored value — the row is a plain button that opens its verb list, the list draws
+no check, and choosing an option fires `on_action` with that option's id. `PICKER` reuses
+`velum_action_btn_t`, so a strip and a picker are the same verbs laid out differently: few verbs
+inline, many in a paged list.
 
 The controller test is a display, not an input device: hardware detection, family classification
 and the device name stay in the host, which pushes them with `set_gamepad_type` and
@@ -39,8 +39,9 @@ per-button action to it.
 - Build is a plain `Makefile` plus `tools/build_android.py` and `tools/build_windows.py`. Do not
   introduce CMake, Ninja, Meson, Bazel, package managers, or vendored third-party code without
   asking first.
-- No third-party dependency may be added to the core. FreeType/HarfBuzz arrive only with the
-  Vulkan text path (Android `.so`, Windows DLL), and only as a prebuilt.
+- No third-party dependency may be added to the core. Text is CoreText on Apple and FreeType on
+  the Vulkan builds (system `pkg-config` on Linux, a prebuilt prefix for the Android `.so` and the
+  Windows DLL); no shaping library is linked.
 
 ## Host isolation
 

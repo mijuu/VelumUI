@@ -20,8 +20,8 @@
 extern "C" {
 #endif
 
-/* Canonical v1 ABI. No v1 binary has shipped, so the pre-1.0 draft was allowed to change its
- * shape once; this is the frozen result of that: `velum_item_t::is_static` (not `focusable`),
+/* Canonical v1 ABI. The pre-1.0 draft was allowed to change its shape once before anything
+ * shipped; this is the frozen result of that: `velum_item_t::is_static` (not `focusable`),
  * `velum_config_t::strings` as a pointer (not an embedded struct), `velum_config_t::on_change`,
  * and `pages`/`items`/`actions` arrays strided by each element's own `struct_size`.
  *
@@ -96,8 +96,8 @@ typedef enum velum_layout_preset_t {
  * a dp becomes a pixel, because the same 1080p panel is a 6-inch handheld at 30 cm and a 65-inch
  * television at 3 m.
  *
- *   AUTO      the historical rule: scale with the viewport height and nothing else. Keeps a
- *             host that never sets this field byte-identical to the pre-field library.
+ *   AUTO      the compatibility default: scale from the short viewport edge with no fit cap,
+ *             so a host that never sets this field keeps its previous scale.
  *   HANDHELD  a phone or a handheld console, ~30 cm. Uses dpi when the host reports it, so type
  *             keeps a constant physical size across a 720p and a 1080p panel.
  *   TABLET    a tablet at ~40 cm: the same physical type as a handheld, but it may sit a little
@@ -113,7 +113,7 @@ typedef enum velum_layout_preset_t {
  * docked) can simply call api->set_display_class and the next frame re-lays out. No surface or
  * swapchain state is owned by the library, so the switch costs one layout pass. */
 typedef enum velum_display_class_t {
-    VELUM_DISPLAY_AUTO     = 0,  /* viewport height only (historical default) */
+    VELUM_DISPLAY_AUTO     = 0,  /* short viewport edge (compatibility default) */
     VELUM_DISPLAY_HANDHELD = 1,  /* phone / handheld console, ~30 cm */
     VELUM_DISPLAY_TABLET   = 2,  /* tablet, ~40 cm */
     VELUM_DISPLAY_DESKTOP  = 3,  /* monitor, ~60 cm */
@@ -135,7 +135,7 @@ typedef enum velum_font_style_t {
                              * platform ships a fixed-pitch Han face */
 } velum_font_style_t;
 
-/* Appended zero-literal opt-ins. A custom theme keeps the historical "0 means unset" rule for
+/* Appended zero-literal opt-ins. A custom theme keeps the compatibility "0 means unset" rule for
  * every numeric token unless it sets the matching bit here; then that group accepts 0 as a real
  * value. The bits are separate so a theme can ask for hard corners without losing its shadow.
  * Type sizes, springs, speeds and aspect ratios are never zero-literal: 0 there is invalid, so
@@ -233,12 +233,12 @@ typedef struct velum_theme_t {
     float panel_inner_border;       /* dp inset of a concentric inner hairline; 0 = off */
     int32_t font_style;             /* velum_font_style_t */
 
-    /* Appended: velum_theme_flag_t bits. Zero keeps the historical zero-is-unset rule for the
-     * whole struct, so an older host's theme completes exactly as before. */
+    /* Appended: velum_theme_flag_t bits. Zero keeps the compatibility zero-is-unset rule for the
+     * whole struct, so an older host's theme completes from the defaults. */
     uint32_t flags;
 
-    /* Appended: 0..1 weight of the softened frozen frame behind the menu. 1 = the historical
-     * fully softened backdrop; 0 = sharp wherever a sharp frame exists. The chain that produces
+    /* Appended: 0..1 weight of the softened frozen frame behind the menu. 1 = the fully softened
+     * default; 0 = sharp wherever a sharp frame exists. The chain that produces
      * the soft sample is fixed and cached per backdrop_revision; this only mixes the sharp frame
      * back in, so the pillarbox stays soft at any value. 0 reads as "unset" unless
      * VELUM_THEME_LITERAL_BACKDROP is set. */
@@ -613,8 +613,8 @@ typedef struct velum_strings_t {
     const char *info_close;         /* "Close" */
     const char *info_scroll_hint;   /* "↑ / ↓  Scroll" */
 
-    /* Reserved (appended: hosts must recompile). A picker row is a plain button and no longer
-     * draws a "Choose" verb; the field stays for ABI, so an older host keeps its layout. */
+    /* Reserved (appended: hosts must recompile). A picker row is a plain button that draws only
+     * its label; the field stays for ABI, so an older host keeps its layout. */
     const char *pick;
 } velum_strings_t;
 
@@ -714,9 +714,9 @@ typedef struct velum_config_t {
     int32_t disable_stick_nav;
 
     /* Which kind of screen this is (appended: hosts must recompile). See
-     * velum_display_class_t. VELUM_DISPLAY_AUTO (0, the default) keeps the historical
-     * viewport-height scaling, so an old host is unaffected. Changeable at runtime with
-     * api->set_display_class. */
+     * velum_display_class_t. VELUM_DISPLAY_AUTO (0, the default) scales from the short viewport
+     * edge with no fit cap, so a host that declares nothing is unaffected. Changeable at runtime
+     * with api->set_display_class. */
     velum_display_class_t display_class;
 } velum_config_t;
 

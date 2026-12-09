@@ -181,8 +181,9 @@ television at 3 m.
 ### Display class (`velum_display_class_t`)
 
 `velum_config_t::display_class` (or `api->set_display_class` at runtime) selects the viewing
-condition. `VELUM_DISPLAY_AUTO` is the historical rule and keeps a host that never declares the
-field byte-identical to the pre-field library.
+condition. `VELUM_DISPLAY_AUTO` is the compatibility default: it ignores `dpi`, scales from the
+short viewport edge and takes no fit cap, so declaring no class keeps an existing host's scale
+unchanged.
 
 ```
 short_px = min(width, height)
@@ -220,8 +221,8 @@ small window cannot size the panel off the screen:
 scale = max(0.5, min(base × user_scale, max(0.5, min(safe_h / 400, safe_w / 320))))
 ```
 
-`AUTO` deliberately skips the fit cap: it is the historical rule, and changing it would move
-every existing frame.
+`AUTO` deliberately skips the fit cap: it is the compatibility default, and changing it would
+move every existing frame.
 
 ### `dpi` is the logical density, not the panel ppi
 
@@ -331,14 +332,9 @@ only the palette. Sizes are in dp and are multiplied by `ui_scale` at layout tim
 
 A custom theme may leave any geometry, spring or ticker field at 0; `velum_theme_complete()` then
 fills it from the built-in default. Colors are never defaulted — what the host supplies is used
-verbatim. `ticker_delay`, `ticker_speed`, `ticker_gap`, `scroll_over`, `scroll_resist`,
-`scroll_over_delay`, `omega_scroll_band`, `zeta_scroll_band`, `omega_toast`, `zeta_toast`,
-`omega_modal` and `zeta_modal` were appended to `velum_theme_t`; hosts must recompile against the
-new header. `padtest_w`, `padtest_h` and `padtest_exit_hold` were appended later for the
-controller-test surface and follow the same rule: a zero value is filled from the built-in
-default. `section_h`, `info_modal_w` and `info_modal_max_h` were appended after that for static
-page structure and the detail modal, with the same rule. `rail_dim` and `rail_tab_dim` were
-appended for the rail action's focus hierarchy and follow it as well.
+verbatim. Every token in this table belongs to the append-only `velum_theme_t`: a host built
+against an older header leaves the newer fields zero and gets the built-in values, and it opts
+into them by rebuilding against the current header.
 
 ### Zero semantics
 
@@ -349,7 +345,7 @@ call site happens to do".
 | Group | 0 means | Opt-in |
 |---|---|---|
 | Colors, `panel_grain`, `panel_vignette`, `panel_inner_border`, `shadow_alpha` | the literal zero: no tint, no grain, no rule, no shadow | none needed |
-| Shape and elevation: `radius_panel/row/modal`, `shadow_blur`, `glow_width` | unset, filled from the built-in default (the historical behaviour) | `VELUM_THEME_LITERAL_RADIUS`, `_SHADOW`, `_GLOW` makes 0 literal for that group |
+| Shape and elevation: `radius_panel/row/modal`, `shadow_blur`, `glow_width` | unset, filled from the built-in default (the compatibility default) | `VELUM_THEME_LITERAL_RADIUS`, `_SHADOW`, `_GLOW` makes 0 literal for that group |
 | `backdrop_blur` | unset, filled from the built-in default 1.0 (fully softened) | `VELUM_THEME_LITERAL_BACKDROP` makes 0 literal (sharp frame) |
 | Type sizes, line heights, springs, speeds, aspect ratios | unset, filled from the built-in default | never literal: 0 is invalid there (an unstable spring or invisible text) |
 
@@ -357,8 +353,8 @@ The three shape bits are separate so a theme can ask for hard corners without lo
 A theme that opts into one should start from `velum_theme_builtin()` and override, because the
 flag only changes that group's zeros, not the other fields in the group. `shadow_blur` 0 and
 `glow_width` 0 mean *no* shadow and *no* focus rim: the rect shader skips a shadow whose blur is
-0, and the rim width is derived from `glow_width`. A pre-flag theme (flags == 0) completes and
-renders exactly as it did before the field existed.
+0, and the rim width is derived from `glow_width`. A theme that sets no flags is completed from
+the built-in defaults, so it keeps the default shape, shadow and blur.
 
 Derived chrome composes the tokens above; it adds no geometry fields:
 
@@ -394,7 +390,7 @@ only the hint bar or only the modal buttons. The full set is: the four hint-bar 
 `confirm`, `restart_badge`, `settings_title`, `confirm_title`, `reset_to_default`,
 `page_counter_format` (a two-int printf format), `hint_page` (the `← / →` paging slot shown
 only inside a multi-page overlay; `L2 / R2` still page), and `pick` (reserved: a
-`PICKER` row is a plain button and no longer draws it). `padtest_title`, `padtest_close`,
+`PICKER` row draws only its label). `padtest_title`, `padtest_close`,
 `padtest_hold_exit` and `padtest_hint` belong to the controller test; `padtest_hold_exit` is
 family-aware when left NULL (`Hold ○ to exit` on PlayStation, `Hold A to exit` on Switch,
 `Hold B to exit` otherwise) so a host that only sets `gamepad_type` still gets the right glyph.
@@ -406,7 +402,7 @@ per-feature branch. Pack chrome sits under the host's `set_strings` and over the
 Fields appended after a host's header version are read as NULL, so a config built
 from an old struct falls back to the built-in preset rather than reading past its end.
 
-Four more fields were appended after those, for the detail path and the section jump:
+The detail path and the section jump add four more fields:
 
 | Field | Default | Family-aware |
 |---|---|---|
@@ -431,7 +427,7 @@ still gets a menu whose words are in the player's language:
 
 | Preset | Selected by | Notes |
 |---|---|---|
-| English | `en`, anything unrecognized, `NULL` | the historical defaults, so nothing changes for an existing host |
+| English | `en`, anything unrecognized, `NULL` | the compatibility defaults, so nothing changes for an existing host |
 | Simplified Chinese | `zh`, `zh-Hans`, `zh-CN`, `zh-SG` | bare `zh` means Simplified; the larger audience |
 | Traditional Chinese | `zh-Hant`, `zh-TW`, `zh-HK`, `zh-MO` | a different vocabulary (`重設`, `設定`), not a transliteration |
 | Japanese | `ja`, `ja-JP` | |
@@ -559,15 +555,14 @@ finish flags: every value it uses is non-zero.
 
 ### Surface finish and ink tokens (appended to `velum_theme_t`)
 
-Seven fields were appended after `section_h` for the Parchment idiom. **Every one is inert at its
-zero value**, which is why `Console Obsidian` and `Horizon Slate` frames stayed byte-identical
-when they were added:
+The seven surface-finish fields below belong to the same append-only theme. **Every one is inert
+at its zero value**, so the two glass presets leave them zero and their frames are unchanged:
 
 | Field | Zero means | Non-zero means |
 |---|---|---|
 | `surface_bottom` | flat fill (`fill2 == fill`) | vertical gradient from `surface` / `surface_raised` down to this stop |
-| `text_on_accent` | derived ink is `toast_bg` (the historical value) | explicit ink for accent-filled chrome: confirm-modal primary button, toast badges, lit controller-test buttons |
-| `control_thumb` | derived thumb is `text_primary` (the historical value) | explicit switch and slider knob, plus a 1.5 dp `accent` rim and a contact shadow |
+| `text_on_accent` | derived ink is `toast_bg` (the default) | explicit ink for accent-filled chrome: confirm-modal primary button, toast badges, lit controller-test buttons |
+| `control_thumb` | derived thumb is `text_primary` (the default) | explicit switch and slider knob, plus a 1.5 dp `accent` rim and a contact shadow |
 | `panel_grain` | no grain | 0..1 paper noise, two octaves, scaled in dp so its optical size is scale-invariant |
 | `panel_vignette` | no inner darkening | 0..1 darkening toward the panel's inner edge (squared falloff) |
 | `panel_inner_border` | no inner rule | inset in dp of a concentric hairline drawn just inside the panel edge |
@@ -576,8 +571,8 @@ when they were added:
 Unrelated to them, the derived-ink helpers are the only places that read `text_on_accent` and
 `control_thumb`. `velum_ink_on_accent()` returns `text_on_accent` when it has alpha, else
 `toast_bg` forced opaque; `velum_control_thumb()` returns `control_thumb` when it has alpha, else
-`text_primary`. A host theme that sets neither token therefore renders exactly as it did before
-these fields existed — which is the compatibility promise for the whole group.
+`text_primary`. A host theme that sets neither token therefore gets the default ink and thumb,
+which is the compatibility promise for the whole group.
 
 Because `velum_theme_complete()` treats `0` as "unset" for the geometry tokens, a true 0 dp corner
 needs the `VELUM_THEME_LITERAL_RADIUS` flag (see §3b). Parchment keeps 12 / 8 / 14 dp: it wants
@@ -601,7 +596,7 @@ Shadows are analytic: a Gaussian of `shadow_blur` evaluated from the SDF, not a 
 between the sharp frozen frame and the cached blur, so it changes how softened the visible frame
 looks without touching the chain. The sharp frame and the blur use the same aspect-cover geometry,
 so changing the mix never scales or shifts the image; the pillarbox is filled by that same sample.
-1.0 is the historical fully softened look and completes from an unset 0; a literal 0 asks for a
+1.0 is the fully softened default and completes from an unset 0; a literal 0 asks for a
 sharp frame and needs `VELUM_THEME_LITERAL_BACKDROP`. The chain itself — two Kawase levels,
 half resolution, four bilinear taps — stays fixed so both backends remain pixel-identical and the
 blur still runs once per `backdrop_revision`.
@@ -612,7 +607,7 @@ blur still runs once per `backdrop_revision`.
 
 ```
 ┌──────────────────────────────────────────────────────────┐
-│ ┌──── rail 56 ────┐┌──────── drawer 440 ────────┐        │
+│ ┌──── rail 56 ────┐┌──────── drawer 400 ────────┐        │
 │ │  ◉  ⟳          ││  Graphics                  │        │
 │ │  ◉              ││  ──────────────────────    │        │
 │ │  ◉              ││  Super Resolution    [On]  │        │
@@ -623,13 +618,14 @@ blur still runs once per `backdrop_revision`.
 └──────────────────────────────────────────────────────────┘
 ```
 
-- Drawer is inset `24 dp` from the top/left/bottom safe insets; width `440 dp`.
-- Category rail: `56 dp`, pill indicator `3 dp` wide, accent colored, spring-followed.
+- Drawer is inset `pad_x × 0.6` from the top/left safe insets and stops above the hint bar; its
+  total width is `rail_width + drawer_w` (56 + 400 dp by default).
+- Category rail: `rail_width` (56 dp), pill indicator `3 dp` wide, accent colored, spring-followed.
 - Rail action: an icon-only action at the rail's foot, a `hairline` a `row_gap` above it. Focus
   has no fill: the icon brightens and a 3 dp `danger` bar appears at the page indicator's X and
   height (a non-destructive action uses `accent`). The page content recedes to `rail_dim` and
   the page indicator to `rail_tab_dim`. The label is not drawn in the rail.
-- Rows: `56 dp` tall, `8 dp` vertical gap, focus pill fills the row.
+- Rows: `row_height` (56 dp) tall, `row_gap` (8 dp) between them, focus pill fills the row.
 - Button hint bar: bottom, `type_caption`, `text_secondary` for the whole line, glyphs included.
   There is no separate glyph layer and no accent emphasis in the hint bar. While the rail action
   has focus the bar contains only `A <rail label>` and `B Back`; X/category are inert there.
@@ -638,7 +634,7 @@ blur still runs once per `backdrop_revision`.
 
 ```
 ┌──────────────────────────────────────────────────────┐
-│ ┌── sidebar 200 ──┐ ┌──────── content ─────────────┐ │
+│ ┌── sidebar 190 ──┐ ┌──────── content ─────────────┐ │
 │ │ ▸ Graphics      │ │  Graphics                    │ │
 │ │   Performance   │ │  Super Resolution     [On]   │ │
 │ │   Cheats        │ │  Sharpness   ───●─────       │ │
@@ -647,8 +643,10 @@ blur still runs once per `backdrop_revision`.
 └──────────────────────────────────────────────────────┘
 ```
 
-- Card `760 x 480 dp`, centered, clamped to the safe area minus `24 dp`.
-- Sidebar `200 dp`; selected entry gets `surface_raised` + `accent` left bar `3 dp`.
+- Card `max_card_w × max_card_h` (760 × 480 dp), centred in the safe rect and clamped above the
+  hint bar; content inset `pad_x × 0.8`.
+- Sidebar `card_side_w` (190 dp), capped at 40% of the card width; selected entry gets
+  `surface_raised` + `accent` left bar `3 dp`.
 - Rail action: an icon + label row at the sidebar's foot, left-aligned with the categories and
   always visible. Focus adds the same `surface_raised` row as the selected entry (no border, no
   tint) plus a 3 dp `danger` bar on the selected tab's focus cursor; a non-destructive action
@@ -719,8 +717,7 @@ Four tones, one badge each. The tone changes the badge and the pill's rim, never
 
 The badge glyph is `toast_bg` on a solid disc and `accent` on the `INFO` tint, so it always reads
 against its own fill. The message is `type_body` / `text_primary` (or `danger`), left-aligned;
-one line, ellipsised, never wrapped. The old single centred pill (one string, either tone, centred
-at the bottom) no longer exists. Note that the pill is centred *by the anchor*, not by the message
+one line, ellipsised, never wrapped. The pill is centred *by the anchor*, not by the message
 length: a short notice is a short pill placed at the anchor's horizontal rule, not a full-width
 bar with the text centred inside it.
 
@@ -830,8 +827,8 @@ holds for it too. The surface's own enter/exit uses the shared `overlay_anim` ch
 | 2nd–8th | 65 ms |
 | 9th onward | 40 ms |
 
-Analog stick: engage at `|axis| > 0.45`, release at `< 0.25`, direction re-engage requires
-returning below `0.25`. This hysteresis stops a resting thumb from scrolling forever.
+Analog stick: engage at `|axis| > 0.55`, release at `< 0.35`, direction re-engage requires
+returning below `0.35`. This hysteresis stops a resting thumb from scrolling forever.
 
 ## 7. Lifecycle
 
@@ -932,7 +929,7 @@ same target activates, a drag or a target mismatch cancels. Hover is not impleme
 | `X` | focused item back to `default_val` if `has_default`; toast "Reset to default". Inert on an `ACTION_BAR` and on a `PICKER`: neither holds a value |
 | `Y` | open the read-only info modal for the focused row's `detail_text`, if it has one; a row with no detail text is a no-op. Works even when the row is `disabled`: reading never changes a value |
 | `L1` / `R1` | previous/next category, focus resets to first visible item; from the rail action this also leaves the action and pulls focus into the new page |
-| `L2` / `R2` | on a sectioned page or an overflowing flat page: jump to the previous/next section's first row, or by one viewport of rows; both clamp at the ends and never wrap. On a flat page that fits, the old meaning survives: step/page the focused `PAGED_LIST` |
+| `L2` / `R2` | on a sectioned page or an overflowing flat page: jump to the previous/next section's first row, or by one viewport of rows; both clamp at the ends and never wrap. On a flat page that fits, `L2`/`R2` step/page the focused `PAGED_LIST` |
 | `Menu` | request close |
 
 Left-stick navigation is **built in**. `velum_gamepad_t` carries `lx/ly` (y down positive), and

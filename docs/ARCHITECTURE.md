@@ -140,9 +140,9 @@ One module produces glyph bytes and one module caches and draws them; both backe
 The FreeType branch is not a naive "open one font" fallback. `font_add_selected()` scores each
 candidate file for a family match and a `Regular` style and opens exactly one face per file, so a
 `.ttc` holding a dozen weights cannot fill the face array before the symbol font carrying
-`‹ › ▾ ← → ✕ △ □ ○ ✦` is reached. That bug was real: the first draft added up to eight faces per
-collection, and on macOS `HelveticaNeue.ttc` + `Helvetica.ttc` + `PingFang.ttc` took every slot
-before `Apple Symbols.ttf` was ever opened.
+`‹ › ▾ ← → ✕ △ □ ○ ✦` is reached. Opening several faces per collection instead would let
+`HelveticaNeue.ttc`, `Helvetica.ttc` and `PingFang.ttc` take every slot before `Apple Symbols.ttf`
+and turn those marks into boxes.
 
 `make snapshot-vk-ft` is the guard. It links a second `libvelum.dylib` whose only difference is
 `-DVELUM_FONT_FREETYPE`, renders the same scenarios, and lets the two PNG sets be compared — which
@@ -349,10 +349,13 @@ Consequences worth knowing:
   `CLOSING_WAIT_RELEASE` cannot wait for a button that is gone. The controller array is filled
   asynchronously after the run loop starts, so a pad connected before launch never emits a
   connect notification: the preview retries attach every frame until one appears, then lets
-  the notifications own attach/disconnect. Left/right sticks are not mapped.
+  the notifications own attach/disconnect. Both sticks are forwarded raw (`lx/ly`, `rx/ry`, y
+  negated into the library's y-down convention); the core folds the left stick into the four
+  direction bits unless `cfg.disable_stick_nav` is set, and the right stick is display-only for
+  the controller test.
 - Remaining gaps: no hover, no multi-touch or gesture handling, no keyboard/IME, no touch
-  gestures such as long press or swipe, no left-stick navigation, and no in-library button
-  rebinding (`set_gamepad_type` only changes hint labels).
+  gestures such as long press or swipe, and no in-library button rebinding (`set_gamepad_type`
+  only changes hint labels).
 
 ### 8.5 Pointer/touch contracts (implemented)
 
@@ -374,14 +377,10 @@ Consequences worth knowing:
 
 ### 8.6 ABI compatibility
 
-The rules below apply from the canonical pre-1.0 v1 baseline: `VELUM_API_VERSION` is 1, no v1
-binary has ever been published, and the layout described in this section is the frozen starting
-point. A prototype host built against an earlier draft of v1 (with `velum_item_t::focusable`, an
-embedded `velum_config_t::strings`, or no `on_change`) must be recompiled against this header;
-swapping only the library would have it read the old field meanings. There is nothing to support
-in the field, so this is a one-way door closed behind us: from here v1 is strictly append-only,
-and a change that cannot be expressed as an append needs version 2 rather than a new shape at
-version 1.
+`VELUM_API_VERSION` is 1 and v1 is frozen at the shape described in this section: a host built
+against it keeps working
+against every later v1 build, and a change that cannot be expressed as an append needs version 2
+rather than a new shape at version 1.
 
 - Public structs are append-only: new fields go at the end, `struct_size` records the host's
   struct, and hosts rebuild against a new header.
@@ -399,26 +398,23 @@ version 1.
   may free or reuse its struct and its strings as soon as `create` returns. An old host that ends
   its config before the pointer has no chrome at all and falls back to the family defaults, which
   is the same answer as passing `NULL`.
-- Runtime chrome control is added by appending function pointers to `velum_api_t`
-  (`set_gamepad_type`, `set_strings`, `open_gamepad_test`, `set_gamepad_name`), not by growing
-  `velum_config_t`; `VELUM_API_VERSION` stays 1.
-- Dynamic pages are the same rule, appended after those four: `set_on_change` (a
+- Runtime chrome control lives in appended function pointers on `velum_api_t`
+  (`set_gamepad_type`, `set_strings`, `open_gamepad_test`, `set_gamepad_name`), not in
+  `velum_config_t`, so the config keeps its shape; `VELUM_API_VERSION` stays 1.
+- Dynamic page and value control is appended to the same table: `set_on_change` (a
   `velum_change_fn` reported only for user-driven changes, never from `set_value`),
   `set_page` (replace one page in place, keeping every other page's values and restart
   baseline, restoring focus by id and dropping a stale option overlay), `set_item_state` (patch
   one row's `disabled`/`right_badge` without touching focus) and `open_info_modal` (push the
-  read-only reading pane). `velum_item_t` grew `static_style` and `detail_text`; a host built
-  against the old header reads them as `VELUM_STATIC_SECTION` and `NULL`, which is the inert
-  pair. The theme grew `section_h`, `info_modal_w` and `info_modal_max_h`, and the strings grew
-  `hint_detail`, `hint_section`, `info_close` and `info_scroll_hint`; all seven are completed from
-  the defaults when a host leaves them zero, and both hint strings follow `gamepad_type` when
-  left NULL.
-- The toast channel is the most recent append. `velum_toast_icon_t` (`INFO`/`SUCCESS`/`WARN`/`ERROR`)
-  and `post_toast_ex` were added at the end of `velum_api_t`, and `velum_toast_anchor_t`
-  (`TOP_CENTER` default, `TOP_LEFT`/`TOP_RIGHT`/`BOTTOM_CENTER`/`BOTTOM_LEFT`/`BOTTOM_RIGHT`) and
-  `set_toast_anchor` after it; the legacy `post_toast` keeps its position and is implemented in
-  terms of the new call, so a host built against the old header still links and still gets a toast.
-  Nothing else in the ABI moved — the queue lives in the internal context only.
+  read-only reading pane). An older host reads `velum_item_t::static_style` and `detail_text` as
+  `VELUM_STATIC_SECTION` and `NULL`, the inert pair; it reads `section_h`, `info_modal_w`,
+  `info_modal_max_h`, `hint_detail`, `hint_section`, `info_close` and `info_scroll_hint` as
+  zero/NULL, completed from the defaults, with both hint strings following `gamepad_type`.
+- The toast channel is `velum_toast_icon_t` (`INFO`/`SUCCESS`/`WARN`/`ERROR`) with `post_toast_ex`,
+  and `velum_toast_anchor_t` (`TOP_CENTER` default, `TOP_LEFT`/`TOP_RIGHT`/`BOTTOM_CENTER`/
+  `BOTTOM_LEFT`/`BOTTOM_RIGHT`) with `set_toast_anchor`, at the end of `velum_api_t`; the legacy
+  `post_toast` keeps its position and is implemented in terms of the new call, so an older host
+  still links and still gets a toast. The queue lives in the internal context only.
 - The closed-menu toast frame leans on the backend contract in §6. With no `VELUM_CMD_BACKDROP`
   in the draw list, both renderers must **load** the target instead of clearing it
   (`MTLLoadActionLoad`; `VK_ATTACHMENT_LOAD_OP_LOAD` through the second legacy render pass
@@ -427,25 +423,23 @@ version 1.
   texture rather than a pre-rendered target gets it drawn sharp and un-dimmed on top of that load.
   `load_target` is false when `target_current_layout` is `VK_IMAGE_LAYOUT_UNDEFINED`, because there
   are no defined contents to preserve.
-- The action strip follows the same rule. `velum_item_t` then grew `actions` (an array of
-  `velum_action_btn_t`) and `action_count`; a host built against the older header reads them as
-  `NULL` and `0`, which is exactly "no strip", so an item that names `VELUM_ITEM_ACTION_BAR`
-  without declaring buttons degrades to an inert empty row instead of walking garbage. Each
-  button carries its own `struct_size`, copied through `velum_copy_struct`, so a host may append
-  fields to one button without upgrading the whole array. `VELUM_STATIC_SUMMARY` was appended to
-  `velum_static_style_t`, so an old host's `static_style` values keep their old meaning and a
-  summary only appears when a host asks for one.
-- The picker is the same rule again. `VELUM_ITEM_PICKER` was appended to `velum_item_kind_t`
-  (value 7, so every existing kind keeps its number), reuses `actions`/`action_count` with the
-  same `velum_action_btn_t` descriptors a strip uses, and adds no field to `velum_item_t`. Unlike
-  a strip it is paged and keeps every button the host supplies (the four-button cap is a strip
-  layout rule, never a picker limit). `velum_strings_t` grew `pick` at the end (reserved
-  now that the row is a plain button), completed from the locale preset when a host leaves it
-  NULL, and `set_item_state` can
-  now patch a picker's verbs by button id exactly as it patches a strip's.
-- Language packs are the latest append. `velum_translation_t` and `velum_language_t` are new,
-  `struct_size`-guarded structs (pairs strided by the first pair's size), and `set_languages` is
-  the last entry point in `velum_api_t`. The context keeps the host's source strings beside the
+- The action strip is `velum_item_t::actions` (an array of `velum_action_btn_t`) plus
+  `action_count`; a host built against an older header reads them as `NULL` and `0`, which is
+  exactly "no strip", so an item that names `VELUM_ITEM_ACTION_BAR` without declaring buttons
+  degrades to an inert empty row instead of walking garbage. Each button carries its own
+  `struct_size`, copied through `velum_copy_struct`, so a host may append fields to one button
+  without upgrading the whole array. `VELUM_STATIC_SUMMARY` is one of the
+  `velum_static_style_t` values, so a summary only appears when a host asks for one.
+- The picker is `VELUM_ITEM_PICKER` in `velum_item_kind_t` (value 7, so every existing kind keeps
+  its number); it reuses `actions`/`action_count` with the same `velum_action_btn_t` descriptors a
+  strip uses, and adds no field to `velum_item_t`. Unlike a strip it is paged and keeps every
+  button the host supplies (the four-button cap is a strip layout rule, never a picker limit).
+  `velum_strings_t::pick` is reserved and completed from the locale preset when a host leaves it
+  NULL, and `set_item_state` can patch a picker's verbs by button id exactly as it patches a
+  strip's.
+- Language packs are `velum_translation_t` and `velum_language_t`, `struct_size`-guarded structs
+  (pairs strided by the first pair's size), with `set_languages` on `velum_api_t`. The context
+  keeps the host's source strings beside the
   resolved display strings (`item_src`/`page_src`, the title/subtitle and the rail sources), so
   `set_locale` re-resolves content in place without a new schema and without touching
   `velum_item_t`; the active pack's `velum_strings_t` becomes a chrome layer under the host's
@@ -456,23 +450,23 @@ version 1.
   at the right offset from element 1 on, and one compiled against a newer, longer descriptor is
   safe too, because only its declared prefix is ever copied. Elements are cloned through
   `velum_copy_struct` and `struct_size` is read with `memcpy`, so an unaligned host array is fine.
-- `velum_item_t::focusable` became `is_static`, with the opposite sense: `0` (a zero-initialized
-  descriptor) is an ordinary focusable control, and `1` marks a presentation item. A zeroed
-  descriptor being usable is the whole point; the old polarity made every hand-written schema
-  silently unfocusable if it forgot one field. This is part of the canonical v1 shape above, not a
-  compatibility shim: a host that declares `focusable = 1` against the current header does not
-  compile, and one that compiled against the draft is recompiled, not hot-swapped. `is_static`
-  stays where the draft put it and is never renamed or re-sensed again.
+- `velum_item_t::is_static` marks a presentation item: `0` (a zero-initialized descriptor) is an
+  ordinary focusable control, and `1` is a section, note or summary. A zeroed descriptor being
+  usable is the whole point; the field is not an inverted "focusable", and it is never renamed or
+  re-sensed.
 - `VELUM_API_HAS(api, field)` answers "does the loaded library have this entry point" from the
   table's own `struct_size`, so a host built against a newer header can degrade gracefully against
   an older `.so` instead of calling through a NULL.
 - Diagnostics are a config field, not an API append: `velum_log_fn on_log` is a member of
-  `velum_config_t` (appended at the time, with `on_open` and `disable_stick_nav` after it since),
-  so a host built against an older header simply declares nothing and stays silent. `velum_log`
+  `velum_config_t` (beside `on_open`, `disable_stick_nav` and `display_class`), so a host built
+  against an older header simply declares nothing and stays silent. `velum_log`
   is an internal funnel — one `vsnprintf` into a 256-byte stack buffer, routed
   to the callback when there is one, and to `stderr` for ERROR only when there is not. Every
   backend already reports its attach failures through it, which is why `src/vk/` no longer touches
   `stdio` at all.
+- `velum_config_t::display_class` (with `set_display_class` on the table) selects the viewing
+  condition; an older host reads `VELUM_DISPLAY_AUTO`, the compatibility default that ignores
+  `dpi`, scales from the short viewport edge and takes no fit cap (DESIGN_SPEC §1).
 - The single full-featured library is a deliberate boundary: there are no build-time feature
   flags and no plugin ABI. A capability that a host does not use costs a few KB of text and zero
   frames while idle (`want_frame` is a spring check, not a timer), which is far cheaper than
@@ -493,7 +487,7 @@ The proof that the backends agree is mechanical, not a promise:
 | `make test` | logic, hit testing, springs and the attach-failure paths; no GPU, no font framework |
 | `make snapshot` | every row of `preview/shots.txt` through Metal, in `build/snapshots/` |
 | `make snapshot-vk` | the same scenarios through Vulkan/MoltenVK, in `build/snapshots_vk/` |
-| `make snapshot-vk-ft` | four of them again with FreeType instead of CoreText |
+| `make snapshot-vk-ft` | the whole manifest again with FreeType instead of CoreText |
 | `preview/android/` | the same Vulkan host in a NativeActivity, presented on the device; touch drives the real hit zones |
 
 `01_ps5_drawer_zh.png` is rendered twice in the Vulkan set — once with `VK_KHR_dynamic_rendering`

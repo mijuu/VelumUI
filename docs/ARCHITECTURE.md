@@ -1,7 +1,8 @@
 # VelumUI architecture
 
-VelumUI is an independent library. The host is any ported game — a different engine, a different
-graphics stack, a different platform — and it depends only on `include/velum.h`.
+VelumUI is an independent library. The host is any game or application that draws its own frames —
+a different engine, a different graphics stack, a different platform — and it depends only on
+`include/velum.h`.
 
 ## 1. Boundary
 

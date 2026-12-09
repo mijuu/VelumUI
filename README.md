@@ -1,10 +1,12 @@
 # VelumUI
 
-**A native, console-grade in-game overlay menu for ported games.**
+**A native, console-grade pause menu, modal and toast overlay for games and apps.**
 
 VelumUI draws a controller-first pause menu, confirmation modals and non-blocking toasts natively
-over a frozen game frame — no engine dependency, no HTML/CSS runtime, no C++ ABI surface. One C
-header, one prebuilt shared library, one thin host adapter.
+over a frozen frame — no engine dependency, no HTML/CSS runtime, no C++ ABI surface. It was built
+for ported games and works the same for native titles or any other application that owns its
+render loop and needs the same surfaces. One C header, one prebuilt shared library, one thin host
+adapter.
 
 ```c
 #include <velum.h>

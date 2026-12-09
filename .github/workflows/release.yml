@@ -34,7 +34,7 @@ jobs:
     outputs:
       version: ${{ steps.v.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # One source of truth: the VERSION file. A tag that disagrees with it would ship an archive
       # named after one version and a velum.pc claiming another, so it fails here instead.
@@ -62,7 +62,7 @@ jobs:
     needs: check-version
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Build and test
         run: make -j4 && make test && make test-asan
@@ -80,7 +80,7 @@ jobs:
             --version "${{ needs.check-version.outputs.version }}" \
             --out dist --archive tar.gz
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sdk-macos
           path: dist/velum-*.tar.gz
@@ -91,7 +91,7 @@ jobs:
     needs: check-version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Install FreeType and Vulkan headers
         run: |
@@ -118,7 +118,7 @@ jobs:
             --version "${{ needs.check-version.outputs.version }}" \
             --out dist --archive tar.gz
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sdk-linux
           path: dist/velum-*.tar.gz
@@ -129,7 +129,7 @@ jobs:
     needs: check-version
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Resolve the NDK
         run: |
@@ -142,7 +142,7 @@ jobs:
       # off so the archive is self-contained and needs no zlib, bzip2, png or harfbuzz.
       - name: Cache static FreeType
         id: ftcache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/ft-android
           key: freetype-android-${{ env.FREETYPE_VERSION }}-arm64-api29-v1
@@ -185,7 +185,7 @@ jobs:
             --version "${{ needs.check-version.outputs.version }}" \
             --out dist --archive tar.gz
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sdk-android
           path: dist/velum-*.tar.gz
@@ -196,7 +196,7 @@ jobs:
     needs: check-version
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -204,7 +204,7 @@ jobs:
 
       - name: Cache static FreeType
         id: ftcache
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}\ft-windows
           key: freetype-windows-${{ env.FREETYPE_VERSION }}-x64-mt-v1
@@ -246,7 +246,7 @@ jobs:
           python tools/package_release.py --platform windows --build-dir build/windows `
             --version "${{ needs.check-version.outputs.version }}" --out dist --archive zip
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: sdk-windows
           path: dist/velum-*.zip
@@ -257,7 +257,7 @@ jobs:
     needs: [check-version, macos, linux, android, windows]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: release
           merge-multiple: true
@@ -271,7 +271,7 @@ jobs:
           sha256sum velum-*.* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: checksums
           path: release/SHA256SUMS.txt
@@ -279,7 +279,7 @@ jobs:
 
       - name: Attach the archives to the tag
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: release/*
           fail_on_unmatched_files: true

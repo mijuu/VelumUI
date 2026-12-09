@@ -216,6 +216,28 @@ static const char *list_label(const velum_item_t *it, int32_t idx) {
     return list_picker(it) ? it->actions[idx].label : it->options[idx];
 }
 
+/* The optional second line under an option. Only the two value lists that are opened as a list
+ * have it: a SEGMENTED row is a pill strip, so a subtitle there would be data the row could
+ * never show when the pills fit. A picker carries it on the verb itself. */
+static const char *list_subtitle(const velum_item_t *it, int32_t idx) {
+    const char *s = NULL;
+    if (list_picker(it)) {
+        s = it->actions[idx].subtitle;
+    } else if (it->kind == VELUM_ITEM_DROPDOWN || it->kind == VELUM_ITEM_PAGED_LIST) {
+        if (it->option_subtitles) s = it->option_subtitles[idx];
+    }
+    return (s && *s) ? s : NULL;
+}
+
+/* Rows are uniform: one entry with a subtitle gives every row the second line, so the list
+ * never reads as ragged and the pager math stays a row count. */
+static int32_t list_has_subtitle(const velum_item_t *it) {
+    uint32_t n = velum_list_count(it);
+    for (uint32_t i = 0; i < n; ++i)
+        if (list_subtitle(it, (int32_t)i)) return 1;
+    return 0;
+}
+
 static int32_t list_disabled(const velum_item_t *it, int32_t idx) {
     return list_picker(it) && it->actions[idx].disabled;
 }
@@ -500,6 +522,11 @@ static void list_layout(velum_context_t *c, const velum_layout_t *L, const velum
     int32_t show_pager = pages > 1u;
 
     float row_h = t->overlay_row_h * s;
+    int32_t two_line = list_has_subtitle(it);
+    float cap_s = t->type_caption * s;
+    float sub_off = t->type_body * s * 1.18f;
+    float block_h = sub_off + cap_s;
+    if (two_line) row_h += cap_s * 1.5f;
     uint32_t shown = page_size < n ? page_size : n;
     float lh = (float)shown * row_h + pad * 1.5f;
     float pager_h = show_pager ? t->line_caption * s + 16.0f * s : 0.0f;
@@ -511,7 +538,7 @@ static void list_layout(velum_context_t *c, const velum_layout_t *L, const velum
      * 560 dp-tall safe area, which is what the viewport-fit cap in scale_for guarantees for any
      * class other than AUTO. */
     if (shown > 0u && lh + pager_h > max_h) {
-        float floor_h = t->type_body * s * 1.35f;
+        float floor_h = two_line ? block_h : t->type_body * s * 1.35f;
         float tight = (max_h - pad * 1.5f - pager_h) / (float)shown;
         row_h = tight > floor_h ? tight : floor_h;
         lh = (float)shown * row_h + pad * 1.5f;
@@ -583,8 +610,10 @@ static void list_layout(velum_context_t *c, const velum_layout_t *L, const velum
                                 : (list_destructive(it, idx)
                                        ? t->danger
                                        : (current ? t->text_primary : t->text_secondary));
-        float ty = ry + row_h * 0.5f - size * 0.52f;
+        float ty = two_line ? ry + (row_h - block_h) * 0.5f
+                            : ry + row_h * 0.5f - size * 0.52f;
         const char *option = list_label(it, idx);
+        const char *option_sub = two_line ? list_subtitle(it, (int32_t)idx) : NULL;
         int32_t ticking = 0;
 
         if (sel && interactive) {
@@ -618,6 +647,9 @@ static void list_layout(velum_context_t *c, const velum_layout_t *L, const velum
         }
         if (!ticking)
             velum_text(c, text_x, ty, text_w, option, 1, col, 0);
+        if (option_sub)
+            velum_text(c, text_x, ty + sub_off, text_w, option_sub, 2,
+                       dis ? t->text_disabled : t->text_secondary, 0);
         if (!picker && current)
             velum_text(c, check_x, ry + row_h * 0.5f - check_size * 0.52f, check_w,
                        "\xE2\x9C\x93", 1, t->accent, 0);

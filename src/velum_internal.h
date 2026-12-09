@@ -413,12 +413,13 @@ typedef struct velum_surface_ops_t {
  * ------------------------------------------------------------------------------------------- */
 
 typedef struct velum_btn_src_t {
-    char *label, *confirm_title, *confirm_body;
+    char *label, *confirm_title, *confirm_body, *subtitle;
 } velum_btn_src_t;
 
 typedef struct velum_item_src_t {
     char *label, *subtitle, *confirm_title, *confirm_body, *detail_text;
     char **options;
+    char **option_subtitles;
     uint32_t option_count;
     velum_btn_src_t *actions;
     uint32_t action_count;

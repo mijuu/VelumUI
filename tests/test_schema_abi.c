@@ -88,6 +88,8 @@ _Static_assert(offsetof(velum_action_btn_t, confirm_title) == 32, "velum_action_
 _Static_assert(sizeof(((const velum_action_btn_t *)0)->confirm_title) == 8, "velum_action_btn_t.confirm_title changed width");
 _Static_assert(offsetof(velum_action_btn_t, confirm_body) == 40, "velum_action_btn_t.confirm_body moved");
 _Static_assert(sizeof(((const velum_action_btn_t *)0)->confirm_body) == 8, "velum_action_btn_t.confirm_body changed width");
+_Static_assert(offsetof(velum_action_btn_t, subtitle) == 48, "velum_action_btn_t.subtitle moved");
+_Static_assert(sizeof(((const velum_action_btn_t *)0)->subtitle) == 8, "velum_action_btn_t.subtitle changed width");
 
 _Static_assert(offsetof(velum_item_t, struct_size) == 0, "velum_item_t.struct_size moved");
 _Static_assert(sizeof(((const velum_item_t *)0)->struct_size) == 4, "velum_item_t.struct_size changed width");
@@ -145,6 +147,8 @@ _Static_assert(offsetof(velum_item_t, action_count) == 160, "velum_item_t.action
 _Static_assert(sizeof(((const velum_item_t *)0)->action_count) == 4, "velum_item_t.action_count changed width");
 _Static_assert(offsetof(velum_item_t, value_format) == 168, "velum_item_t.value_format moved");
 _Static_assert(sizeof(((const velum_item_t *)0)->value_format) == 8, "velum_item_t.value_format changed width");
+_Static_assert(offsetof(velum_item_t, option_subtitles) == 176, "velum_item_t.option_subtitles moved");
+_Static_assert(sizeof(((const velum_item_t *)0)->option_subtitles) == 8, "velum_item_t.option_subtitles changed width");
 
 _Static_assert(offsetof(velum_page_t, struct_size) == 0, "velum_page_t.struct_size moved");
 _Static_assert(sizeof(((const velum_page_t *)0)->struct_size) == 4, "velum_page_t.struct_size changed width");
@@ -2720,6 +2724,9 @@ static void test_language_packs(void) {
         TR("Cannot be undone.", "无法撤销。"),
         TR("Import Save", "导入存档"),
         TR("Slot A", "存档 A"),
+        TR("Fastest", "最快"),
+        TR("Sharpest", "最锐利"),
+        TR("12 h 04 m", "12 小时 04 分"),
         TR("Graphics", "画面"),
         TR("Sharpness", "锐度"),
         TR("Removes every cheat.", "删除所有金手指。"),
@@ -2742,6 +2749,7 @@ static void test_language_packs(void) {
           .strings = &k_ko_strings },
     };
     static const char *const k_filter_opts[] = { "Low", "High" };
+    static const char *const k_filter_subs[] = { "Fastest", "Sharpest" };
     static velum_action_btn_t btns[1];
     static velum_item_t it[4];
     static velum_page_t pg[1];
@@ -2751,13 +2759,14 @@ static void test_language_packs(void) {
 
     memset(btns, 0, sizeof btns);
     btns[0].struct_size = (uint32_t)sizeof btns[0];
-    btns[0].id = "slot_a"; btns[0].label = "Slot A";
+    btns[0].id = "slot_a"; btns[0].label = "Slot A"; btns[0].subtitle = "12 h 04 m";
 
     memset(it, 0, sizeof it);
     item(&it[0], "sr", "Super Resolution", VELUM_ITEM_SWITCH);
     it[0].has_default = 1;
     item(&it[1], "filter", "Filter", VELUM_ITEM_DROPDOWN);
     it[1].options = k_filter_opts; it[1].option_count = 2;
+    it[1].option_subtitles = k_filter_subs;
     it[1].has_default = 1;
     item(&it[2], "wipe", "Wipe", VELUM_ITEM_ROW);
     it[2].confirm_title = "Wipe everything?";
@@ -2793,10 +2802,14 @@ static void test_language_packs(void) {
           c->items[0].label);
     CHECK(strcmp(c->items[1].options[0], "低") == 0, "an option must resolve, got %s",
           c->items[1].options[0]);
+    CHECK(strcmp(c->items[1].option_subtitles[0], "最快") == 0,
+          "an option subtitle must resolve, got %s", c->items[1].option_subtitles[0]);
     CHECK(strcmp(c->items[2].confirm_title, "清除全部？") == 0,
           "a confirm title must resolve, got %s", c->items[2].confirm_title);
     CHECK(strcmp(c->items[3].actions[0].label, "存档 A") == 0,
           "a picker verb must resolve, got %s", c->items[3].actions[0].label);
+    CHECK(strcmp(c->items[3].actions[0].subtitle, "12 小时 04 分") == 0,
+          "a picker verb subtitle must resolve, got %s", c->items[3].actions[0].subtitle);
     CHECK(strcmp(c->pages[0].title, "画面") == 0, "a page title must resolve, got %s",
           c->pages[0].title);
     CHECK(strcmp(c->subtitle, "build 1") == 0,
@@ -2821,6 +2834,11 @@ static void test_language_packs(void) {
     CHECK(strcmp(c->items[0].label, "Super Resolution") == 0,
           "a locale with no pairs must show the source, got %s", c->items[0].label);
     CHECK(strcmp(c->items[1].options[0], "Low") == 0, "the open list must follow the switch");
+    CHECK(strcmp(c->items[1].option_subtitles[0], "Fastest") == 0,
+          "an option subtitle must follow the switch, got %s", c->items[1].option_subtitles[0]);
+    CHECK(strcmp(c->items[3].actions[0].subtitle, "12 h 04 m") == 0,
+          "a picker verb subtitle must follow the switch, got %s",
+          c->items[3].actions[0].subtitle);
     CHECK(strcmp(velum_str(c, VELUM_STR_CANCEL), "취소") == 0,
           "a pack's chrome must be used, got %s", velum_str(c, VELUM_STR_CANCEL));
 

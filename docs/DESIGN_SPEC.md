@@ -158,6 +158,19 @@ one is a bug, not a style opinion.
     Cancel first when the option is destructive. Use it when a strip is too narrow and a
     list-backed value would lie about state: importing a save, choosing a file to overwrite.
 
+18. **An option's second line is data, and the row reserves it.**
+    `velum_item_t::option_subtitles` adds one optional line under each `DROPDOWN` / `PAGED_LIST`
+    option, and `velum_action_btn_t::subtitle` does the same for a `PICKER` verb. A `SEGMENTED`
+    pill strip ignores both: pills are one line, so a subtitle there would be data the row could
+    never show when the pills fit. When any option on a list carries a subtitle, every option
+    row on that list takes the second line, whether or not that particular entry has one: the
+    list stays even, the check gutter and the pager math are unchanged, and a row never changes
+    height as the selection moves. The line is `type_caption` in `text_secondary`
+    (`text_disabled` when the option is disabled), starts in the label column, and stops at the
+    same check gutter as the label. The long-option ticker still moves only the label; the
+    subtitle truncates in place. Both strings resolve through the active language pack like every
+    other content string.
+
 ## 1. Scale and grid
 
 The theme is authored entirely in dp, and dp becomes a pixel in exactly one place
@@ -355,6 +368,7 @@ Derived chrome composes the tokens above; it adds no geometry fields:
 | switch (`VELUM_ITEM_SWITCH`) | a `42 × 24 dp` pill on its single-line and two-line rows alike: height `min(row_h * 0.5, switch_h)`, width `height * switch_aspect`; 1 dp border from `hairline_strong` to `accent` with the same progress as the fill; the ON fill is `accent` mixed `82%` over `surface_sunken`, so a saturated solid pill never outweighs its own label; knob inset `height * 0.125`, `control_thumb` fill (falling back to `text_primary`), and a contact shadow of `4 dp` blur at `1 dp` offset, `shadow_alpha * 0.75`; when `control_thumb` is explicitly set the knob also takes a 1.5 dp `accent` rim, so a cream knob on a bronze track keeps an edge at small sizes; the touch target stays 44 dp |
 | restart badge | height `line_caption + 8 dp`; width `measure(badge) + badge_pad_x`; right edge at the label column's right edge; label capped at `slot - button_gap`; transparent fill, 1 dp `warn` border at 60% opacity, `warn` caption text |
 | overlay check | size `type_body`; right edge `pad_x` inside the overlay border; option text stops `8 dp` before the check |
+| overlay option with a subtitle | the row is `overlay_row_h + type_caption * 1.5` tall; the label and its `type_caption` subtitle are centred as one block, exactly like a two-line page row; an entry without a subtitle keeps the same height with a blank second line |
 | overlay pager | height `line_caption + 16 dp`; `‹`, counter, `›` separated by `8 dp`, centred; the first/last arrow is `text_disabled`, the rest `accent` |
 | list-backed value (`DROPDOWN`, `PAGED_LIST`, collapsed `SEGMENTED`) | `42%` column: `[‹ 16] [4] [value] [4] [› 16] [4] [▾ 16]`; value `type_body`, glyphs `type_title`; every slot is always reserved; `▾` is always visible (focused `accent`, unfocused `text_secondary`, disabled `text_disabled`); a focused row also shows `‹`/`›`, omitting a boundary arrow |
 | picker (`VELUM_ITEM_PICKER`) | a plain button row: the label only, no control column and no value (a `right_badge`, when a host sets one, uses the `ROW` column). Nothing can truncate into a lie because there is nothing to show |
@@ -982,6 +996,11 @@ A value overlay opens on the page of its current value. Every overlay with more 
 `DROPDOWN` over eight options auto-pages) draws `‹ n / m ›` and adds `hint_page` to the hint bar;
 the hint says `← / →`, while `L2`/`R2` keep working as an alternative. A selected option wider
 than its column dwells and then scrolls (§6); changing selection or page restarts the dwell.
+
+An option may carry a second line: `option_subtitles` on a `DROPDOWN` / `PAGED_LIST`, the verb's
+`subtitle` on a `PICKER`. One subtitle makes every row on that list reserve the line, so the list
+stays even; the check gutter and the ticker are unchanged, and the subtitle truncates in place.
+A `SEGMENTED` pill strip ignores subtitles because a pill has one line (§0.18).
 
 A `PICKER` list holds verbs, not values, so the same surface changes three things: it opens on
 its first enabled verb (there is no current choice), it draws **no check** and gives the label

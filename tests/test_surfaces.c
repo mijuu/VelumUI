@@ -1643,12 +1643,132 @@ static void test_picker_pager(void) {
     API()->destroy(c);
 }
 
+/* A list option may carry a second line (a save's playtime, a filter's trade-off). One entry
+ * with a subtitle gives every row on that list the extra line, so the rows stay even and the
+ * pager math stays a row count. */
+static void test_option_subtitles(void) {
+    velum_page_t pg;
+    velum_schema_t sc;
+    velum_item_t it[1];
+    static const char *const opts[] = { "Nearest", "Bilinear", "Bicubic" };
+    static const char *const subs[] = { "Fastest", NULL, "Sharpest" };
+
+    memset(it, 0, sizeof it);
+    item(&it[0], "filter", "Filter", VELUM_ITEM_DROPDOWN);
+    it[0].options = opts; it[0].option_count = 3; it[0].option_subtitles = subs;
+    it[0].value.i = 1;
+    velum_context_t *c = make_single_item_ctx(it, 1, &pg, &sc, VELUM_LAYOUT_CARD_CENTER);
+    render_null(c, 2400, 1080);
+    c->item = 0;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    advance_ms(c, 500);   /* let the panel settle before reading geometry and ink */
+    render_null(c, 2400, 1080);
+    CHECK(c->overlay == VELUM_OVERLAY_LIST, "A must open the dropdown list");
+
+    const velum_cmd_t *n = find_last_text_cmd(c, "Nearest", 1);
+    const velum_cmd_t *nf = find_last_text_cmd(c, "Fastest", 2);
+    const velum_cmd_t *b = find_last_text_cmd(c, "Bilinear", 1);
+    const velum_cmd_t *bs = find_last_text_cmd(c, "Sharpest", 2);
+    const velum_cmd_t *check = find_text_cmd(c, "\xE2\x9C\x93", 1);
+    CHECK(n && nf && b && bs, "both subtitles and the plain label must be drawn");
+    CHECK(check != NULL, "a value list still marks the current option");
+
+    float s = c->ui_scale;
+    if (n && nf && b && bs && check) {
+        CHECK(fabsf(nf->x - n->x) < 0.5f, "the subtitle must start in the label column");
+        CHECK(fabsf(nf->y - (n->y + c->theme.type_body * s * 1.18f)) < 0.5f,
+              "the subtitle must sit one line under its label (y=%.2f want=%.2f)", nf->y,
+              n->y + c->theme.type_body * s * 1.18f);
+        CHECK(color_is(nf->fill, c->theme.text_secondary),
+              "an option subtitle is secondary ink");
+        CHECK(fabsf((nf->x + nf->max_w) - (check->x - 8.0f * s)) < 0.5f,
+              "the subtitle must stop at the check gutter like the label");
+
+        /* The middle row has no subtitle of its own, but it keeps the reserved line. */
+        const velum_zone_t *z0 =
+            find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW, -1, 0);
+        const velum_zone_t *z1 =
+            find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW, -1, 1);
+        const velum_zone_t *z2 =
+            find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW, -1, 2);
+        float want_h = (c->theme.overlay_row_h + c->theme.type_caption * 1.5f) * s;
+        CHECK(z0 && z1 && z2, "every option must keep its row zone");
+        if (z0 && z1 && z2) {
+            CHECK(fabsf(z0->h - want_h) < 0.5f && fabsf(z1->h - want_h) < 0.5f &&
+                      fabsf(z2->h - want_h) < 0.5f,
+                  "one subtitle must give every row the two-line height");
+            CHECK(fabsf(z1->y - (z0->y + want_h)) < 0.5f &&
+                      fabsf(z2->y - (z1->y + want_h)) < 0.5f,
+                  "the rows must stack at the two-line pitch");
+            CHECK(b->y > z1->y && b->y < z1->y + want_h,
+                  "a row without a subtitle still draws its label inside the tall row");
+        }
+    }
+    API()->destroy(c);
+
+    /* A picker carries its second line on the verb, draws no check, and a disabled verb still
+     * shows its subtitle in the disabled ink. */
+    static velum_action_btn_t btns[2];
+    memset(btns, 0, sizeof btns);
+    for (int i = 0; i < 2; ++i) btns[i].struct_size = (uint32_t)sizeof btns[i];
+    btns[0].id = "load"; btns[0].label = "Load Save"; btns[0].subtitle = "12 h 04 m";
+    btns[1].id = "import"; btns[1].label = "Import Save"; btns[1].subtitle = "From another slot";
+    btns[1].disabled = 1;
+
+    memset(it, 0, sizeof it);
+    item(&it[0], "pick", "Import save", VELUM_ITEM_PICKER);
+    it[0].actions = btns; it[0].action_count = 2;
+    c = make_single_item_ctx(it, 1, &pg, &sc, VELUM_LAYOUT_CARD_CENTER);
+    render_null(c, 2400, 1080);
+    c->item = 0;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    advance_ms(c, 500);
+    render_null(c, 2400, 1080);
+    CHECK(c->overlay == VELUM_OVERLAY_LIST, "A must open the picker list");
+    const velum_cmd_t *p_sub = find_last_text_cmd(c, "12 h 04 m", 2);
+    const velum_cmd_t *p_dis = find_last_text_cmd(c, "From another slot", 2);
+    CHECK(p_sub && p_dis, "a picker verb's subtitle must be drawn");
+    CHECK(find_text_cmd(c, "\xE2\x9C\x93", 1) == NULL, "a picker list still draws no check");
+    if (p_dis) CHECK(color_is(p_dis->fill, c->theme.text_disabled),
+                     "a disabled verb's subtitle uses the disabled ink");
+    API()->destroy(c);
+
+    /* Paging is still a row count with the second line on: the pitch grows, the footer does not. */
+    static const char *const nine[] = { "1", "2", "3", "4", "5", "6", "7", "8", "9" };
+    static const char *const nine_subs[] = { "a", "b", "c", "d", "e", "f", "g", "h", "i" };
+    memset(it, 0, sizeof it);
+    item(&it[0], "nine", "Nine", VELUM_ITEM_DROPDOWN);
+    it[0].options = nine; it[0].option_count = 9; it[0].option_subtitles = nine_subs;
+    c = make_single_item_ctx(it, 1, &pg, &sc, VELUM_LAYOUT_CARD_CENTER);
+    render_null(c, 2400, 1080);
+    c->item = 0;
+    pad(c, VELUM_BTN_A); pad(c, 0);
+    advance_ms(c, 500);
+    render_null(c, 2400, 1080);
+    CHECK(c->overlay_page == 0 && c->overlay_sel == 0,
+          "a nine-option list must open on its first page (page=%d sel=%d)", c->overlay_page,
+          c->overlay_sel);
+    const velum_zone_t *z7 =
+        find_zone(c, VELUM_SURFACE_OVERLAY, VELUM_ZONE_OVERLAY_ROW, -1, 7);
+    float sub_h = (c->theme.overlay_row_h + c->theme.type_caption * 1.5f) * c->ui_scale;
+    CHECK(z7 && fabsf(z7->h - sub_h) < 0.5f,
+          "the last row on the page must keep the two-line height");
+    pad(c, VELUM_BTN_RIGHT); pad(c, 0);
+    CHECK(c->overlay_page == 1 && c->overlay_sel == 8,
+          "Right must page to the last option (page=%d sel=%d)", c->overlay_page, c->overlay_sel);
+    render_null(c, 2400, 1080);
+    CHECK(find_text_cmd(c, "2 / 2", 2) != NULL,
+          "a paged list with subtitles keeps the same footer");
+    API()->destroy(c);
+}
+
 void run_suite_surfaces(void) {
     test_toast_motion();
     test_toast_stale_dt();
     test_toast_anchors();
     test_overlays();
     test_overlay_gutter_and_pager();
+    test_option_subtitles();
     test_picker_pager();
     test_modal_body_wraps();
     test_modal_body_wraps_cjk();

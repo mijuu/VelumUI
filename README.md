@@ -76,7 +76,8 @@ hand-drawn menu). VelumUI is deliberately narrow:
 - **Pause menu** — pages with static headings and notes, declarative visibility, restart-required
   markers, and an optional top-level rail action (quit) behind a confirmation.
 - **Controls** — switch, segmented (which auto-collapses to a list-backed stepper when it does not
-  fit), slider, dropdown, paged list and action bar. Long values dwell then scroll; pointer,
+  fit), slider, dropdown, paged list and action bar. List options can carry a second line, so a
+  save shows its playtime and a filter shows its trade-off. Long values dwell then scroll; pointer,
   touch, wheel and gamepad share one set of semantic actions.
 - **Overlays** — confirmation modal and a read-only info modal with a scrollable body.
 - **Toasts** — four tones (info, success, warn, error), six anchors, never focusable and drawn

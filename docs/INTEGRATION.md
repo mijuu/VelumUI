@@ -271,6 +271,7 @@ Useful item fields:
 | `detail_text` | Read-only explanation, opened with `Y` or the detail cue |
 | `confirm_title` / `confirm_body` | Confirmation before a `ROW` action or an action button fires |
 | `actions` + `action_count` | The 1–4 buttons of a `VELUM_ITEM_ACTION_BAR`, or the options of a `VELUM_ITEM_PICKER` (paged, no button limit) |
+| `option_subtitles` | One line under each `DROPDOWN` / `PAGED_LIST` option, parallel to `options`; a `PICKER` verb carries its own `subtitle` |
 
 A `VELUM_ITEM_PICKER` is for a one-shot command whose argument is a choice: the row is a
 plain button, its list has no current-value check, and choosing an option reports that option's
@@ -280,10 +281,12 @@ Cancel first when it is `destructive`), and a `disabled` option is shown but can
 
 ```c
 static const velum_action_btn_t k_saves[] = {
-    VELUM_ACTION_BTN("save_1", "20251208-140200"),
-    VELUM_ACTION_BTN_EX("save_2", "20251207-221530", .disabled = 1),
+    VELUM_ACTION_BTN_EX("save_1", "20251208-140200", .subtitle = "12 h 04 m · Chapter 4"),
+    VELUM_ACTION_BTN_EX("save_2", "20251207-221530", .disabled = 1,
+                        .subtitle = "08 h 12 m · Chapter 3"),
     VELUM_ACTION_BTN_EX("save_3", "20251206-040115",
-                        .destructive = 1, .confirm_title = "Overwrite this save?"),
+                        .destructive = 1, .confirm_title = "Overwrite this save?",
+                        .subtitle = "01 h 47 m · Chapter 1"),
 };
 static const velum_item_t k_save_items[] = {
     VELUM_PICKER("import_save", "Import Save", k_saves, VELUM_ARRAY_COUNT(k_saves)),

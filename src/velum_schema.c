@@ -37,12 +37,18 @@ static void item_free_fields(velum_item_t *it) {
             free((void *)it->actions[k].label);
             free((void *)it->actions[k].confirm_title);
             free((void *)it->actions[k].confirm_body);
+            free((void *)it->actions[k].subtitle);
         }
         free((void *)it->actions);
     }
     if (it->options) {
         for (uint32_t k = 0; k < it->option_count; ++k) free((void *)it->options[k]);
         free((void *)it->options);
+    }
+    if (it->option_subtitles) {
+        for (uint32_t k = 0; k < it->option_count; ++k)
+            free((void *)it->option_subtitles[k]);
+        free((void *)it->option_subtitles);
     }
     memset(it, 0, sizeof *it);
 }
@@ -102,6 +108,26 @@ static int32_t item_clone(velum_context_t *c, velum_item_t *di, const void *si_r
         di->options = NULL;
         di->option_count = 0;
     }
+    if (di->options && di->option_count && di->option_subtitles) {
+        uint32_t n = di->option_count;
+        const char *const *sub_host = di->option_subtitles;
+        const char **subs = (const char **)calloc(n, sizeof *subs);
+        src->option_subtitles = (char **)calloc(n, sizeof *src->option_subtitles);
+        if (subs && src->option_subtitles) {
+            for (uint32_t o = 0; o < n; ++o) {
+                src->option_subtitles[o] = velum_dup_str(sub_host[o]);
+                subs[o] = velum_tr_dup(c, src->option_subtitles[o]);
+            }
+            di->option_subtitles = subs;
+        } else {
+            free(subs);
+            free(src->option_subtitles);
+            src->option_subtitles = NULL;
+            di->option_subtitles = NULL;
+        }
+    } else {
+        di->option_subtitles = NULL;
+    }
     if (di->actions && di->action_count) {
         uint32_t n = di->action_count;
         if (di->kind == VELUM_ITEM_ACTION_BAR && n > VELUM_ACTION_BAR_MAX) {
@@ -134,6 +160,8 @@ static int32_t item_clone(velum_context_t *c, velum_item_t *di, const void *si_r
                 btns[b].confirm_title = velum_tr_dup(c, src->actions[b].confirm_title);
                 src->actions[b].confirm_body = velum_dup_str(btns[b].confirm_body);
                 btns[b].confirm_body = velum_tr_dup(c, src->actions[b].confirm_body);
+                src->actions[b].subtitle = velum_dup_str(btns[b].subtitle);
+                btns[b].subtitle = velum_tr_dup(c, src->actions[b].subtitle);
             }
             src->action_count = n;
             di->actions = btns;
@@ -178,11 +206,16 @@ static void item_src_free(velum_item_src_t *s) {
         for (uint32_t i = 0; i < s->option_count; ++i) free(s->options[i]);
         free(s->options);
     }
+    if (s->option_subtitles) {
+        for (uint32_t i = 0; i < s->option_count; ++i) free(s->option_subtitles[i]);
+        free(s->option_subtitles);
+    }
     if (s->actions) {
         for (uint32_t i = 0; i < s->action_count; ++i) {
             free(s->actions[i].label);
             free(s->actions[i].confirm_title);
             free(s->actions[i].confirm_body);
+            free(s->actions[i].subtitle);
         }
         free(s->actions);
     }
@@ -778,12 +811,18 @@ static void item_resolve(velum_context_t *c, velum_item_t *it, const velum_item_
         for (uint32_t i = 0; i < s->option_count && i < it->option_count; ++i)
             replace_tr(c, (const char **)&opts[i], s->options[i]);
     }
+    if (it->option_subtitles && s->option_subtitles) {
+        char **subs = (char **)it->option_subtitles;   /* owned by the item */
+        for (uint32_t i = 0; i < s->option_count && i < it->option_count; ++i)
+            replace_tr(c, (const char **)&subs[i], s->option_subtitles[i]);
+    }
     if (it->actions && s->actions) {
         velum_action_btn_t *btns = (velum_action_btn_t *)it->actions;   /* owned by the item */
         for (uint32_t i = 0; i < s->action_count && i < it->action_count; ++i) {
             replace_tr(c, &btns[i].label, s->actions[i].label);
             replace_tr(c, &btns[i].confirm_title, s->actions[i].confirm_title);
             replace_tr(c, &btns[i].confirm_body, s->actions[i].confirm_body);
+            replace_tr(c, &btns[i].subtitle, s->actions[i].subtitle);
         }
     }
 }

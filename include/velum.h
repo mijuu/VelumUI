@@ -308,6 +308,10 @@ typedef struct velum_action_btn_t {
     int32_t destructive;       /* tints the button `danger` */
     const char *confirm_title; /* non-NULL = confirm before on_action fires */
     const char *confirm_body;
+    /* PICKER: optional second line under the verb in its list, e.g. a save's playtime and
+     * chapter. Ignored by an ACTION_BAR strip, whose buttons are one line by design. Appended:
+     * hosts must recompile. */
+    const char *subtitle;
 } velum_action_btn_t;
 
 typedef struct velum_item_t {
@@ -378,6 +382,13 @@ typedef struct velum_item_t {
      * conversion at all is rejected as a whole and falls back to auto, so a host typo can never
      * reach printf. Anything appended to this struct must stay after this field. */
     const char *value_format;
+
+    /* DROPDOWN / PAGED_LIST: optional second line under each option, one entry per option
+     * (`option_count` entries, parallel to `options`). A NULL or empty entry leaves that line
+     * blank; when any entry is non-empty every option row on that list reserves the line, so the
+     * rows stay even. Ignored on SEGMENTED (pills are one line) and every other kind. Appended:
+     * hosts must recompile. */
+    const char *const *option_subtitles;
 } velum_item_t;
 
 typedef struct velum_page_t {

@@ -15,6 +15,12 @@ static const char *const k_res_long_en[] = { "Performance (30 fps)", "Balanced (
 static const char *const k_res_long_zh[] = { "性能优先（30 帧）", "均衡（40 帧）",
                                              "画质优先（60 帧）", "解锁帧率" };
 static const char *const k_filter[] = { "Nearest", "Bilinear", "Bicubic (FSR)", "Lanczos", "SGSR 1.0" };
+static const char *const k_filter_sub_en[] = { "Fastest, hard pixels", "Smooth, softens detail",
+                                               "Sharp upscale", "Best quality, slowest",
+                                               "Temporal upscale" };
+static const char *const k_filter_sub_zh[] = { "最快，像素硬朗", "平滑，细节略软",
+                                               "锐利放大", "最佳画质，最慢",
+                                               "时域放大" };
 static const char *const k_pad[]    = { "Auto", "Nintendo", "Xbox", "PlayStation" };
 static const char *const k_fps[]    = { "30", "40", "60", "Unlocked" };
 static const char *const k_cheats[] = { "Infinite health", "Infinite stamina", "Max rupees",
@@ -370,6 +376,7 @@ void velum_scenario_build(void) {
 
         it = add_item(0, "filter", S("Scaling Filter", "缩放滤镜"), VELUM_ITEM_DROPDOWN);
         it->options = k_filter; it->option_count = 5; it->value.i = 4;
+        it->option_subtitles = velum_scenario_zh ? k_filter_sub_zh : k_filter_sub_en;
         it->default_value.i = 4; it->has_default = 1;
 
         it = add_item(0, "blur", S("Menu Blur", "菜单模糊"), VELUM_ITEM_SLIDER);
@@ -532,9 +539,15 @@ void velum_scenario_build(void) {
         for (int b = 0; b < 3; ++b)
             g_edge_pick_btns[b].struct_size = (uint32_t)sizeof g_edge_pick_btns[b];
         set_btn(&g_edge_pick_btns[0], "save1", k_edge_saves[0]);
+        g_edge_pick_btns[0].subtitle =
+            velum_scenario_zh ? "12 小时 04 分 · 第四章" : "12 h 04 m · Chapter 4";
         set_btn(&g_edge_pick_btns[1], "save2", k_edge_saves[1]);
+        g_edge_pick_btns[1].subtitle =
+            velum_scenario_zh ? "08 小时 12 分 · 第三章" : "08 h 12 m · Chapter 3";
         g_edge_pick_btns[1].disabled = 1;
         set_btn(&g_edge_pick_btns[2], "save3", k_edge_saves[2]);
+        g_edge_pick_btns[2].subtitle =
+            velum_scenario_zh ? "01 小时 47 分 · 第一章" : "01 h 47 m · Chapter 1";
         g_edge_pick_btns[2].destructive = 1;
         g_edge_pick_btns[2].confirm_title =
             velum_scenario_zh ? "覆盖这个存档？" : "Overwrite this save?";

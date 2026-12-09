@@ -45,6 +45,14 @@ CORE_SOURCES = (
     "src/vk/velum_vk_pipe.c",
 )
 
+HARNESS_SOURCES = (
+    "preview/windows/velum_win32_harness.c",
+    "preview/vk_window_host.c",
+    "preview/scenarios.c",
+    "preview/demo_host.c",
+    "preview/frame.c",
+)
+
 TEST_SOURCES = (
     "tests/test_main.c",
     "tests/test_harness.c",
@@ -85,6 +93,22 @@ def build_flags(freetype: str | None) -> list[str]:
     return flags
 
 
+def find_vulkan_include(explicit: str | None) -> str | None:
+    """The SDK root that has Include/vulkan/vulkan.h (Windows layout) or include/vulkan."""
+    roots = []
+    if explicit:
+        roots.append(explicit)
+    elif os.environ.get("VULKAN_SDK"):
+        roots.append(os.environ["VULKAN_SDK"])
+    for root in roots:
+        root = os.path.abspath(os.path.expanduser(root))
+        for sub in ("Include", "include"):
+            inc = os.path.join(root, sub)
+            if os.path.isfile(os.path.join(inc, "vulkan", "vulkan.h")):
+                return inc
+    return None
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(
         description="Build velum.dll for Windows. Never links a Vulkan loader.",
@@ -99,6 +123,11 @@ def main(argv: list[str]) -> int:
                          "enables the Windows glyph rasterizer")
     ap.add_argument("--tests", action="store_true",
                     help="also build and run test_core.exe (the logic suite, no GPU)")
+    ap.add_argument("--harness", action="store_true",
+                    help="also build the on-screen Win32 harness (needs the Vulkan SDK headers; "
+                         "set VULKAN_SDK or pass --vulkan). FreeType is recommended for text")
+    ap.add_argument("--vulkan", metavar="SDK_ROOT", default=None,
+                    help="Vulkan SDK root with Include/vulkan/vulkan.h (default: $VULKAN_SDK)")
     ap.add_argument("--dry-run", action="store_true",
                     help="print the commands and exit without building")
     args = ap.parse_args(argv)
@@ -145,15 +174,37 @@ def main(argv: list[str]) -> int:
                  f"/Fd{os.path.join(obj, 'tests.pdb')}",
                  *TEST_SOURCES, *CORE_SOURCES, "/link"]
 
+    harness_exe = os.path.join(out, "velumharness.exe")
+    harness_cmd = None
+    if args.harness:
+        vk_inc = find_vulkan_include(args.vulkan)
+        if not vk_inc and not args.dry_run:
+            ap.error("the Windows harness needs the Vulkan SDK headers: set VULKAN_SDK "
+                     "(C:\\VulkanSDK\\<version>) or pass --vulkan <sdk root>")
+        harness_flags = [cc, "/nologo", "/std:c11", "/O2", "/W4", "/WX", "/utf-8",
+                         "/D_CRT_SECURE_NO_WARNINGS", "/Iinclude", "/Ipreview"]
+        if vk_inc:
+            harness_flags.append(f"/I{vk_inc}")
+        harness_cmd = [*harness_flags, f"/Fe{harness_exe}",
+                       f"/Fo{os.path.join(obj, 'harness', '')}",
+                       f"/Fd{os.path.join(obj, 'harness.pdb')}",
+                       *HARNESS_SOURCES, "/link", implib, "user32.lib", "gdi32.lib", "xinput.lib"]
+        if not freetype:
+            print("note: --harness without --freetype builds a DLL with no text path")
+
     if args.dry_run:
         print(" ".join(dll_cmd))
         if args.tests:
             print(" ".join(tests_cmd))
+        if harness_cmd:
+            print(" ".join(harness_cmd))
         return 0
 
     os.makedirs(obj, exist_ok=True)
     if args.tests:
         os.makedirs(os.path.join(obj, "tests"), exist_ok=True)
+    if args.harness:
+        os.makedirs(os.path.join(obj, "harness"), exist_ok=True)
 
     print(" ".join(dll_cmd), flush=True)
     result = subprocess.run(dll_cmd)
@@ -168,6 +219,15 @@ def main(argv: list[str]) -> int:
         if result.returncode != 0:
             return result.returncode
         result = subprocess.run([tests_exe])
+        if result.returncode != 0:
+            return result.returncode
+
+    if harness_cmd:
+        print(" ".join(harness_cmd), flush=True)
+        result = subprocess.run(harness_cmd)
+        if result.returncode != 0:
+            return result.returncode
+        print(f"built {harness_exe} (velum.dll must sit beside it)")
     return result.returncode
 
 

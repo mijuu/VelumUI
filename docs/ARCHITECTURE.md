@@ -488,17 +488,20 @@ The proof that the backends agree is mechanical, not a promise:
 | `make snapshot` | every row of `preview/shots.txt` through Metal, in `build/snapshots/` |
 | `make snapshot-vk` | the same scenarios through Vulkan/MoltenVK, in `build/snapshots_vk/` |
 | `make snapshot-vk-ft` | the whole manifest again with FreeType instead of CoreText |
-| `preview/android/` | the same Vulkan host in a NativeActivity, presented on the device; touch drives the real hit zones |
+| `preview/android/` | the shared window host in a NativeActivity, presented on the device; pointer/touch and a gamepad drive the real hit zones |
+| `preview/windows/` | the same host behind a Win32 window; mouse and XInput, compiled in CI with the Khronos headers only |
 
 `01_ps5_drawer_zh.png` is rendered twice in the Vulkan set — once with `VK_KHR_dynamic_rendering`
 and once through a classic render pass (`01_ps5_drawer_zh_rp.png`) — because there are two recording
 paths in one backend and they have to agree with each other before either can be compared with
 Metal. The harness itself (`preview/vk_host.[ch]`) is preview-only and never enters `libvelum`: it
 owns the device, the target and a readback buffer, exactly the ~200-line adapter a real host writes.
-`preview/android/velum_android_harness.c` puts a NativeActivity in front of a real
-`VkSwapchainKHR` (`preview/android/velum_android_window.c`): the menu renders straight into the
-acquired image, so a device exercises the same path a shipping host uses. A readback presentation
-costs ~20 ms per frame at tablet resolution and is not used.
+`preview/vk_window_host.[ch]` owns a real `VkSwapchainKHR`; `preview/android/` puts a
+NativeActivity in front of it and `preview/windows/` a Win32 window, so both exercise the same
+path a shipping host uses: the menu renders straight into the acquired image. A readback
+presentation costs ~20 ms per frame at tablet resolution and is not used. The Vulkan types come
+from `<vulkan/vulkan.h>` here (a host may include it; the library never does); the Windows CI job
+fetches only the Khronos headers to compile the harness, no SDK and no loader.
 
 One environmental hazard is worth recording because it looks exactly like a renderer bug: a
 `libMoltenVK.dylib` copied out of a browser download still has `com.apple.quarantine` set, and

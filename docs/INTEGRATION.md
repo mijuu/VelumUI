@@ -442,7 +442,7 @@ Rules the backend relies on:
   `want_frame == 0`. A toast can be drawn while the menu is closed: that frame has no backdrop
   command, so the backend **loads** the target and draws the pills over your game content.
 
-For Android, the committed harness in `preview/android/velum_android_window.c` is the reference:
+For Android, the committed harness in `preview/vk_window_host.c` (shared with the Windows harness) is the reference:
 it acquires a real swapchain image, tracks each image's layout, passes the frozen game texture as
 the backdrop and presents after `render`.
 
@@ -712,7 +712,7 @@ still lay out correctly with a deterministic width estimator; they just cannot d
 | macOS | `make`, `make snapshot-vk` | Metal backend, CoreText atlas; the same scenarios through MoltenVK |
 | Linux | `make`, `make VELUM_NO_FREETYPE=1` | `libvelum.so` + `libvelum.a`, Vulkan only, FreeType through `pkg-config` when present |
 | Android | `tools/build_android.py` | arm64 `.so`, Vulkan only, FreeType text, no `libvulkan` linkage |
-| Windows | `tools/build_windows.py` | x64 DLL, Vulkan only, FreeType optional; built, tested and export-audited on `windows-latest` in CI |
+| Windows | `tools/build_windows.py` | x64 DLL, Vulkan only, FreeType optional; built, tested and export-audited on `windows-latest` in CI. `--harness` also builds the on-screen Win32 preview (needs the Vulkan SDK headers + FreeType) |
 
 On Linux, `make` produces both libraries and nothing else: the previewer and the snapshot sets are
 an Objective-C host, so those targets print a note instead of failing obscurely. FreeType is picked

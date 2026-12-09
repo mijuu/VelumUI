@@ -117,7 +117,8 @@ struct and keeps working against a newer library.
 | `src/metal/` | Built-in Metal backend: cached blur, SDF shader, CoreText glyph atlas |
 | `src/vk/` | Vulkan backend (host-supplied function pointers only, never links `libvulkan`) |
 | `preview/` | macOS interactive previewer + headless PNG snapshot generator |
-| `preview/android/` | On-device Vulkan harness (real swapchain, pointer and touch) |
+| `preview/android/` | On-device Vulkan harness (real swapchain, pointer/touch and gamepad) |
+| `preview/windows/` | Win32 harness (Vulkan swapchain, mouse and XInput), same scenarios and host demo |
 | `examples/` | Minimal standalone hosts: no renderer, Metal, and a Vulkan adapter template |
 | `tests/` | Headless logic tests (no GPU required) |
 | `docs/DESIGN_SPEC.md` | Source of truth: tokens, motion, chrome and the gamepad truth table |
@@ -134,6 +135,13 @@ make pkgconfig   # build/velum.pc for `pkg-config --cflags --libs velum`
 make snapshot    # offscreen Metal PNGs in build/snapshots/
 make snapshot-vk # the same scenarios through Vulkan/MoltenVK in build/snapshots_vk/ (needs MoltenVK)
 make preview     # interactive window (WASD/Enter/Esc/R/Q/E/Tab/T)
+```
+
+The Windows harness is a separate build and needs the Vulkan SDK headers (the DLL does not):
+
+```sh
+python tools\build_windows.py --harness --freetype C:\deps\freetype
+build\windows\velumharness.exe
 ```
 
 On Linux the default target builds the two libraries and nothing else: the previewer and the

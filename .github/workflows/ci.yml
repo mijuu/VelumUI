@@ -247,6 +247,17 @@ jobs:
       - name: Build, then run the logic suite
         run: python tools/build_windows.py --tests
 
+      # The on-screen harness is a host, so it may include <vulkan/vulkan.h>; fetch just the
+      # Khronos headers (no SDK, no loader, no GPU) and compile it. The DLL build above stays
+      # loader-free, and the harness is only compiled here, not run.
+      - name: Build the Win32 harness (Vulkan headers only)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.3.296.zip" -OutFile vkheaders.zip
+          Expand-Archive vkheaders.zip -DestinationPath vkheaders -Force
+          $root = (Get-ChildItem vkheaders -Directory | Select-Object -First 1).FullName
+          python tools/build_windows.py --harness --vulkan $root
+
       # MSVC's C11 mode is the strictest compiler in this matrix: /W4 /WX catches the implicit
       # conversions and unused parameters that clang lets through.
       - name: Example — null backend (compile and run)

@@ -47,6 +47,16 @@ void host_init(void) {
       <sub>Orbit · Horizon Slate · drawer + toasts, zh</sub>
     </td>
   </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/images/orbit-obsidian-padtest-drawer-en.png" width="100%" alt="Orbit scene with Console Obsidian, the drawer layout and the read-only controller test surface"><br>
+      <sub>Orbit · Console Obsidian · controller test, en</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="docs/images/volcano-gunmetal-cheats-card-en.png" width="100%" alt="Volcano scene with Gunmetal, the card layout and a cheat-file page with an action bar"><br>
+      <sub>Volcano · Gunmetal · cheats page, en</sub>
+    </td>
+  </tr>
 </table>
 
 ## Why another menu library
@@ -81,6 +91,9 @@ hand-drawn menu). VelumUI is deliberately narrow:
   fit), slider, dropdown, paged list and action bar. List options can carry a second line, so a
   save shows its playtime and a filter shows its trade-off. Long values dwell then scroll; pointer,
   touch, wheel and gamepad share one set of semantic actions.
+- **Cheat page** — the preview schema builds one from the same primitives: a host-owned cheat file
+  becomes a page with a file line and enabled badge, a re-import / disable / clear action bar,
+  section notes and switches with a second line. Parsing and applying stay in the host.
 - **Overlays** — confirmation modal and a read-only info modal with a scrollable body.
 - **Toasts** — four tones (info, success, warn, error), six anchors, never focusable and drawn
   even while the menu is closed.

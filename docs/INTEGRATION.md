@@ -724,7 +724,7 @@ Two steps make the library easy to hand to someone else:
 
 - `make pkgconfig` writes `build/velum.pc`, so `pkg-config --cflags --libs velum` works once the
   tree is installed. Override `PREFIX` (default `/usr/local`); `VERSION` comes from the `VERSION`
-  file at the repo root (currently `0.1.0`), and `make VERSION=0.2.0` still overrides it for a
+  file at the repo root (currently `0.1.1`), and `make VERSION=0.2.0` still overrides it for a
   one-off local build. The same file is what `tools/package_release.py` names its tree after, so a
   release archive and the `.pc` inside it cannot claim different versions.
 - `tools/package_release.py` stages a consumer SDK tree — `include/`, `lib/` with the built

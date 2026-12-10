@@ -64,7 +64,7 @@ TEST_LIBS ?= -lpthread
 # the VERSION file, so the .pc file, the release tree and a CI tag cannot disagree; `?=` keeps a
 # `make VERSION=0.2.0` override available for a one-off local test.
 PREFIX  ?= /usr/local
-VERSION ?= $(strip $(shell cat VERSION 2>/dev/null || echo 0.1.0))
+VERSION ?= $(strip $(shell cat VERSION 2>/dev/null || echo 0.1.1))
 
 SNAPDIR    := $(BUILD)/snapshots
 SNAPDIR_VK := $(BUILD)/snapshots_vk

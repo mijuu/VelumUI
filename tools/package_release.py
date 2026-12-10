@@ -210,8 +210,8 @@ def default_version() -> str:
         with open(path, encoding="utf-8") as f:
             version = f.read().strip()
     except OSError:
-        return "0.1.0"
-    return version or "0.1.0"
+        return "0.1.1"
+    return version or "0.1.1"
 
 
 def archive(root: str, kind: str) -> str | None:
